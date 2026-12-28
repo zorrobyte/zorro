@@ -128,6 +128,9 @@ test("bad settings are rejected without repeating them", async (t) => {
     { url: "https://ntfy.example.com/" },
     { url: URL_OK, tokenEnv: "hunter2 is not a name" },
     { url: URL_OK, message: " " },
+    { url: URL_OK, retrySeconds: "hunter2" },
+    { url: URL_OK, retrySeconds: 0 },
+    { url: URL_OK, retrySeconds: 3601 },
   ])
     await assert.rejects(open(options), (error: Error) => {
       assert.match(error.message, /^notify\./);
@@ -213,7 +216,7 @@ test("a restart keeps the switch and does not repeat old messages", async (t) =>
   assert.equal(sent.length, 2);
 });
 
-test("the token goes only to the configured address and failures are not retried", async (t) => {
+test("the token goes only to the configured address; refused and unclear requests are not retried", async (t) => {
   const { open, sent, net } = fixture(t);
   setToken(t, "tk_secret");
   const app = await open({ url: URL_OK, tokenEnv: TOKEN_ENV });

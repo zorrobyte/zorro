@@ -7,37 +7,22 @@
  *       tokenEnv: ZORRO_NTFY_TOKEN   # optional: name of the variable in secrets.env that holds the token
  *       message: Zorro has a new message for you.   # optional: fixed text, never chat content
  *       approvalSeconds: 15                         # optional: how often to look for waiting approvals
+ *       retrySeconds: 30                            # optional: wait before the first retry; it then doubles
  *
  * Nothing is sent without a url, nor before the owner switches it on with POST /notify. Alerts for new messages and
- * for actions that wait for approval have separate switches.
+ * for actions that wait for approval have separate switches. Alerts go through a durable outbox: see outbox.ts for
+ * what can happen to one and worker.ts for the sending.
  */
-import { type Cursor, defineDoc, type EntryRecord } from "@earendil-works/pi-durable";
+import type { Cursor, EntryRecord } from "@earendil-works/pi-durable";
 import { toMessage } from "../../src/history.ts";
 import type { Plugin } from "../../src/plugin.ts";
+import { cancel, change, clear, enqueue, Notify, Outbox, requeue } from "./outbox.ts";
+import { createWorker } from "./worker.ts";
 
 const DEFAULT_MESSAGE = "Zorro has a new message for you.";
 const APPROVAL_MESSAGE = "Zorro needs your approval for an action.";
-const SEND_TIMEOUT = 10_000;
 const STOP_TIMEOUT = 2_000;
 const REOPEN_DELAY = 5_000;
-
-type Kind = "chat" | "approval";
-
-const Notify = defineDoc<{
-  enabled: boolean;
-  /** Present while approval alerts are on: when that began, and the waiting approvals already claimed for an alert. */
-  approvals?: { since: number; alerted: string[] };
-  /** Newest chat entry that was history at startup or that a notification was claimed for. Only goes up. */
-  watermark: number;
-  lastSentAt?: number;
-  lastError?: string;
-}>({
-  kind: "zorro.notify",
-  version: 1,
-  scope: "session",
-  initial: () => ({ enabled: false, watermark: 0 }),
-  checkpointWhen: () => true,
-});
 
 /** The topic URL, or undefined when not configured. Errors never repeat the value: it may hold a password. */
 function parseEndpoint(value: unknown): URL | undefined {
@@ -50,6 +35,14 @@ function parseEndpoint(value: unknown): URL | undefined {
     throw new Error("notify.url must not contain credentials, a query or a fragment. Use notify.tokenEnv.");
   if (!/\/[-\w]{1,64}$/.test(url.pathname)) throw new Error("notify.url must end in an ntfy topic name.");
   return url;
+}
+
+/** A setting in seconds, as milliseconds. */
+function parseSeconds(name: string, value: unknown, fallback: number): number {
+  const delay = Number(value ?? fallback) * 1000;
+  if (!Number.isFinite(delay) || delay < 1 || delay > 3_600_000)
+    throw new Error(`notify.${name} must be a positive number of at most 3600.`);
+  return delay;
 }
 
 /** Something new for the owner to read: a nudge or a finished reply, not a step on the way to one. */
@@ -72,100 +65,43 @@ const plugin: Plugin = (zorro, options) => {
     !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)
   )
     throw new Error("Use HTTPS for authenticated phone alerts.");
-  const approvalDelay = Number(options.approvalSeconds ?? 15) * 1000;
-  if (!Number.isFinite(approvalDelay) || approvalDelay < 1 || approvalDelay > 3_600_000)
-    throw new Error("notify.approvalSeconds must be a positive number of at most 3600.");
+  const approvalDelay = parseSeconds("approvalSeconds", options.approvalSeconds, 15);
+  const retryDelay = parseSeconds("retrySeconds", options.retrySeconds, 30);
   const log = (text: string) => zorro.log("notify", text);
+  const worker =
+    endpoint &&
+    createWorker(zorro, {
+      url: endpoint,
+      tokenEnv,
+      texts: { chat: message, approval: APPROVAL_MESSAGE },
+      retryDelay,
+    });
 
   let enabled = false;
   let approvals: { since: number; alerted: string[] } | undefined;
   let watermark = 0;
-  let lastSentAt: number | undefined;
-  let lastError: string | undefined;
 
   let stopping = false;
-  const pending = new Set<Kind>();
-  let sending: Promise<void> | undefined;
   let checking: Promise<void> | undefined;
   let approvalTimer: ReturnType<typeof setTimeout> | undefined;
-  let request: AbortController | undefined;
   let opening: Promise<void> | undefined;
   let reopenTimer: ReturnType<typeof setTimeout> | undefined;
   let closeWatch: (() => unknown) | undefined;
 
-  const status = () => ({
-    configured: endpoint !== undefined,
-    enabled,
-    ...(approvals ? { approvals: true } : {}),
-    ...(lastError === undefined ? {} : { lastError }),
-    ...(lastSentAt === undefined ? {} : { lastSentAt }),
-  });
-  const wanted = (kind: Kind) => (kind === "chat" ? enabled : approvals !== undefined);
+  const deliveries = async () => (await zorro.harness.snapshot(Outbox, zorro.ctx))?.deliveries ?? [];
 
-  /** One attempt. Returns what went wrong, in our own words: fetch errors can quote the token or the URL. */
-  const post = async (url: URL, body: string): Promise<string | undefined> => {
-    const headers: Record<string, string> = { "content-type": "text/plain; charset=utf-8" };
-    if (tokenEnv !== undefined) {
-      const token = process.env[tokenEnv]?.trim();
-      if (!token || !/^[\x21-\x7e]+$/.test(token)) return "The access token is missing or invalid.";
-      headers.authorization = `Bearer ${token}`;
-    }
-    const controller = new AbortController();
-    request = controller;
-    const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT);
-    try {
-      // A redirect counts as a failure, so the token only ever goes to the configured address.
-      const response = await fetch(url, {
-        method: "POST",
-        headers,
-        body,
-        redirect: "manual",
-        signal: controller.signal,
-      });
-      await response.body?.cancel().catch(() => {});
-      return response.ok ? undefined : `The server answered HTTP ${response.status}.`;
-    } catch {
-      if (stopping) return "Interrupted by shutdown; it may or may not have arrived.";
-      if (controller.signal.aborted) return "The server took too long; it may or may not have arrived.";
-      return "The connection failed; it may or may not have arrived.";
-    } finally {
-      clearTimeout(timer);
-      request = undefined;
-    }
-  };
-
-  const drain = async (url: URL) => {
-    try {
-      // A kind that arrives again during its own request comes back into this loop.
-      for (const kind of pending) {
-        pending.delete(kind);
-        if (stopping) break;
-        if (!wanted(kind)) continue;
-        const error = await post(url, kind === "chat" ? message : APPROVAL_MESSAGE);
-        lastError = error;
-        if (error === undefined) lastSentAt = Date.now();
-        else log(error);
-        await zorro.harness.commit(async (tx) => {
-          const state = await tx.doc(Notify);
-          if (error === undefined) {
-            state.lastSentAt = lastSentAt;
-            delete state.lastError;
-          } else state.lastError = error;
-        }, zorro.ctx);
-      }
-    } catch {
-      log("could not save the delivery status");
-    } finally {
-      pending.clear();
-      sending = undefined;
-    }
-  };
-
-  /** What arrives during a request shares the next one of its kind: the text is the same for all of them. */
-  const notify = (kind: Kind) => {
-    if (!endpoint || !wanted(kind) || stopping) return;
-    pending.add(kind);
-    sending ??= drain(endpoint);
+  const status = async () => {
+    if (!endpoint) return { configured: false, enabled: false };
+    const state = await zorro.harness.snapshot(Notify, zorro.ctx);
+    const nextRetryAt = (await deliveries()).find((item) => item.status === "pending")?.nextAttemptAt;
+    return {
+      configured: true,
+      enabled,
+      ...(approvals ? { approvals: true } : {}),
+      ...(state?.lastError === undefined ? {} : { lastError: state.lastError }),
+      ...(state?.lastSentAt === undefined ? {} : { lastSentAt: state.lastSentAt }),
+      ...(nextRetryAt === undefined ? {} : { nextRetryAt }),
+    };
   };
 
   /** Alerts once for each approval that began waiting after the owner asked for these alerts. */
@@ -175,16 +111,15 @@ const plugin: Plugin = (zorro, options) => {
     const waiting = (await zorro.services.pendingApprovals?.()) ?? [];
     const alerted = waiting.filter((item) => item.createdAt >= current.since).map((item) => item.id);
     if (stopping || alerted.every((id) => current.alerted.includes(id))) return;
-    // Claimed before sending, as for messages.
-    const claimed = await zorro.harness.commit(async (tx) => {
-      const state = await tx.doc(Notify);
+    const queued = await change(zorro, (box, state) => {
       if (state.approvals?.since !== current.since) return false;
       state.approvals.alerted = [...alerted];
+      enqueue(box, "approval", Date.now());
       return true;
-    }, zorro.ctx);
-    if (!claimed || approvals !== current) return;
+    });
+    if (!queued || approvals !== current) return;
     approvals = { since: current.since, alerted };
-    notify("approval");
+    worker?.wake();
   };
 
   const scheduleApprovals = () => {
@@ -202,17 +137,17 @@ const plugin: Plugin = (zorro, options) => {
     const through = fresh.reduce((newest, entry) => Math.max(newest, entry.id), watermark);
     watermark = through;
     if (!enabled || !fresh.some(forOwner)) return;
-    // Claimed before sending: a crash can lose a notification but never repeat one.
     try {
-      await zorro.harness.commit(async (tx) => {
-        const state = await tx.doc(Notify);
+      // Together, so that an entry is queued once or not at all.
+      await change(zorro, (box, state) => {
         state.watermark = Math.max(state.watermark, through);
-      }, zorro.ctx);
+        if (state.enabled) enqueue(box, "chat", Date.now());
+      });
     } catch {
       log("could not save progress; skipped a notification");
       return;
     }
-    notify("chat");
+    worker?.wake();
   };
 
   const open = async () => {
@@ -264,7 +199,7 @@ const plugin: Plugin = (zorro, options) => {
 
   return {
     routes: {
-      "GET /notify": () => Response.json(status()),
+      "GET /notify": async () => Response.json(await status()),
 
       "POST /notify": async (incoming) => {
         const body = (await incoming.json().catch(() => null)) ?? {};
@@ -275,17 +210,38 @@ const plugin: Plugin = (zorro, options) => {
         const nextEnabled: boolean = body.enabled ?? enabled;
         const switched = body.approvals !== undefined && body.approvals !== (approvals !== undefined);
         const nextApprovals = body.approvals ? { since: Date.now(), alerted: [] } : undefined;
-        await zorro.harness.commit(async (tx) => {
-          const state = await tx.doc(Notify);
+        await change(zorro, (box, state) => {
           state.enabled = nextEnabled;
+          if (!nextEnabled) cancel(box, "chat");
           if (!switched) return;
           if (nextApprovals) state.approvals = { ...nextApprovals, alerted: [] };
-          else delete state.approvals;
-        }, zorro.ctx);
+          else {
+            delete state.approvals;
+            cancel(box, "approval");
+          }
+        });
         enabled = nextEnabled;
         if (switched) approvals = nextApprovals;
-        return Response.json(status());
+        worker?.wake();
+        return Response.json(await status());
       },
+
+      "GET /notify/deliveries": async () => Response.json({ deliveries: (await deliveries()).toReversed() }),
+
+      "POST /notify/retry": async (incoming) => {
+        const id = (await incoming.json().catch(() => null))?.id;
+        if (typeof id !== "string") return new Response("Expected { id: string }", { status: 400 });
+        if (!endpoint) return new Response("Set plugins.notify.url in config.yaml first", { status: 409 });
+        const result = await change(zorro, (box, state) => requeue(box, state, id, Date.now()));
+        if (result === "missing") return new Response("No such alert", { status: 404 });
+        if (result === "settled")
+          return new Response("Only a failed or unknown alert can be retried", { status: 409 });
+        if (result === "off") return new Response("Turn on these alerts first", { status: 409 });
+        worker?.wake();
+        return Response.json({ queued: true });
+      },
+
+      "POST /notify/clear": async () => Response.json({ cleared: await change(zorro, clear) }),
     },
 
     async start() {
@@ -297,24 +253,25 @@ const plugin: Plugin = (zorro, options) => {
       }, ctx);
       const state = await harness.snapshot(Notify, ctx);
       if (!state) throw new Error("Missing notification state.");
-      ({ enabled, watermark, lastSentAt, lastError } = state);
+      ({ enabled, watermark } = state);
       if (state.approvals)
         approvals = { since: state.approvals.since, alerted: [...state.approvals.alerted] };
       await open();
       scheduleApprovals();
+      // What was still waiting when Zorro last stopped.
+      worker?.wake();
     },
 
     async stop() {
       stopping = true;
       clearTimeout(reopenTimer);
       clearTimeout(approvalTimer);
-      request?.abort();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const bound = new Promise<void>((resolve) => {
         timer = setTimeout(resolve, STOP_TIMEOUT);
       });
       try {
-        await Promise.race([Promise.all([closeWatch?.(), opening, sending, checking]), bound]);
+        await Promise.race([Promise.all([closeWatch?.(), opening, worker?.stop(), checking]), bound]);
       } finally {
         clearTimeout(timer);
       }

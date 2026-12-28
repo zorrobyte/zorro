@@ -59,6 +59,18 @@ test("watches report a verified condition and degraded coverage once while initi
     const list = (await result.json()).watches;
     assert.equal(list.find((watch: { id: string }) => watch.id === match.id).status, "complete");
     assert.equal(available, 2);
+    const checks = async (id: string) => {
+      const response = await app.fetch(new Request(`http://localhost/watches/history?id=${id}`));
+      assert.equal(response.status, 200);
+      return (await response.json()).checks as { outcome: string; error?: string }[];
+    };
+    assert.deepEqual(
+      (await checks(match.id)).map(({ outcome }) => outcome),
+      ["matched", "first"],
+    );
+    const failed = await checks(list.find((watch: { id: string }) => watch.id !== match.id).id);
+    assert.ok(failed.length >= 3);
+    assert.ok(failed.every(({ outcome, error }) => outcome === "failed" && error === "Source unavailable"));
     const messages = await history(app.zorro.main, app.zorro.ctx, 10);
     assert.equal(messages.length, 2);
     assert(messages.some((message) => message.text.includes("now contains")));
