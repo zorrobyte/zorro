@@ -97,7 +97,9 @@ A side chat without a name takes one from its first message with text. The code 
 
 ### Looking up other chats
 
-The main chat and the side chats belong to the same owner, so Zorro can read any of them from any other. It does so only when it calls one of these tools; nothing from another chat is added by itself. The code is in `transcripts.ts`.
+The main chat and the side chats belong to the same owner. From any of them the owner can ask Zorro to search the others. The instructions in `transcripts.ts` tell the model to use `chat_search` when asked, respect the requested scope and distinguish a failed search from no matches.
+
+An ordinary new side chat starts empty. A [continuation](#continuing-from-a-message-in-a-side-chat) gets a bounded excerpt of its source. The [memory search tool](../memory/README.md#recall-and-tools) can also return related messages with links.
 
 | Tool | Gives |
 | --- | --- |
