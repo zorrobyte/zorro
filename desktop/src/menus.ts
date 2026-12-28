@@ -5,14 +5,14 @@
 import type { MenuItemConstructorOptions } from "electron";
 import { COMMANDS, type Command, type CommandId } from "./commands.ts";
 import { isRegistered, type LoginState } from "./login-item.ts";
-
-export const SHOW_HIDE_KEYS = "Ctrl+Alt+Z";
+import { QUICK_CHAT_KEYS, SHOW_HIDE_KEYS } from "./shortcuts.ts";
 
 const TOGGLES = {
   openAtLogin: "Open at Login",
   closeToTray: "Keep Running in Tray When Closed",
   keepAwake: "Keep Computer Awake",
   globalShortcut: `Show or Hide With ${SHOW_HIDE_KEYS} Anywhere`,
+  quickChat: "Quick Chat From Anywhere",
   notifications: "Allow Notifications",
   microphone: "Allow Microphone",
 } as const;
@@ -26,11 +26,15 @@ export interface MenuState extends Record<SavedToggle, boolean> {
   login: LoginState;
   /** The owner said yes here, but the system's privacy settings say no. */
   microphoneBlocked: boolean;
+  quickChatKeys: string;
+  /** Keys that are turned on, but that the system did not give to Zorro. */
+  keysTaken: readonly string[];
 }
 
 export interface MenuActions {
   run(id: CommandId): void;
   toggle(id: Toggle): void;
+  chooseQuickChatKeys(keys: string): void;
   toggleWindow(): void;
   reload(): void;
   back(): void;
@@ -60,6 +64,19 @@ function loginItems(login: LoginState, actions: MenuActions): MenuItemConstructo
   ];
 }
 
+/** Keys from the settings file are listed too, so the menu always shows which ones count. */
+function quickChatKeys({ quickChatKeys: chosen }: MenuState, actions: MenuActions): MenuItemConstructorOptions {
+  const submenu = [...new Set([...QUICK_CHAT_KEYS, chosen])].map(
+    (keys): MenuItemConstructorOptions => ({
+      label: keys,
+      type: "radio",
+      checked: keys === chosen,
+      click: () => actions.chooseQuickChatKeys(keys),
+    }),
+  );
+  return { label: `Quick Chat Keys (${chosen})`, submenu };
+}
+
 export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstructorOptions[] {
   const { mac } = state;
   const quit: MenuItemConstructorOptions = { role: "quit", label: "Quit Zorro", accelerator: "CmdOrCtrl+Q" };
@@ -70,6 +87,7 @@ export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstru
     ...(mac ? [] : (["closeToTray"] as const)),
     "keepAwake",
     "globalShortcut",
+    "quickChat",
     "notifications",
     "microphone",
   ];
@@ -126,6 +144,9 @@ export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstru
         ...loginItems(state.login, actions),
         ...toggles.map((id) => toggle(id, state[id], actions)),
         ...(state.microphoneBlocked ? [blocked] : []),
+        ...state.keysTaken.map((keys) => note(`${keys} Is in Use by Another App`)),
+        separator,
+        quickChatKeys(state, actions),
       ],
     },
     { role: "windowMenu" },

@@ -11,6 +11,8 @@ const DEFAULTS = {
   closeToTray: true,
   keepAwake: false,
   globalShortcut: false,
+  quickChat: false,
+  quickChatKeys: "Ctrl+Alt+J",
   notifications: {},
   microphone: {},
 };
@@ -24,6 +26,16 @@ function folder(t: TestContext): string {
 test("everything that reaches further is off until chosen", () => {
   for (const raw of [undefined, null, [], "text", {}, { keepAwake: "yes", globalShortcut: 1, origin: 4, notifications: 7 }])
     assert.deepEqual(parseSettings(raw), DEFAULTS);
+});
+
+test("quick chat needs a clear yes and usable keys", () => {
+  const read = (raw: object) => {
+    const { quickChat, quickChatKeys } = parseSettings(raw);
+    return [quickChat, quickChatKeys];
+  };
+  assert.deepEqual(read({ quickChat: "yes", quickChatKeys: "alt+ctrl+q" }), [false, "Ctrl+Alt+Q"]);
+  for (const quickChatKeys of ["Ctrl+C", "Ctrl+Alt+Z", 5])
+    assert.deepEqual(read({ quickChat: true, quickChatKeys }), [true, "Ctrl+Alt+J"]);
 });
 
 test("only clear answers about notifications are kept", () => {

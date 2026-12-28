@@ -53,10 +53,29 @@ If a page does not offer search, the panel or settings, the menu opens `/desk` o
 | Keep Running in Tray When Closed | On | Closing hides the window. Not shown on macOS, where the app always stays in the Dock. Without a tray, closing quits |
 | Keep Computer Awake | Off | Prevents sleep while the app runs. The display may still turn off |
 | Show or Hide With Ctrl+Alt+Z Anywhere | Off | A key that also works in other apps. It is `Ctrl` on macOS too |
+| Quick Chat From Anywhere | Off | Keys that open the chat from any app, ready to write. See [Quick chat](#quick-chat) |
+| Quick Chat Keys | Ctrl+Alt+J | Which keys quick chat uses |
 | Allow Notifications | Off | Your answer for this address only |
 | Allow Microphone | Off | Your answer for this address only. See [Microphone](#microphone) |
 
 To get notifications, turn on **Allow Notifications** first and then the client's own notification setting. Until you allow them, the client sees them as blocked.
+
+## Quick chat
+
+Turn on **Quick Chat From Anywhere** in the Options menu. Its keys then show Zorro's window from any app, with the cursor in the message box. They use the same window and never send or change what you wrote.
+
+- If a chat is open, it stays open. From any other page, the app opens the main chat.
+- If you are writing on another page, or a dialog or call is open there, the window only comes to the front and the page stays. This looks at the field you are in and at every changed text area. Text in a short field that you have left is not noticed.
+- The keys work while the app runs, also when its window is hidden. Quitting frees them.
+
+Choose the keys under **Quick Chat Keys**. For others, quit the app and set `"quickChatKeys"` in `settings.json`, for example `"Ctrl+Alt+Q"`. Use at least two of `Ctrl`, `Alt` and `Shift` with a letter, a digit or `Space`. A letter or digit needs `Alt`. With keys that can't be used, the app goes back to `Ctrl+Alt+J`.
+
+If another app already has the keys, the app says so and keeps your earlier choice. If that happens when the app starts, the Options menu says it instead. Some systems don't report it, so if nothing happens, try other keys. Two cases to know:
+
+- On macOS, VoiceOver uses `Ctrl+Alt` (Control-Option) for its own commands. Choose `Ctrl+Shift+Space` or `Alt+Shift+J` with it.
+- On Windows, `Ctrl+Alt` is the same as `AltGr`, which types characters on some keyboards.
+
+On Linux with Wayland, the desktop may not let apps have such keys at all.
 
 ## Open at Login
 
@@ -179,7 +198,7 @@ npm run typecheck
 npm test
 ```
 
-The tests run in plain Node. They cover the rules for addresses, navigation, permissions, downloads, window position, settings, menus, the login item and packaging, with stand-ins for Electron and Apple's tools. They don't open a window, change a login item or make a real app, so check the tray, dialogs, keys, microphone, Open at Login and `npm run package:mac` by hand after an Electron update.
+The tests run in plain Node. They cover the rules for addresses, navigation, permissions, downloads, window position, settings, menus, shortcuts, the login item and packaging, with stand-ins for Electron and Apple's tools. They don't open a window, change a login item or make a real app, so check the tray, dialogs, keys, microphone, Open at Login and `npm run package:mac` by hand after an Electron update.
 
 | File | Role |
 | --- | --- |
@@ -190,6 +209,7 @@ The tests run in plain Node. They cover the rules for addresses, navigation, per
 | `src/shell.ts` | Connects window, menus, tray and options |
 | `src/window.ts`, `src/window-state.ts` | The window and its position |
 | `src/menus.ts`, `src/commands.ts` | Menus, and the places they open |
+| `src/shortcuts.ts` | The keys that work in every app, and which ones are allowed |
 | `src/settings.ts` | The settings file |
 | `src/icon.ts`, `src/notice.ts` | The drawn icon and the "not reachable" page |
 | `scripts/package-mac.ts`, `scripts/icns.ts` | The Mac app, its checks and its icon file |

@@ -16,6 +16,9 @@ const STATE: MenuState = {
   notifications: false,
   microphone: false,
   microphoneBlocked: false,
+  quickChat: false,
+  quickChatKeys: "Ctrl+Alt+J",
+  keysTaken: [],
 };
 
 function recorder() {
@@ -23,6 +26,7 @@ function recorder() {
   const actions: MenuActions = {
     run: (id) => calls.push(`run ${id}`),
     toggle: (id) => calls.push(`toggle ${id}`),
+    chooseQuickChatKeys: (keys) => calls.push(`keys ${keys}`),
     toggleWindow: () => calls.push("window"),
     reload: () => calls.push("reload"),
     back: () => calls.push("back"),
@@ -84,12 +88,29 @@ test("options show their state, and macOS has no tray choice", () => {
   const { calls, actions } = recorder();
   const boxes = (state: MenuState) =>
     flat(appMenu(state, actions)).flatMap(({ type, checked }) => (type === "checkbox" ? [checked] : []));
-  assert.deepEqual(boxes(STATE), [true, false, false, false, false]);
-  assert.deepEqual(boxes({ ...STATE, mac: true, keepAwake: true }), [true, false, false, false]);
-  assert.deepEqual(boxes({ ...STATE, microphone: true }), [true, false, false, false, true]);
+  assert.deepEqual(boxes(STATE), [true, false, false, false, false, false]);
+  assert.deepEqual(boxes({ ...STATE, mac: true, keepAwake: true }), [true, false, false, false, false]);
+  assert.deepEqual(boxes({ ...STATE, quickChat: true }), [true, false, false, true, false, false]);
+  assert.deepEqual(boxes({ ...STATE, microphone: true }), [true, false, false, false, false, true]);
   click(appMenu(STATE, actions), "Keep Computer Awake");
   click(appMenu(STATE, actions), "Allow Microphone");
   assert.deepEqual(calls, ["toggle keepAwake", "toggle microphone"]);
+});
+
+test("the quick chat keys are a choice of one, with the owner's own among them", () => {
+  const { calls, actions } = recorder();
+  const radios = (quickChatKeys: string) =>
+    flat(appMenu({ ...STATE, quickChatKeys }, actions)).filter(({ type }) => type === "radio");
+  assert.deepEqual(radios("Ctrl+Alt+J").map(({ label, checked }) => [label, checked]), [
+    ["Ctrl+Alt+J", true],
+    ["Ctrl+Shift+Space", false],
+    ["Alt+Shift+J", false],
+  ]);
+  const own = radios("Ctrl+Alt+Q");
+  assert.equal(own.length, 4);
+  assert.deepEqual(own.filter(({ checked }) => checked).map(({ label }) => label), ["Ctrl+Alt+Q"]);
+  click(appMenu(STATE, actions), "Ctrl+Shift+Space");
+  assert.deepEqual(calls, ["keys Ctrl+Shift+Space"]);
 });
 
 test("the menu says when the system blocks the microphone", () => {

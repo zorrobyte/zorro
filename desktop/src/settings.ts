@@ -4,6 +4,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { parseKeys, QUICK_CHAT_KEYS } from "./shortcuts.ts";
 import { parseWindowState, type WindowState } from "./window-state.ts";
 
 export interface Settings {
@@ -12,6 +13,9 @@ export interface Settings {
   closeToTray: boolean;
   keepAwake: boolean;
   globalShortcut: boolean;
+  quickChat: boolean;
+  /** Kept while quick chat is off. Always keys that parseKeys accepts. */
+  quickChatKeys: string;
   /** The answer for each origin, so another server never inherits it. */
   notifications: Answers;
   /** Also for each origin. */
@@ -34,6 +38,8 @@ export function parseSettings(raw: unknown): Settings {
     closeToTray: from.closeToTray !== false,
     keepAwake: from.keepAwake === true,
     globalShortcut: from.globalShortcut === true,
+    quickChat: from.quickChat === true,
+    quickChatKeys: parseKeys(from.quickChatKeys) ?? QUICK_CHAT_KEYS[0],
     notifications: parseAnswers(from.notifications),
     microphone: parseAnswers(from.microphone),
   };

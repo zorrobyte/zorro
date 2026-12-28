@@ -12,18 +12,23 @@ import {
   systemPreferences,
   Tray,
 } from "electron";
-import { COMMANDS, type Command, type CommandId, callScript } from "./commands.ts";
+import { COMMANDS, type Command, type CommandId, callScript, QUICK_CHAT_SCRIPT } from "./commands.ts";
 import { type Consent, guardPage, guardSession } from "./guard.ts";
 import { drawMark } from "./icon.ts";
 import { isRegistered, LoginItem, type LoginState } from "./login-item.ts";
-import { appMenu, type MenuActions, type MenuState, SHOW_HIDE_KEYS, type Toggle, trayMenu } from "./menus.ts";
+import { appMenu, type MenuActions, type MenuState, type Toggle, trayMenu } from "./menus.ts";
 import { Microphone } from "./microphone.ts";
 import { noticePage } from "./notice.ts";
 import { classify, hidesOnClose, type SystemAccess, systemAccess } from "./policy.ts";
 import type { SettingsStore } from "./settings.ts";
+import { SHOW_HIDE_KEYS } from "./shortcuts.ts";
 import { createWindow, hideWindow, revealWindow } from "./window.ts";
 
 const MAC = process.platform === "darwin";
+/** The options that hold keys in every app. */
+const SHORTCUTS = ["globalShortcut", "quickChat"] as const;
+type Shortcut = (typeof SHORTCUTS)[number];
+const isShortcut = (id: Toggle): id is Shortcut => SHORTCUTS.some((shortcut) => shortcut === id);
 
 function microphoneAccess(): SystemAccess {
   // Electron has no such status on Linux.
@@ -53,6 +58,10 @@ export class Shell {
   /** The window shows a page of its own, such as the notice, instead of Zorro. */
   #ownPage = false;
   #awake: number | undefined;
+  /** The keys that the system gave to Zorro. */
+  readonly #held = new Map<Shortcut, string>();
+  /** Counts the uses of quick chat, so only the last one can open the chat. */
+  #quickChats = 0;
 
   constructor(origin: string, settings: SettingsStore) {
     this.#origin = origin;
@@ -60,6 +69,7 @@ export class Shell {
     this.#actions = {
       run: (id) => void this.#run(id),
       toggle: (id) => this.#toggle(id),
+      chooseQuickChatKeys: (keys) => this.#chooseQuickChatKeys(keys),
       toggleWindow: () => this.#toggleWindow(this.#window.isVisible() && !this.#window.isMinimized()),
       reload: () => this.#reload(),
       back: () => this.#window.webContents.navigationHistory.goBack(),
@@ -95,8 +105,9 @@ export class Shell {
     });
 
     this.#applyKeepAwake();
-    if (settings.value.globalShortcut && !this.#applyGlobalShortcut())
-      console.warn(`${SHOW_HIDE_KEYS} is in use by another app`);
+    // Without a dialog at every start: the menu says it. The option stays on for the next start.
+    for (const id of SHORTCUTS)
+      if (!this.#applyShortcut(id)) console.warn(`${this.#keysOf(id)} is in use by another app`);
     this.#refreshMenus();
     this.#load(`${origin}/`);
   }
@@ -184,6 +195,25 @@ export class Shell {
     if (contents.getURL() !== url) this.#load(url);
   }
 
+  /** Shows the window, ready to write in the chat. A page that could lose something stays as it is. */
+  async #quickChat(): Promise<void> {
+    if (this.#window.isDestroyed()) return;
+    const contents = this.#window.webContents;
+    const use = ++this.#quickChats;
+    this.reveal();
+    contents.focus();
+    if (this.#dropping) return; // The page is about to open again.
+    if (classify(contents.getURL(), this.#origin) !== "app") {
+      // The notice, or nothing yet. At the start the chat is on its way already.
+      if (!contents.isLoadingMainFrame()) this.#load(`${this.#origin}/`);
+      return;
+    }
+    // Not as a gesture of the owner's in the page, which could then do more than take the focus.
+    const answer: unknown = await contents.executeJavaScript(QUICK_CHAT_SCRIPT).catch(() => undefined);
+    // The chat puts the cursor in its message box when it opens.
+    if (answer === "leave" && use === this.#quickChats) this.#load(`${this.#origin}/`);
+  }
+
   /** The first button means yes. Escape and Return mean no. */
   async #confirm(options: MessageBoxOptions): Promise<boolean> {
     const box: MessageBoxOptions = { type: "question", defaultId: 1, cancelId: 1, noLink: true, ...options };
@@ -249,7 +279,8 @@ export class Shell {
   }
 
   #menuState(): MenuState {
-    const { closeToTray, keepAwake, globalShortcut: shortcut, notifications, microphone } = this.#settings.value;
+    const { value } = this.#settings;
+    const { closeToTray, keepAwake, quickChat, quickChatKeys, notifications, microphone } = value;
     const listens = microphone[this.#origin] === true;
     return {
       mac: MAC,
@@ -257,7 +288,10 @@ export class Shell {
       login: this.#loginItem.state(),
       closeToTray,
       keepAwake,
-      globalShortcut: shortcut,
+      globalShortcut: value.globalShortcut,
+      quickChat,
+      quickChatKeys,
+      keysTaken: SHORTCUTS.filter((id) => value[id] && !this.#held.has(id)).map((id) => this.#keysOf(id)),
       notifications: notifications[this.#origin] === true,
       microphone: listens,
       microphoneBlocked: listens && microphoneAccess() === "blocked",
@@ -282,11 +316,23 @@ export class Shell {
     }
     this.#settings.update({ ...this.#settings.value, [id]: on });
     if (id === "keepAwake") this.#applyKeepAwake();
-    if (id === "globalShortcut" && !this.#applyGlobalShortcut()) {
-      this.#settings.update({ globalShortcut: false });
-      dialog.showErrorBox("Shortcut not available", `${SHOW_HIDE_KEYS} is in use by another app.`);
-    }
+    const refused = isShortcut(id) && !this.#applyShortcut(id);
+    if (refused) this.#settings.update({ ...this.#settings.value, [id]: false });
     this.#refreshMenus();
+    if (refused) this.#tellTaken(this.#keysOf(id));
+  }
+
+  #chooseQuickChatKeys(keys: string): void {
+    const { quickChatKeys: before } = this.#settings.value;
+    this.#settings.update({ quickChatKeys: keys });
+    const refused = !this.#applyShortcut("quickChat");
+    if (refused) this.#settings.update({ quickChatKeys: before });
+    this.#refreshMenus();
+    if (refused) this.#tellTaken(keys);
+  }
+
+  #tellTaken(keys: string): void {
+    dialog.showErrorBox("Shortcut not available", `${keys} is in use by another app.`);
   }
 
   /** Not in the settings file: a second copy of the system's answer could only go stale. */
@@ -313,9 +359,24 @@ export class Shell {
     }
   }
 
-  #applyGlobalShortcut(): boolean {
-    globalShortcut.unregister(SHOW_HIDE_KEYS);
-    if (!this.#settings.value.globalShortcut) return true;
-    return globalShortcut.register(SHOW_HIDE_KEYS, () => this.#toggleWindow(this.#window.isFocused()));
+  #keysOf(id: Shortcut): string {
+    return id === "quickChat" ? this.#settings.value.quickChatKeys : SHOW_HIDE_KEYS;
+  }
+
+  #press(id: Shortcut): void {
+    if (id === "quickChat") void this.#quickChat();
+    else this.#toggleWindow(this.#window.isFocused());
+  }
+
+  /** Gives false when another app has the keys. What Zorro held before then still works. */
+  #applyShortcut(id: Shortcut): boolean {
+    const wanted = this.#settings.value[id] ? this.#keysOf(id) : undefined;
+    const held = this.#held.get(id);
+    if (wanted === held) return true;
+    if (wanted && !globalShortcut.register(wanted, () => this.#press(id))) return false;
+    if (held) globalShortcut.unregister(held);
+    if (wanted) this.#held.set(id, wanted);
+    else this.#held.delete(id);
+    return true;
   }
 }
