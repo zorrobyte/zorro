@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Zorro</title>
+<style>
+  :root { color-scheme: light dark; --bg: light-dark(#fbfaf8, #161514); --fg: light-dark(#1d1b19, #ece8e3);
+    --dim: light-dark(#6f6963, #a19a92); --mine: light-dark(#ebe6df, #2c2926); --line: light-dark(#ddd6cd, #35312d);
+    --go: light-dark(#b3361f, #f0785f); }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 system-ui, sans-serif; }
+  #log { flex: 1; overflow-y: auto; padding: 24px 16px; }
+  #log > div { max-width: 700px; margin: 0 auto 16px; overflow-wrap: anywhere; }
+  .owner { display: flex; justify-content: flex-end; }
+  .owner > div { background: var(--mine); padding: 8px 14px; border-radius: 16px; max-width: 85%; white-space: pre-wrap; }
+  .zorro p { margin: 0 0 10px; } .zorro ul, .zorro ol { margin: 0 0 10px; padding-left: 22px; }
+  .zorro pre { background: var(--mine); padding: 12px; border-radius: 8px; overflow-x: auto; }
+  .zorro code { font: 14px ui-monospace, monospace; } a { color: var(--go); }
+  time { display: block; color: var(--dim); font-size: 13px; }
+  #state { color: var(--dim); font-size: 14px; min-height: 21px; } #state.bad { color: var(--go); }
+  form { display: flex; gap: 8px; max-width: 732px; width: 100%; margin: 0 auto;
+    padding: 8px 16px calc(16px + env(safe-area-inset-bottom)); }
+  textarea { flex: 1; resize: none; max-height: 40dvh; font: inherit; color: inherit; background: transparent;
+    border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; field-sizing: content; }
+  textarea:focus-visible, button:focus-visible { outline: 2px solid var(--go); outline-offset: 1px; }
+  button { font: inherit; font-weight: 600; color: var(--bg); background: var(--go); border: 0; border-radius: 14px;
+    padding: 0 18px; min-height: 44px; align-self: end; cursor: pointer; }
+</style>
+<div id="log" role="log" aria-live="polite"><div id="live" class="zorro"></div><div id="state"></div></div>
+<form id="form">
+  <textarea id="text" rows="1" placeholder="Message Zorro" aria-label="Message Zorro" autofocus></textarea>
+  <button id="go">Send</button>
+</form>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const log = $("log"), live = $("live"), state = $("state"), text = $("text"), go = $("go");
+  let busy = false;
+  const post = (path, body = {}) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  // Small Markdown: everything is escaped first, so nothing the model writes can become markup of its own.
+  const inline = (s) => s
+    .replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  function markdown(source) {
+    const safe = source.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+    return safe.split(/```\w*\n?/).map((part, i) => i % 2 ? `<pre><code>${part}</code></pre>` :
+      part.split(/\n{2,}/).filter((b) => b.trim()).map((block) => {
+        const lines = block.trim().split("\n");
+        if (lines.every((l) => /^\s*[-*] /.test(l))) return `<ul>${lines.map((l) => `<li>${inline(l.replace(/^\s*[-*] /, ""))}</li>`).join("")}</ul>`;
+        if (lines.every((l) => /^\s*\d+\. /.test(l))) return `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\s*\d+\. /, ""))}</li>`).join("")}</ol>`;
+        return `<p>${lines.map((l) => inline(/^#+ /.test(l) ? `**${l.replace(/^#+ /, "")}**` : l)).join("<br>")}</p>`;
+      }).join("")).join("");
+  }
+  const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const keepEnd = (change) => { const stick = atEnd(); change(); if (stick) log.scrollTop = log.scrollHeight; };
+
+  let lastAt = 0;
+  function add(message) {
+    const row = document.createElement("div");
+    row.className = message.role;
+    row.dataset.message = message.id;
+    if (message.role === "owner") row.append(Object.assign(document.createElement("div"), { textContent: message.text }));
+    else row.innerHTML = markdown(message.text);
+    if (message.at && message.at - lastAt > 30 * 60e3)
+      log.insertBefore(Object.assign(document.createElement("div"), { innerHTML: `<time>${new Date(message.at).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>` }), live);
+    lastAt = message.at ?? lastAt;
+    log.insertBefore(row, live);
+  }
+  const doing = { web_search: "Searching the web", web_read: "Reading a page", memory_search: "Looking through memory",
+    memory_forget: "Forgetting", goal_save: "Updating goals", schedule_add: "Setting a reminder", schedule_cancel: "Cancelling" };
+
+  const events = new EventSource("/events");
+  events.onerror = () => { state.textContent = "Reconnecting…"; };
+  events.onmessage = ({ data }) => {
+    const event = JSON.parse(data);
+    keepEnd(() => {
+      if (event.type === "history") {
+        while (log.firstChild !== live) log.firstChild.remove();
+        lastAt = 0;
+        event.messages.forEach(add);
+        requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; });
+      } else if (event.type === "message") {
+        live.innerHTML = "";
+        add(event.message);
+      } else if (event.type === "live") {
+        busy = event.busy;
+        live.innerHTML = event.text ? markdown(event.text) : "";
+        state.className = event.error ? "bad" : "";
+        state.textContent = event.error ? `That didn't work: ${event.error}`
+          : event.tools.length ? event.tools.map((t) => doing[t] ?? t).join(", ") + "…"
+          : busy && !event.text ? "Thinking…" : "";
+        button();
+      }
+    });
+  };
+  const button = () => { go.textContent = busy && !text.value.trim() ? "Stop" : "Send"; };
+  text.oninput = button;
+  text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); } };
+  $("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const value = text.value.trim();
+    if (!value) { if (busy) await post("/stop"); return; }
+    text.value = "";
+    const ok = await post("/send", { text: value, id: crypto.randomUUID() }).then((r) => r.ok, () => false);
+    if (!ok) { text.value = value; state.className = "bad"; state.textContent = "Not sent. Is Zorro running?"; }
+    log.scrollTop = log.scrollHeight;
+  };
+</script>
+</html>
