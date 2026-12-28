@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Config } from "./config.ts";
+import { disabledContext } from "./disabled-context.ts";
 import { acquireLease } from "./lease.ts";
 import { createTeardown, during, STOP_DEADLINE, within } from "./lifecycle.ts";
 import type { Plugin, PluginParts, Zorro } from "./plugin.ts";
@@ -82,7 +83,9 @@ export async function openZorro(options: {
   const pages = await loadClient();
   const ctx = BACKGROUND_CONTEXT;
   const registry = createRegistry();
-  const shared: Extension[] = [];
+  // Hooks run in this order, and this one has to run before those of the plugins.
+  const shared: Extension[] = [disabledContext];
+  registry.install(disabledContext);
   const parts = new Map<string, PluginParts>();
   let routes: Routes;
   /** The same routes, but only from when every plugin has started until the first one stops. */
