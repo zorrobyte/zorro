@@ -329,7 +329,12 @@ test("a command cut off by a restart is told to nobody and does not run again", 
   await f.send("main", running("echo later > later.txt"));
   const waiting = await f.latest();
   for (const { id } of [cut, waiting]) assert.equal(await f.decide(id), 200);
-  await f.until(() => existsSync(join(f.root, "count.txt")), "the command to start");
+  // Shell redirection creates the file before echo writes. Wait for the actual side effect before restarting.
+  await f.until(
+    () =>
+      existsSync(join(f.root, "count.txt")) && readFileSync(join(f.root, "count.txt"), "utf8") === "ran\n",
+    "the command to write its marker",
+  );
   const calls = f.faux.state.callCount;
 
   await f.restart();

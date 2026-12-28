@@ -2,7 +2,7 @@
 
 [MIT license](LICENSE) · [Setup](#first-start) · [Linux deployment](deploy/linux.md) · [Feature coverage](https://github.com/zorrobyte/zorro/blob/main/docs/coverage.md)
 
-A self-hosted personal assistant for one owner. Run it as ordinary Node processes on Linux or macOS, or use the initial [Docker Compose deployment](deploy/docker.md). You supply the model through an OpenAI-compatible server.
+A self-hosted personal assistant for one owner. Run it as ordinary Node processes on Linux or macOS, or use the [Docker Compose deployment](deploy/docker.md), with an optional dedicated offline terminal computer. You supply the model through an OpenAI-compatible server.
 
 Chats, tasks, schedules, goals and approvals are kept by Pi Durable in one SQLite database, so work goes on after a restart. What Zorro remembers about you is in Markdown files next to it. See [Memory](#memory).
 

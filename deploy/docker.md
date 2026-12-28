@@ -74,3 +74,6 @@ A Docker build and live deployment require a Docker Engine. The included tests c
 ## Verification of the initial package
 
 The initial implementation was checked with the actual Docker Compose configuration resolver on Fedora (the Docker Engine was not running), and the same image built and ran as two disposable rootless Podman containers there. The smoke test verified backend health, gateway sign-in, refusal of wrong-host and unauthenticated requests, authenticated forwarding, the single loopback-published gateway port, no gateway data mount, and data persistence after removing and recreating both containers. No live Zorro instance was changed. Docker Engine/Compose end-to-end startup remains a separate validation step.
+
+
+The optional computer overlay was also resolved by Docker Compose and exercised in a disposable three-container rootless Podman installation on Fedora. The smoke test checked authenticated core-to-computer execution, wrong-key rejection, no core or gateway credential/data mounts in the worker, no network route, read-only socket directory in core, persistence after worker recreation, duplicate-run rejection across restart, and failure without local fallback when the worker was removed. No Docker Engine or live installation was started. Browser isolation and direct file transfer remain separate work.
