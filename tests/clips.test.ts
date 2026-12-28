@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Script } from "node:vm";
@@ -92,6 +92,19 @@ function mp4({ width = 1280, height = 720, seconds = 3, audio = false, profile =
   ]);
 }
 
+/** The JSON lines another process has appended to a file so far. One without its newline is still being written. */
+function records<T>(path: string): T[] {
+  if (!existsSync(path)) return [];
+  const complete = readFileSync(path, "utf8").split("\n").slice(0, -1);
+  return complete.map((line, index) => {
+    try {
+      return JSON.parse(line) as T;
+    } catch (cause) {
+      throw new Error(`Record ${index + 1} in ${path} is malformed: ${line}`, { cause });
+    }
+  });
+}
+
 /** A program that is called like ffmpeg and leaves the prepared clip, or misbehaves as its `mode` says. */
 function fakeFfmpeg(t: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "zorro-clips-ffmpeg-"));
@@ -128,13 +141,7 @@ else if (output !== "-" && mode !== "nothing") fs.copyFileSync(own("clip.mp4"), 
     mode: (mode: string) => writeFileSync(join(folder, "mode"), mode),
     /** What it makes from now on. */
     result: (bytes: Buffer) => writeFileSync(join(folder, "clip.mp4"), bytes),
-    calls: (): Call[] =>
-      existsSync(join(folder, "calls"))
-        ? readFileSync(join(folder, "calls"), "utf8")
-            .trim()
-            .split("\n")
-            .map((line) => JSON.parse(line))
-        : [],
+    calls: () => records<Call>(join(folder, "calls")),
     /** Only the calls that make a clip. */
     encodes: () => fake.calls().filter(({ args }) => args.at(-1) !== "-"),
   };
@@ -285,6 +292,30 @@ function fixture(t: TestContext, options: Record<string, unknown> = {}, more: Re
   };
   return f;
 }
+
+test("the stand-in tells of a call once its record is complete, and of a malformed record", (t) => {
+  const ffmpeg = fakeFfmpeg(t);
+  const written = (text: string) => writeFileSync(join(dirname(ffmpeg.program), "calls"), text);
+  const call = (output: string): Call => ({ args: [output], cwd: "/", env: [], folder: 0o700, files: {} });
+  const [first, second] = [call("one.mp4"), call("two.mp4")];
+  const [one, two] = [first, second].map((made) => JSON.stringify(made));
+  assert.deepEqual(ffmpeg.calls(), [], "no file yet");
+  for (const [text, expected] of [
+    ["", []],
+    [one!.slice(0, 9), []],
+    [one!, []],
+    [`${one}\n`, [first]],
+    [`${one}\n${two!.slice(0, 9)}`, [first]],
+    [`${one}\n${two}\n`, [first, second]],
+  ] as const) {
+    written(text);
+    assert.deepEqual(ffmpeg.calls(), expected, JSON.stringify(text));
+  }
+  for (const text of [`${one!.slice(0, 9)}\n`, "\n", `${one}\n{\n${two}\n`, `{\n${two!.slice(0, 9)}`]) {
+    written(text);
+    assert.throws(() => ffmpeg.calls(), /Record [12] in .* is malformed/, JSON.stringify(text));
+  }
+});
 
 test("switched off or set up wrongly, it says why and starts nothing", async (t) => {
   for (const [options, problem] of [
