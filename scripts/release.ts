@@ -52,9 +52,9 @@ const RUNTIME = [
   /^plugins\/[\w-]+\/[\w-]+\.(css|html|js|md|ts)$/,
   // The helpers for the optional embeddings and for speech on a Mac. No other Python file belongs here.
   /^plugins\/(memory\/encode|speech\/transcribe)\.py$/,
-  /^scripts\/(backup|check-chats|check-memory|doctor|release|reset|restore)\.ts$/,
+  /^scripts\/(backup|check-chats|check-memory|doctor|docker-init|release|reset|restore)\.ts$/,
   // The example proxies, for the app and for public pages. A Caddyfile in use can hold the owner's address and keys.
-  /^deploy\/([\w-]+\.(md|service)|Caddyfile(\.pages)?\.example)$/,
+  /^deploy\/([\w-]+\.(md|service)|Caddyfile(\.pages)?\.example|Dockerfile(\.dockerignore)?|compose\.yaml)$/,
 ];
 /** Keys that someone pasted into a file that is packed. Only those with a form that is easy to tell are found. */
 const KEYS = [

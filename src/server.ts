@@ -335,7 +335,10 @@ export function serve(
   handler: (request: Request) => Response | Promise<Response>,
   publicOrigin?: string,
   limits: Partial<Limits> = {},
+  bind: "127.0.0.1" | "0.0.0.0" = "127.0.0.1",
 ): Promise<Server> {
+  if (bind !== "127.0.0.1" && !publicOrigin?.startsWith("https://"))
+    throw Error("A non-loopback listener requires an HTTPS public origin.");
   const allowed: Limits = { ...LIMITS, ...limits };
   /**
    * The requests that are not over. The signal of a request follows the one it was made with only until the request is
@@ -432,6 +435,6 @@ export function serve(
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve(server));
+    server.listen(port, bind, () => resolve(server));
   });
 }

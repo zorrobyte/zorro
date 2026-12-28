@@ -1,0 +1,27 @@
+# Include only runtime source. User data, git and installed packages never enter the build context.
+*
+!package.json
+!package-lock.json
+!LICENSE
+!README.md
+!app/
+!app/**
+!plugins/
+!plugins/**
+!src/
+!src/**
+!scripts/
+!scripts/**
+!deploy/
+!deploy/**
+**/node_modules
+**/.env*
+**/secrets.env
+**/.zorro
+**/*.sqlite*
+**/*.log
+**/.DS_Store
+**/*.pem
+**/*.key
+**/*.env
+**/Caddyfile

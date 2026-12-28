@@ -461,7 +461,9 @@ test("a release of this project can check itself and build itself again before n
   for (const path of optional) assert.equal(paths.includes(path), existsSync(join(ROOT, path)), path);
   assert.deepEqual(
     paths.filter((path) => path.startsWith("scripts/") && !optional.includes(path)),
-    ["backup", "doctor", "release", "reset", "restore"].map((script) => `scripts/${script}.ts`),
+    ["backup", "docker-init", "doctor", "release", "reset", "restore"].map(
+      (script) => `scripts/${script}.ts`,
+    ),
   );
 
   const folder = unpack(archive, join(root, "clean"));

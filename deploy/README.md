@@ -1,5 +1,7 @@
 # Running Zorro as a service
 
+For the initial Docker deployment, see [Docker Compose](docker.md). This guide covers native services.
+
 Run the backend and the app as two services on one always-on Linux or macOS machine, under your ordinary user account. First follow [First start](../README.md#first-start), so that `~/.zorro/config.yaml` and `~/.zorro/secrets.env` exist and Zorro has worked once in a terminal. Stop that copy before you go on. On a machine without a screen, `node scripts/doctor.ts --smoke-model` can stand in for that first try. It has the model answer one sentence, which can cost money.
 
 To bring only the program to a Linux host, as one checked archive, follow [linux.md](linux.md) and come back here for the services.

@@ -2,7 +2,7 @@
 
 [MIT license](LICENSE) · [Setup](#first-start) · [Linux deployment](deploy/linux.md) · [Feature coverage](https://github.com/zorrobyte/zorro/blob/main/docs/coverage.md)
 
-A self-hosted personal assistant for one owner. It runs as ordinary Node processes on Linux or macOS, without containers. You supply the model through an OpenAI-compatible server.
+A self-hosted personal assistant for one owner. Run it as ordinary Node processes on Linux or macOS, or use the initial [Docker Compose deployment](deploy/docker.md). You supply the model through an OpenAI-compatible server.
 
 Chats, tasks, schedules, goals and approvals are kept by Pi Durable in one SQLite database, so work goes on after a restart. What Zorro remembers about you is in Markdown files next to it. See [Memory](#memory).
 
@@ -12,10 +12,11 @@ Chats, tasks, schedules, goals and approvals are kept by Pi Durable in one SQLit
 | App | `npm run app` | 7802 | Serves the web client, handles remote sign-in, passes requests to the backend. Never opens the database |
 | Combined | `npm start` | 7800 | Backend and web client in one process, for use on one machine |
 
-All of them listen on 127.0.0.1 only. The app and the backend must run on the same machine.
+Native services listen on 127.0.0.1 only. The app and backend must share the same local network namespace; the Docker setup keeps the backend on loopback and publishes only the authenticated gateway on host loopback.
 
 | For | See |
 | --- | --- |
+| Docker Compose setup | [deploy/docker.md](deploy/docker.md) |
 | Services that start by themselves, remote access, upgrades | [deploy/README.md](deploy/README.md) |
 | Bringing the program to a Linux host as one checked archive | [deploy/linux.md](deploy/linux.md) |
 | Checking an installation | [deploy/doctor.md](deploy/doctor.md) |

@@ -1,0 +1,71 @@
+# Gateway and core share a network namespace solely to retain the core's
+# loopback-only API. They do not share the core's data mount or secrets.
+# Publish only the authenticated app, on host loopback, behind your HTTPS proxy.
+name: zorro
+services:
+  core:
+    image: zorro:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    user: "${ZORRO_UID:?Run docker-init first}:${ZORRO_GID:?Run docker-init first}"
+    command: ["node", "src/main.ts"]
+    environment:
+      ZORRO_HOME: /data
+      HOME: /data
+      ZORRO_API_ONLY: "1"
+      ZORRO_ORIGIN: "${ZORRO_ORIGIN:?Set an exact HTTPS origin}"
+    volumes:
+      - type: bind
+        source: "${ZORRO_DATA_DIR:?Run docker-init first}"
+        target: /data
+        bind:
+          create_host_path: false
+    ports:
+      - "127.0.0.1:${ZORRO_PUBLISH_PORT:-7802}:7802"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 60s
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7800/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+  app:
+    image: zorro:local
+    pull_policy: never
+    user: "${ZORRO_UID:?Run docker-init first}:${ZORRO_GID:?Run docker-init first}"
+    command: ["node", "app/main.ts"]
+    network_mode: "service:core"
+    depends_on:
+      core:
+        condition: service_healthy
+    environment:
+      HOME: /tmp
+      ZORRO_APP_BIND: "0.0.0.0"
+      ZORRO_APP_PORT: "7802"
+      ZORRO_BACKEND_PORT: "7800"
+      ZORRO_ORIGIN: "${ZORRO_ORIGIN:?Set an exact HTTPS origin}"
+      ZORRO_ACCESS_KEY: "${ZORRO_ACCESS_KEY:?Run docker-init first}"
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 60s
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('node:http').get({hostname:'127.0.0.1',port:7802,path:'/',headers:{Host:new URL(process.env.ZORRO_ORIGIN).host}},r=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
