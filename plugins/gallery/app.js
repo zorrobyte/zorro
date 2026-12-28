@@ -1,4 +1,7 @@
-/** The gallery page. It reads the library, workspace and spaces, and hands requests to the chat as unsent drafts. */
+/**
+ * The gallery page. It reads the library, workspace and spaces. A request goes to the chat as an unsent draft, or for an
+ * image straight to the image service, when the owner presses the button that says so.
+ */
 import {
   addressOf,
   choose,
@@ -12,12 +15,24 @@ import {
   neighbour,
   parentOf,
   podcastDraft,
+  podcastNotes,
   readAddress,
   sizeOf,
   spaceItem,
   VIEWS,
   workspaceItem,
 } from "./model.js";
+import {
+  describeRender,
+  directWay,
+  evidenceOf,
+  isOpen,
+  newRequestId,
+  recentRenders,
+  renderBody,
+  setupOf,
+  watchRenders,
+} from "./renders.js";
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props, ...kids) => {
@@ -290,6 +305,7 @@ function draw() {
   $("cards").replaceChildren(...items.map(card));
   focusCard(key, pick);
   describe(items.length);
+  drawRenders();
   if (current) drawFilm();
 }
 function focusCard(key, pick) {
@@ -513,6 +529,8 @@ async function openReader(place) {
     $("meta").textContent = [aboutItem(item), item.pages ? `${item.pages} pages` : ""].filter(Boolean).join(" · ");
     $("actions").hidden = false;
     $("edit").hidden = item.kind !== "images" && item.kind !== "videos";
+    $("copy").hidden = item.kind !== "images";
+    followWithDraft(item);
     $("manageOne").textContent = item.source === "library" ? "Open in Files" : "Open in Workspace";
     $("manageOne").href =
       item.source === "library" ? `/files#${q(item.id)}` : `/workspace#${q(parentOf(item.path))}`;
@@ -585,6 +603,29 @@ addEventListener("keydown", (event) => {
 });
 $("ask").onclick = run(() => handOff(filesDraft([current]), window));
 $("edit").onclick = () => compose(current.kind === "videos" ? "video" : "image", current);
+/** The picture as PNG, the one format that every clipboard takes. */
+async function pngOf({ view }) {
+  const image = new Image();
+  image.src = view;
+  await image.decode();
+  const canvas = el("canvas", { width: image.naturalWidth, height: image.naturalHeight });
+  canvas.getContext("2d").drawImage(image, 0, 0);
+  const png = await new Promise((done) => canvas.toBlob(done, "image/png"));
+  if (!png) throw new Error("There is nothing to copy.");
+  return png;
+}
+$("copy").onclick = run(async () => {
+  const item = current;
+  if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")
+    throw new Error("This browser can’t copy pictures from here. Download it instead.");
+  try {
+    // The clipboard is asked at once, because some browsers forget the click while the picture loads.
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": pngOf(item) })]);
+  } catch {
+    throw new Error("The picture could not be copied. Download it instead.");
+  }
+  note(`Copied “${item.title}”.`);
+});
 $("trash").onclick = async () => {
   const item = current;
   if ((await moveToTrash([item])) && current === item) go({ view: state.view, folder: state.folder });
@@ -593,8 +634,13 @@ $("trash").onclick = async () => {
 // ---- Drafts for images and videos ----
 
 const DRAFTS = "zorro:gallery-drafts";
-/** The draft on show: a new image or video, or an edit of `target`. */
+/**
+ * The draft on show: a new image or video, or an edit of `target`. `attempt` names a direct request that may have
+ * arrived although its answer did not, so that pressing again cannot make a second image.
+ */
 let drafting;
+/** A direct request is on its way to the server. */
+let making = false;
 const slotOf = ({ medium, target }) => (target ? `edit ${target.key}` : medium);
 function storedDrafts() {
   try {
@@ -614,18 +660,43 @@ function drawDraft() {
   const text = draftText();
   $("bubble").hidden = !text;
   $("draftText").textContent = text;
-  $("continue").disabled = !text;
+  $("continue").disabled = !text || making;
+  $("description").readOnly = making;
+  $("shape").disabled = making;
+
+  const rendering = renders.state();
+  const direct = directWay(drafting, rendering);
+  $("direct").textContent = direct.text;
+  $("makeNow").hidden = !direct.possible;
+  $("makeNow").disabled = making || !renderBody({ ...drafting, ...fields() });
+  $("makeNow").textContent = drafting.target ? "Make edited copy now" : "Make image now";
+  $("makeNow").setAttribute("aria-busy", String(making));
+  const setup = drafting.medium === "image" ? setupOf(rendering, sources.library.status === "off") : undefined;
+  $("setup").hidden = !setup;
+  $("setupSteps").replaceChildren(...(setup?.steps ?? []).map((step) => el("li", { textContent: step })));
+  $("setupConfig").textContent = setup?.config ?? "";
+  $("setupConfig").hidden = !setup?.config;
+}
+/** Keeps a draft for this tab, or forgets it when there is nothing in it. */
+function storeDraft(draft, content) {
+  const drafts = storedDrafts();
+  if (content?.description) drafts[slotOf(draft)] = { ...content, attempt: draft.attempt };
+  else delete drafts[slotOf(draft)];
+  remember("sessionStorage", DRAFTS, JSON.stringify(drafts));
 }
 function keepDraft() {
-  const drafts = storedDrafts();
-  if ($("description").value) drafts[slotOf(drafting)] = fields();
-  else delete drafts[slotOf(drafting)];
-  remember("sessionStorage", DRAFTS, JSON.stringify(drafts));
+  // Other words are another request.
+  delete drafting.attempt;
+  storeDraft(drafting, fields());
+  $("makeProblem").hidden = true;
   drawDraft();
 }
-function compose(medium, target) {
+/** Opens a draft. `carried` is what stood in the composer, when it only follows the owner to another picture. */
+function compose(medium, target, carried) {
   drafting = { medium, target };
-  const { description = "", shape = "", seconds = "" } = storedDrafts()[slotOf(drafting)] ?? {};
+  const kept = storedDrafts()[slotOf(drafting)];
+  drafting.attempt = kept?.attempt;
+  const { description = "", shape = "", seconds = "" } = kept ?? carried ?? {};
   $("description").value = description;
   $("shape").value = shape;
   $("seconds").value = seconds;
@@ -639,8 +710,19 @@ function compose(medium, target) {
     el("strong", { textContent: target?.title ?? "" }),
   );
   $("composer").hidden = false;
+  $("makeProblem").hidden = true;
+  if (!carried) {
+    startedId = "";
+    if (medium === "image") renders.refresh();
+  }
   drawDraft();
-  $("description").focus();
+  drawRenders();
+  if (!carried) $("description").focus();
+}
+/** An open edit goes along to the next picture. Its words stay, and also remain with the picture they were for. */
+function followWithDraft(item) {
+  if ($("composer").hidden || drafting?.medium !== "image" || !drafting.target) return;
+  if (item.kind === "images" && item.key !== drafting.target.key) compose("image", item, fields());
 }
 function clearDraft() {
   $("composerForm").reset();
@@ -667,15 +749,183 @@ $("composerForm").onsubmit = (event) => {
   }
 };
 
+// ---- Images made directly ----
+
+const RENDER_VIEWS = ["all", "images"];
+const renders = watchRenders({
+  read,
+  post,
+  changed() {
+    drawRenders();
+    if (drafting) drawDraft();
+    verify();
+  },
+});
+/** The request made in the open composer. */
+let startedId = "";
+let showAll = false;
+let openBefore = 0;
+/** Requests whose image was looked for in the library after they were reported as made. */
+const checked = new Set();
+
+const inLibrary = (id) => sources.library.items.find((item) => item.id === id && item.kind === "images");
+/** What the library says about the image of a request. */
+function keptOf({ id, result }) {
+  if (!result) return undefined;
+  if (inLibrary(result.id)) return "yes";
+  if (!checked.has(id)) return "checking";
+  return sources.library.status === "ready" ? "no" : "unknown";
+}
+/** A request that is reported as made counts only once its image is in the library, which is read again for that. */
+async function verify() {
+  const due = renders.state().renders.filter((render) => render.status === "done" && keptOf(render) === "checking");
+  if (!due.length) return;
+  await load("library");
+  for (const { id } of due) checked.add(id);
+  drawRenders();
+}
+
+/** Failures while the composer is open are shown in it, because on a phone it covers the rest. */
+function complain(error, more = "") {
+  const text = `${error.message}${more}`;
+  if ($("composer").hidden) return note(text, true);
+  $("makeProblem").textContent = text;
+  $("makeProblem").hidden = false;
+}
+
+const openLink = (item, text) =>
+  el("a", {
+    href: hrefOf(item, { view: "images", folder: "" }),
+    textContent: text,
+    onclick: () => {
+      $("composer").hidden = true;
+    },
+  });
+function sourceOf({ id }) {
+  const item = inLibrary(id);
+  const gone = !item && sources.library.status === "ready" ? ", which is no longer in the library" : "";
+  const link = item && openLink(item, `“${item.title}”`);
+  return el("small", {}, "Edited from ", ...(link ? [link, ` (library id ${id})`] : [`library id ${id}${gone}`]));
+}
+function jobRow(render) {
+  const kept = keptOf(render);
+  const made = kept === "yes" ? inLibrary(render.result.id) : undefined;
+  const { text, bad } = describeRender(render, kept);
+  const about = el(
+    "div",
+    { className: "about" },
+    el("strong", { textContent: render.title }),
+    el("p", { textContent: text, className: bad ? "bad" : "" }),
+    el("small", { textContent: evidenceOf(render, when) }),
+  );
+  if (render.image) about.append(sourceOf(render.image));
+  const row = el("li", {}, ...(made ? [el("img", { alt: "", src: made.preview })] : []), about);
+  let action;
+  if (made) {
+    action = openLink(made, "Open image");
+    action.className = "button";
+  } else if (isOpen(render) && render.status !== "cancelling") {
+    action = el("button", { type: "button", textContent: "Cancel" });
+    action.setAttribute("aria-label", `Cancel ${render.title}`);
+    action.onclick = async () => {
+      action.disabled = true;
+      try {
+        await renders.cancel(render.id);
+      } catch (error) {
+        action.disabled = false;
+        complain(error);
+      }
+    };
+  }
+  if (action) {
+    action.dataset.job = render.id;
+    row.append(action);
+  }
+  return row;
+}
+function fillJobs(list, shown) {
+  const { job } = list.contains(document.activeElement) ? document.activeElement.dataset : {};
+  list.replaceChildren(...shown.map(jobRow));
+  if (job) [...list.querySelectorAll("[data-job]")].find((node) => node.dataset.job === job)?.focus();
+}
+function drawRenders() {
+  const { renders: all, status, error } = renders.state();
+  const open = all.filter(isOpen).length;
+  $("jobs").hidden = !all.length || !RENDER_VIEWS.includes(state.view);
+  // It opens by itself for something new. After that the owner decides.
+  if (open > openBefore) $("jobs").open = true;
+  openBefore = open;
+  $("jobsTitle").textContent = open ? `Image requests: ${open} not finished` : "Image requests";
+  $("jobsProblem").hidden = status !== "failed";
+  $("jobsProblem").textContent = `This may be out of date. ${error}`;
+  const recent = recentRenders(all);
+  fillJobs($("jobList"), showAll ? all : recent);
+  $("jobsMore").hidden = recent.length === all.length;
+  $("jobsMore").textContent = showAll ? "Show fewer" : `Show all ${all.length}`;
+
+  const started = all.filter(({ id }) => id === startedId);
+  $("started").hidden = !started.length;
+  fillJobs($("startedList"), started);
+}
+$("jobsMore").onclick = () => {
+  showAll = !showAll;
+  drawRenders();
+};
+$("makeNow").onclick = async () => {
+  const mine = drafting;
+  const content = fields();
+  const body = renderBody({ ...mine, ...content });
+  if (making || !body) return;
+  making = true;
+  $("makeProblem").hidden = true;
+  mine.attempt ??= newRequestId();
+  storeDraft(mine, content);
+  drawDraft();
+  try {
+    const { id } = await renders.start({ ...body, requestId: mine.attempt });
+    startedId = id;
+    storeDraft(mine);
+    // The owner may have gone to another picture meanwhile, whose draft stays.
+    if (slotOf(drafting) === slotOf(mine)) {
+      delete drafting.attempt;
+      $("composerForm").reset();
+    }
+    drawRenders();
+  } catch (error) {
+    complain(error, " Your words are kept, and pressing again won’t make a second image.");
+  }
+  making = false;
+  drawDraft();
+  // A disabled button loses the focus: on to the request, or back to the button after a failure.
+  if (!$("composer").hidden) ($("makeProblem").hidden ? $("started") : $("makeNow")).focus();
+};
+
 // ---- Podcasts ----
 
+/** What the last look at the voice service and the schedule found. */
+let recording = {};
 const podcastText = () => podcastDraft({ topic: $("topic").value, cadence: $("cadence").value });
 const checkPodcast = () => {
   $("podcastGo").disabled = !podcastText();
+  $("voice").textContent = podcastNotes({ ...recording, cadence: $("cadence").value });
 };
+async function checkRecording() {
+  const mine = {};
+  recording = mine;
+  checkPodcast();
+  const speech = read("/speech/status").catch((error) =>
+    error.absent ? null : { enabled: true, ready: false, detail: error.message },
+  );
+  const schedule = fetch("/tasks", { method: "HEAD" }).then(
+    ({ status }) => status !== 404,
+    () => undefined,
+  );
+  Object.assign(mine, { speech: await speech, schedule: await schedule });
+  if (recording === mine) checkPodcast();
+}
 $("newPodcast").onclick = () => {
   $("podcastForm").reset();
-  checkPodcast();
+  checkRecording();
   $("podcast").showModal();
 };
 $("podcastForm").oninput = checkPodcast;
@@ -714,6 +964,7 @@ function route() {
   draw();
   // The filmstrip shows every picture, whichever view it was opened from.
   refresh(place.id || place.path ? [...new Set([...NEEDS[state.view], ...NEEDS.images])] : undefined);
+  if (!place.id && !place.path && RENDER_VIEWS.includes(state.view)) renders.refresh();
 }
 function go(place) {
   history.pushState(null, "", addressOf(place));
@@ -732,6 +983,11 @@ addEventListener("popstate", route);
 // Everything but the walk through the workspace, which takes many requests.
 addEventListener("focus", () => {
   refresh(NEEDS[state.view].filter((name) => name !== "media"));
+  renders.refresh();
+});
+// Requests are not followed while the page is hidden.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") renders.refresh();
 });
 
 /** Leaves out links to pages that no plugin serves. HEAD asks without loading them. */

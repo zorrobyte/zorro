@@ -74,6 +74,12 @@ export const PAGE = `<!doctype html>
       <button id="askPicked" type="button">Ask Zorro</button>
       <button id="trashPicked" type="button" class="bad">Move to trash</button>
     </div>
+    <details id="jobs" hidden>
+      <summary id="jobsTitle">Image requests</summary>
+      <p id="jobsProblem" class="bad" hidden></p>
+      <ul id="jobList" class="jobs"></ul>
+      <button id="jobsMore" type="button" hidden></button>
+    </details>
     <p id="problem" class="dim" hidden></p>
     <ul id="cards" class="grid"></ul>
     <p id="empty" class="dim" hidden></p>
@@ -86,6 +92,7 @@ export const PAGE = `<!doctype html>
         <button id="edit" type="button" class="main">Edit with Zorro</button>
         <button id="ask" type="button">Ask Zorro</button>
         <a id="manageOne" class="button">Open in Files</a>
+        <button id="copy" type="button">Copy image</button>
         <a id="download" class="button" download>Download</a>
         <button id="trash" type="button" class="bad">Move to trash</button>
       </div>
@@ -102,8 +109,14 @@ export const PAGE = `<!doctype html>
   <header><h2 id="composerTitle"></h2><button id="closeComposer" type="button" aria-label="Close draft">✕</button></header>
   <div id="conversation">
     <div id="target" hidden></div>
-    <p class="dim">Describe what you want. Nothing is made until you send the message in the chat.</p>
+    <p id="direct" class="dim"></p>
+    <details id="setup" hidden>
+      <summary>How to switch it on</summary>
+      <ol id="setupSteps"></ol>
+      <pre id="setupConfig"></pre>
+    </details>
     <div id="bubble" hidden><small>Draft, not sent</small><p id="draftText"></p></div>
+    <div id="started" role="status" tabindex="-1" hidden><ul id="startedList" class="jobs"></ul></div>
   </div>
   <form id="composerForm">
     <textarea id="description" rows="5" maxlength="4000" aria-label="Description"></textarea>
@@ -117,7 +130,9 @@ export const PAGE = `<!doctype html>
         <option value="30">30 seconds</option><option value="60">1 minute</option>
       </select></label>
     </div>
+    <p id="makeProblem" class="bad" role="alert" hidden></p>
     <div class="row">
+      <button id="makeNow" type="button" class="main" disabled hidden>Make image now</button>
       <button id="continue" class="main" disabled>Continue in chat</button>
       <button id="discard" type="button">Clear</button>
     </div>
@@ -133,6 +148,7 @@ export const PAGE = `<!doctype html>
       <option value="weekdays">Every weekday</option><option value="weekly">Every week</option>
     </select></label>
     <p class="dim">This writes a message for the chat. Nothing is recorded, scheduled or published until you send it.</p>
+    <p id="voice" class="dim" role="status"></p>
     <div class="row end">
       <button id="cancelPodcast" type="button">Cancel</button>
       <button id="podcastGo" class="main" disabled>Continue in chat</button>

@@ -190,9 +190,41 @@ test("drafts say exactly what was asked for and stay empty until that is enough"
   const podcast = model.podcastDraft({ topic: " Garden \n birds ", cadence: "weekdays" });
   assert.match(podcast, /^Make a podcast about: Garden birds\n\nMake a new episode every weekday\./);
   assert.match(podcast, /Don’t publish/);
+  assert.match(podcast, /record it with speech_narrate/);
+  // A scheduled run may not record, so a repeating podcast has to ask first.
+  assert.match(podcast, /schedule_add\. A scheduled run can’t record/);
+  const single = model.podcastDraft({ topic: "Birds", cadence: "once" });
+  assert.match(single, /^Make a podcast about: Birds\n\nMake one episode\./);
+  assert.doesNotMatch(single, /schedule/);
 
   const files = model.filesDraft([target, model.workspaceItem(entry("a/b.csv"))]);
   assert.match(files, /^About these files:\n- .*library id 0123456789ab.*\n- .*workspace file a\/b\.csv/);
+});
+
+test("the podcast dialog says whether recording and repeating can work", () => {
+  const ready = { enabled: true, ready: true, detail: "Ready." };
+  assert.match(model.podcastNotes({}), /^Checking/);
+  assert.match(model.podcastNotes({ speech: null }), /speech plugin is switched off.*plugins\.speech\.url/);
+  assert.match(
+    model.podcastNotes({ speech: { enabled: false, ready: false, detail: "Set speech.url." } }),
+    /not set up: Set speech\.url\. .*tokenEnv/,
+  );
+  assert.match(
+    model.podcastNotes({ speech: { enabled: true, ready: false, detail: "No answer." } }),
+    /not ready: No answer\./,
+  );
+  assert.equal(
+    model.podcastNotes({ speech: ready, cadence: "once" }),
+    "The voice service is ready to record.",
+  );
+  assert.match(
+    model.podcastNotes({ speech: ready, schedule: true, cadence: "daily" }),
+    /recorded only after you answer/,
+  );
+  assert.match(
+    model.podcastNotes({ speech: ready, schedule: false, cadence: "weekly" }),
+    /schedule plugin is switched off/,
+  );
 });
 
 test("a draft goes to the chat field, or waits in the browser until the chat opens", () => {
@@ -300,6 +332,7 @@ test("the page and its files are served, and it runs only its own scripts", asyn
   for (const [path, type] of [
     ["/gallery/app.js", "text/javascript"],
     ["/gallery/model.js", "text/javascript"],
+    ["/gallery/renders.js", "text/javascript"],
     ["/gallery/style.css", "text/css"],
   ] as const) {
     const file = await get(path);
@@ -309,13 +342,15 @@ test("the page and its files are served, and it runs only its own scripts", asyn
   }
 });
 
-test("the gallery has no route that makes, sends or publishes anything", async () => {
+test("the page changes nothing but the trash and image requests, and publishes nothing", async () => {
   const { routes, extension, start } = await gallery({} as Parameters<Plugin>[0], {});
   assert.ok(Object.keys(routes ?? {}).every((route) => /^GET \/gallery(\/|$)/.test(route)));
   assert.deepEqual([extension, start], [undefined, undefined]);
-  const script = readFileSync(join(FOLDER, "app.js"), "utf8");
+  const script = ["app.js", "model.js", "renders.js"]
+    .map((name) => readFileSync(join(FOLDER, name), "utf8"))
+    .join("\n");
   const posted = [...script.matchAll(/\bpost\("([^"]+)"/g)].map(([, path]) => path);
-  assert.deepEqual(posted.sort(), ["/library/delete", "/workspace/trash"]);
+  assert.deepEqual(posted.sort(), ["/library/delete", "/renders", "/renders/cancel", "/workspace/trash"]);
 });
 
 test("the files page stays as it is next to the gallery", async (t) => {
@@ -463,6 +498,9 @@ test("creating and editing only write a draft for the chat", inBrowser, async (t
   assert.equal(await record.isDisabled(), true);
   await page.getByLabel("How often").selectOption("weekly");
   assert.equal(await record.isDisabled(), false);
+  // Neither plugin is there, which does not keep the owner from asking.
+  const voice = page.locator("#voice", { hasText: "the speech plugin is switched off" });
+  await voice.filter({ hasText: "the schedule plugin is switched off" }).waitFor();
   await page.getByLabel("Topic").fill("  ");
   assert.equal(await record.isDisabled(), true);
   await page.getByLabel("Topic").fill("Garden birds");

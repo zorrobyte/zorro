@@ -274,8 +274,40 @@ export function podcastDraft({ topic = "", cadence = "" }) {
   return [
     `Make a podcast about: ${about}`,
     `${CADENCES[cadence]} Save the audio so I can find it in the gallery. Don’t publish it anywhere.`,
+    `Write the script as plain text of at most 8,000 characters, then record it with speech_narrate.`,
+    // speech_narrate refuses a run that the owner's own message did not start.
+    ...(cadence === "once"
+      ? []
+      : [
+          "Make the first episode now and set up the later ones with schedule_add. A scheduled run can’t record, so each time it should write the next script, save it with library_save and ask me. Record it when I answer.",
+        ]),
     HONEST,
   ].join("\n\n");
+}
+
+/**
+ * What to know before asking for a podcast. `speech` is the answer of GET /speech/status, null when no plugin gives one
+ * and undefined while it is not known. `schedule` is false when nothing can repeat.
+ */
+export function podcastNotes({ speech, schedule, cadence = "" }) {
+  const SETUP =
+    "To set it up, run your voice service, name it in config.yaml with plugins.speech.url and plugins.speech.tokenEnv, put the token in secrets.env and restart Zorro.";
+  const voice =
+    speech === undefined
+      ? "Checking whether the voice service is ready…"
+      : speech === null
+        ? `Recording is not available: the speech plugin is switched off. ${SETUP}`
+        : !speech.enabled
+          ? `Recording is not set up: ${speech.detail} ${SETUP}`
+          : speech.ready
+            ? "The voice service is ready to record."
+            : `The voice service is not ready: ${speech.detail}`;
+  if (cadence === "" || cadence === "once") return voice;
+  const repeat =
+    schedule === false
+      ? "Repeating is not available: the schedule plugin is switched off."
+      : "Later episodes are written on schedule, but each is recorded only after you answer in the chat.";
+  return `${voice} ${repeat}`;
 }
 
 /** A question about some files, for the owner to finish. */

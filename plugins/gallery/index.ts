@@ -1,4 +1,7 @@
-/** The owner's gallery at /gallery. It keeps nothing itself: the library, workspace and spaces plugins hold the files. */
+/**
+ * The owner's gallery at /gallery. It keeps nothing itself: the library, workspace and spaces plugins hold the files, and
+ * the render plugin holds the images that are being made.
+ */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "../../src/plugin.ts";
@@ -28,6 +31,7 @@ const plugin: Plugin = () => ({
       }),
     "GET /gallery/app.js": asset("app.js", "text/javascript"),
     "GET /gallery/model.js": asset("model.js", "text/javascript"),
+    "GET /gallery/renders.js": asset("renders.js", "text/javascript"),
     "GET /gallery/style.css": asset("style.css", "text/css"),
   },
 });
