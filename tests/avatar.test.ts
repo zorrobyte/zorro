@@ -15,6 +15,7 @@ test(
     });
     const url = `${origin}/identity/avatar`;
     await openChat();
+    await page.evaluate("window.zorroSpeech.choose('browser')");
     const settings = page.locator("#zorro-settings");
     await page.locator("#agent").click();
     await page.locator("#agent-me").click();
@@ -32,6 +33,17 @@ test(
     const file = { name: "private-original.png", mimeType: "image/png", buffer: await source.encode("png") };
     await input.setInputFiles(file);
     await settings.locator("canvas").waitFor();
+    const engine = settings.getByRole("combobox", { name: "Speech", exact: true });
+    const prompts: string[] = [];
+    page.once("dialog", async (dialog) => {
+      prompts.push(dialog.message());
+      await dialog.dismiss();
+    });
+    await engine.selectOption("");
+    assert.deepEqual(prompts, ["Leave without saving your changes?"]);
+    assert.equal(await engine.inputValue(), "browser");
+    assert.equal(await settings.locator("canvas").isVisible(), true);
+    assert.equal(await page.evaluate("window.zorroSpeech.choice()"), "browser");
     await settings.getByText("Cancel", { exact: true }).click();
     await settings.locator("canvas").waitFor({ state: "hidden" });
     assert.equal(writes.length, 0);

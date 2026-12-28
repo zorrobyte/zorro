@@ -782,7 +782,7 @@
   function speechChoice(box, { offered }) {
     const client = window.zorroSpeech;
     if (offered) row(box, "Speech", "What listens and speaks. Changing it stops a dictation or call.",
-      select(client.choices, client.choice(), (kind) => client.choose(kind), { again: true }));
+      select(client.choices, client.choice(), (kind) => leave() ? client.choose(kind) : false, { again: true }));
   }
   /** Shows how loud the chosen microphone is. The test records and sends nothing. */
   function microphone(box) {
