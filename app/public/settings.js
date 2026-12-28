@@ -1023,7 +1023,7 @@
   }
   function help(page) {
     const box = group(page), none = "This installation has no help pages. The README explains the setup.";
-    link(box, "Help pages", "What Zorro can do, and how", "/help", none);
+    link(box, "Guide and problem report", "How things work, and a report that only you copy or save", "/help", none);
     row(box, "Ask Zorro", "Puts a question in the message box. You send it.",
       action("Write a question", () => draft("How do I "), { done: "" }));
     open(box, "Keyboard shortcuts", "What the keys do", shortcuts);
@@ -1031,7 +1031,7 @@
     link(box, "Feedback", "Rate messages Zorro sent by itself", "/feedback");
     row(box, "Connection", "Whether Zorro answers this browser.",
       action("Check", () => call("/health"), { done: "Zorro answers." }));
-    unavailable(box, "Support", "Zorro is self-hosted, so there is no support team. The README explains the setup.");
+    unavailable(box, "Support team", "You run Zorro yourself, so there is nobody to write to.");
   }
 
   function logout(page) {
@@ -1092,7 +1092,9 @@
         ["Backup and restore from here", "archive move host"], ["Import from another assistant", "migrate memory facts paste"]] },
     { id: "voice", label: "Voice and avatar", render: voice,
       finds: [["Voice", "speak read aloud sound"], ["Speed", "rate faster slower"], ["Preview", "listen"], ["Picture or talking face", "avatar image"]] },
-    { id: "help", label: "Help", render: help, finds: [["Help pages", "guide manual documentation"], ["Ask Zorro", "question how"], ["Connection", "status health online"], ["Activity", "background"]] },
+    { id: "help", label: "Help & support", render: help,
+      finds: [["Guide and problem report", "help pages manual documentation bug issue"], ["Ask Zorro", "question how"],
+        ["Connection", "status health online"], ["Activity", "background"]] },
     { id: "logout", label: "Log out", render: logout, finds: [["This browser", "sign out session"]] },
   ];
   /** Other names that links may use, and settings that are part of a larger page. */
@@ -1102,7 +1104,7 @@
     usage: "status/usage", limits: "status/usage", diagnostics: "status/diagnostics", memory: "data", knowledge: "data", connections: "connectors", "computer-use": "computer",
     "file-system": "files", filesystem: "files", workspace: "files", microphone: "dictation", payments: "wallet",
     "messaging-channels": "channels", messaging: "channels", "data-controls": "data", privacy: "data", avatar: "voice",
-    "voice-avatar": "voice", signout: "logout", "log-out": "logout" };
+    "voice-avatar": "voice", support: "help", "help-support": "help", signout: "logout", "log-out": "logout" };
   function find(route) {
     const asked = route.trim().toLowerCase().replace(/[\s_]+/g, "-");
     const [id, page] = (Object.hasOwn(ALIASES, asked) ? ALIASES[asked] : asked).split("/");

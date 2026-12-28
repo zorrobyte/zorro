@@ -128,7 +128,7 @@
     { label: "Settings", key: ",", run: () => window.zorroSettings() },
     { label: "Start a call", run: () => window.zorroCall(), when: canCall },
   ];
-  const usable = () => SHORTCUTS.filter(({ when }) => !when || when());
+  const usable = () => SHORTCUTS.filter(({ hidden, when }) => !hidden && (!when || when()));
   const keysOf = ({ key, shift }) => (mac ? `${shift ? "⇧" : ""}⌘` : `Ctrl+${shift ? "Shift+" : ""}`) + key.toUpperCase();
 
   function showShortcuts() {
@@ -173,6 +173,9 @@
     const served = await isServed(path);
     for (const entry of optional) if (entry.path === path) entry.element.hidden = !served;
   }));
+  // One more line in the shortcuts instead of one more icon in the rail. It is `hidden`, as an element would be, until
+  // the server has answered.
+  SHORTCUTS.push(needs("/help", { label: "Help & support", hidden: true, run: () => location.assign("/help") }));
 
   // ---- The rail ----
 

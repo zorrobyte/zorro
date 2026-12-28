@@ -21,6 +21,7 @@ class Element {
   children: Element[] = [];
   parent: Element | undefined;
   hidden = false;
+  open = false;
   value = "";
   textContent = "";
   className = "";
@@ -76,6 +77,12 @@ class Element {
     return [];
   }
   focus() {}
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    this.open = false;
+  }
   setSelectionRange() {}
   all(): Element[] {
     return this.children.flatMap((child) => [child, ...child.all()]);
@@ -101,7 +108,10 @@ function storage(initial: Record<string, string> = {}) {
   };
 }
 
-/** Runs shell.js at an address. `served` answers what the server has; anything else is a 404. */
+/**
+ * Runs shell.js at an address. `served` answers what the server has; anything else is a 404. A promise there is a slow
+ * answer, and an error a connection that is lost.
+ */
 async function open(
   address: string,
   {
@@ -120,15 +130,19 @@ async function open(
   const url = new URL(address, "http://localhost");
   const went: string[] = [];
   const asked: string[] = [];
+  /** The same requests, as "HEAD /path". */
+  const requests: string[] = [];
   const window: Record<string, unknown> = { addEventListener() {}, ...globals };
+  const body = new Element("body");
+  const onDocument = new Map<string, () => void>();
   const document = {
     hidden: false,
-    body: new Element("body"),
+    body,
     getElementById: (id: string) => elements.get(id) ?? null,
     createElement: (tag: string) => new Element(tag),
     querySelector: () => null,
     querySelectorAll: () => [],
-    addEventListener() {},
+    addEventListener: (type: string, listener: () => void) => void onDocument.set(type, listener),
   };
   const { pathname, search, hash, href } = url;
   runInNewContext(read("shell.js"), {
@@ -140,9 +154,13 @@ async function open(
     navigator: { platform: "MacIntel" },
     URL,
     Event: CustomEvent,
-    fetch: async (path: string) => {
+    fetch: async (path: string, { method = "GET" }: { method?: string } = {}) => {
       asked.push(path);
-      return Object.hasOwn(served, path) ? Response.json(served[path]) : new Response(null, { status: 404 });
+      requests.push(`${method} ${path}`);
+      if (!Object.hasOwn(served, path)) return new Response(null, { status: 404 });
+      const answer = await served[path];
+      if (answer instanceof Error) throw answer;
+      return Response.json(answer);
     },
   });
   await setTimeout(5);
@@ -166,6 +184,24 @@ async function open(
     current: () =>
       items().flatMap(({ element, label }) => (element.getAttribute("aria-current") ? [label] : [])),
     item: (label: string) => items().find((item) => item.label === label)!.element,
+    requests,
+    /** The owner comes back to the page after a while. */
+    comeBack: async () => {
+      onDocument.get("visibilitychange")!();
+      await setTimeout(5);
+    },
+    /** Opens the shortcuts from the rail. */
+    shortcuts() {
+      (items().find(({ label }) => label === "Shortcuts")!.element.onclick as () => void)();
+      const dialog = body.children.at(-1)!;
+      const buttons = dialog.children.filter(({ tag }) => tag === "button");
+      const labels = buttons.map((button) => button.children[0]!.textContent);
+      return {
+        dialog,
+        labels,
+        choose: (label: string) => (buttons[labels.indexOf(label)]!.onclick as () => void)(),
+      };
+    },
   };
 }
 
@@ -251,6 +287,44 @@ test("the rail shows what the server has, with the spaces, and marks where the o
   assert.deepEqual(bare.shown(), ["Zorro", "Chat", "Search", "Settings", "Shortcuts"]);
   assert.deepEqual((await open("/desk", { served: everything })).current(), ["Feed"]);
   assert.deepEqual((await open("/#thread/4", { served: everything })).current(), ["Chat"]);
+});
+
+const HELP = "Help & support";
+
+test("the shortcuts lead to help where the server has it, and the rail stays as it is", async () => {
+  const page = await open("/", { served: { ...everything, "/help": {} } });
+  assert.deepEqual(page.shown(), (await open("/", { served: everything })).shown());
+  const { choose, dialog, labels } = page.shortcuts();
+  assert.deepEqual(labels, ["Search", "New chat", "Settings", HELP]);
+  assert.equal(dialog.open, true);
+  assert.deepEqual(
+    page.requests.filter((request) => request.endsWith(" /help")),
+    ["HEAD /help"],
+    "asking whether it is there does not open it",
+  );
+  choose(HELP);
+  assert.equal(dialog.open, false);
+  assert.deepEqual(page.went, ["/help"]);
+  assert.ok(!page.requests.some((request) => request.startsWith("POST ")), page.requests.join(" "));
+});
+
+test("the shortcuts have no dead link to help, also when its plugin is switched on or off meanwhile", async () => {
+  const waiting = await open("/", { served: { "/help": new Promise(() => {}) } });
+  assert.ok(!waiting.shortcuts().labels.includes(HELP), "not before the server has answered");
+
+  const served: Record<string, unknown> = {};
+  const page = await open("/", { served });
+  const offered = () => page.shortcuts().labels.includes(HELP);
+  assert.equal(offered(), false);
+  served["/help"] = {};
+  await page.comeBack();
+  assert.equal(offered(), true);
+  served["/help"] = new Error("offline");
+  await page.comeBack();
+  assert.equal(offered(), true, "a lost connection says nothing about the plugin");
+  delete served["/help"];
+  await page.comeBack();
+  assert.equal(offered(), false);
 });
 
 test("no page or script of the client offers an invitation or leads to a network of people", () => {

@@ -12,6 +12,7 @@ import { constants, runInNewContext } from "node:vm";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
 import { clientRoutes } from "../app/assets.ts";
 import { gateway } from "../app/gateway.ts";
+import help from "../plugins/help/index.ts";
 import memory from "../plugins/memory/index.ts";
 import type { Capture, MemoryStatus, StandingPages } from "../plugins/memory/types.ts";
 import status, { type Report } from "../plugins/status/index.ts";
@@ -389,7 +390,7 @@ const CATEGORIES = [
   "Devices",
   "Data controls",
   "Voice and avatar",
-  "Help",
+  "Help & support",
   "Log out",
 ];
 
@@ -412,6 +413,9 @@ test("the window is a labelled dialog with every category, and opens at the one 
     ["general/shortcuts", "Keyboard shortcuts"],
     ["general/constructor", "General"],
     ["payments", "Wallet"],
+    ["help", "Help & support"],
+    ["support", "Help & support"],
+    ["Help & support", "Help & support"],
     ["billing", "General"],
     ["nonsense", "General"],
   ] as const) {
@@ -541,11 +545,11 @@ test("on a phone the categories come first and Back returns to them", async () =
   const page = start({ phone: true });
   await page.settings();
   assert.equal(page.dialog().dataset.view, "list");
-  await page.categories().children[CATEGORIES.indexOf("Help")]!.click();
+  await page.categories().children[CATEGORIES.indexOf("Help & support")]!.click();
   assert.equal(page.dialog().dataset.view, "page");
   await page.back().click();
   assert.equal(page.dialog().dataset.view, "list");
-  assert.equal(focused?.textContent, "Help");
+  assert.equal(focused?.textContent, "Help & support");
   await page.press("Escape");
   assert.equal(page.dialog().open, false);
   await page.settings("wallet");
@@ -797,13 +801,19 @@ test("appearance is applied at once, kept in the browser, restored on the next p
   assert.equal(plain.row("Theme").all(({ tagName }) => tagName === "SELECT").length, 0);
 });
 
-test("Help leads to the help pages where they are served, and says so where they are not", async () => {
+const GUIDE = "Guide and problem report";
+
+test("Help leads to the help page where it is served, and says so where it is not", async () => {
   const page = start({ answers: { "/help": {} } });
   await page.settings("help");
   await sleep(1);
-  const link = page.control("Help pages", "A");
+  const link = page.control(GUIDE, "A");
   assert.equal(link.href, "/help");
-  assert.doesNotMatch(page.row("Help pages").textContent, /Unavailable/);
+  assert.doesNotMatch(page.row(GUIDE).textContent, /Unavailable/);
+  // The page has a report, but nobody who receives it.
+  assert.match(page.row("Support team").textContent, /nobody to write to.*Unavailable/);
+  for (const { href } of page.content().all(({ tagName }) => tagName === "A"))
+    assert.match(String(href), /^\/[a-z]/, "every link stays on this server");
   assert.deepEqual(
     page.requests.filter((request) => request.endsWith(" /help")),
     ["HEAD /help"],
@@ -816,8 +826,24 @@ test("Help leads to the help pages where they are served, and says so where they
   const off = start();
   await off.settings("help");
   await sleep(1);
-  assert.match(off.row("Help pages").textContent, /has no help pages.*Unavailable/);
-  assert.equal(off.row("Help pages").all(({ tagName }) => tagName === "A").length, 0);
+  assert.match(off.row(GUIDE).textContent, /has no help pages.*Unavailable/);
+  assert.equal(off.row(GUIDE).all(({ tagName }) => tagName === "A").length, 0);
+});
+
+test("search finds the help page by what the owner needs it for", async () => {
+  const page = start({ phone: true, answers: { "/help": {} } });
+  await page.settings();
+  for (const words of ["bug", "problem", "help pages", "support guide"]) {
+    await page.search(words);
+    const found = page.results().children.filter(({ textContent }) => textContent.includes(GUIDE));
+    assert.equal(found.length, 1, words);
+    await found[0]!.click();
+    assert.equal(page.title(), "Help & support");
+    assert.match(page.row(GUIDE).className, /zs-found/);
+    await page.press("Escape");
+    assert.equal(page.dialog().dataset.view, "list", "Back returns to the search");
+    assert.equal(focused?.textContent, found[0]!.textContent);
+  }
 });
 
 test("permission scopes: unattended work is never looser, and allowing asks first", async () => {
@@ -1906,6 +1932,29 @@ test("with a real Zorro, memory files that cannot be opened are told apart from 
     assert.match(without.page.row("memory").textContent, /Off/);
   } finally {
     await without.close();
+  }
+});
+
+test("with a real Zorro, the help page is linked only while its plugin is there", {
+  timeout: 20_000,
+}, async (t) => {
+  const on = await zorro(t, { plugins: { help } });
+  try {
+    await on.page.settings("support");
+    await sleep(20);
+    assert.equal(on.page.control(GUIDE, "A").href, "/help");
+    assert.deepEqual(on.page.sent, []);
+  } finally {
+    await on.close();
+  }
+
+  const off = await zorro(t, { plugins: { status } });
+  try {
+    await off.page.settings("support");
+    await until(off.page, GUIDE, /has no help pages.*Unavailable/);
+    assert.equal(off.page.row(GUIDE).all(({ tagName }) => tagName === "A").length, 0);
+  } finally {
+    await off.close();
   }
 });
 
