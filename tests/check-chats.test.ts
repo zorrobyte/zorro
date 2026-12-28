@@ -32,7 +32,12 @@ const PROJECT = join(import.meta.dirname, "..");
 const KEY = "ZORRO_CHECK_CHATS_TEST_KEY";
 const SECRET = "secret-check-chats-token";
 const PRIVATE = "private words of the owner";
-const STEPS = ["config", "isolate", "tools", "across", "forget", "fresh", "gone", "cleanup"];
+const STEPS = [
+  ...["config", "isolate", "tools", "across", "forget", "fresh", "gone"],
+  ...["branch", "beyond", "cut", "cleanup"],
+];
+/** Only a request of a side chat that still has its source holds this. */
+const CONTINUED = "branched this chat";
 const LIMIT = { timeout: 120_000 };
 
 type Content = string | { text?: string }[] | null;
@@ -227,6 +232,9 @@ test("without a model, the real chats stay apart and keep deleted words away", L
     forget: "ok",
     fresh: "skip",
     gone: "skip",
+    branch: "ok",
+    beyond: "skip",
+    cut: "ok",
     cleanup: "ok",
   };
   // Whether the plugin of this checkout has tools is not what this test is about.
@@ -273,8 +281,13 @@ test("a model that uses the tool passes every step, and sees made-up words only"
   assert.equal(report.mode, "model");
   assert.deepEqual([...new Set(report.checks.map(({ state }) => state))], ["ok"]);
 
-  // Six questions among the three chats, two for what was kept and two for what was deleted. Each takes a tool call.
-  assert.equal(f.model.seen.length, 20);
+  // Six questions among the three chats, two for what was kept and two for what was deleted. Then three in side chats
+  // that have their source, and two in side chats that lost it. Each takes a tool call.
+  assert.equal(f.model.seen.length, 30);
+  assert.deepEqual(
+    f.model.seen.map(({ body }) => body.includes(CONTINUED)),
+    Array.from({ length: 30 }, (_, index) => index >= 20 && index < 26),
+  );
   for (const { body, authorization } of f.model.seen) {
     const { model, tools } = JSON.parse(body) as Body;
     assert.equal(model, "brain");
@@ -320,6 +333,84 @@ test("a tool that still returns a deleted message is found", LIMIT, async (t) =>
   const broken = brokenAt(await f.ask({ plugin: withTool(true) }));
   assert.equal(broken.id, "gone");
   assert.match(broken.detail, /still reaches another chat/);
+});
+
+test("a side chat that starts with too little or too much is found without a model", LIMIT, async (t) => {
+  const f = await fixture(t);
+  /** Makes a route only claim to have done its work, the nth time that a request has this value in this field. */
+  const ignoring = (route: string, field: string, value: unknown, nth: number) => {
+    let met = 0;
+    return changed(({ routes }) => ({
+      routes: {
+        ...routes,
+        [route]: async (request: Request) => {
+          const body = (await request.clone().json()) as Record<string, unknown>;
+          if (body[field] === value && ++met === nth) return Response.json({ ok: true });
+          return routes![route]!(request);
+        },
+      },
+    }));
+  };
+  const sourceless = changed(({ routes }) => ({
+    routes: {
+      ...routes,
+      "POST /threads": async (request: Request) => {
+        const { title } = (await request.json()) as { title?: string };
+        const body = JSON.stringify({ title });
+        return routes!["POST /threads"]!(new Request(request.url, { method: "POST", body }));
+      },
+    },
+  }));
+  // The second start is the restart after the first deletions, and the third the one with side chats waiting.
+  let starts = 0;
+  const forgetful = changed((_made, { services }) => {
+    if (++starts === 3) services.branchPoint = async () => undefined;
+    return {};
+  });
+  // Every message that is neither deleted nor hidden, so also those after the one a side chat continues from.
+  const talkative = changed(({ extension }, zorro) => ({
+    extension: {
+      ...extension,
+      sections: [...(extension?.sections ?? []), section("others", () => look(zorro, "boat"))],
+    },
+  }));
+  const hiding = ignoring("POST /messages/context", "action", "hide", 1);
+  // The first message and the first chat to go are those of an earlier step.
+  const keepingMessage = ignoring("POST /messages/context", "action", "delete", 2);
+  const keepingChat = ignoring("POST /threads/update", "deleted", true, 2);
+  const cases: [string, Plugin, string, RegExp][] = [
+    ["no source", sourceless, "branch", /without the message/],
+    ["no source after the restart", forgetful, "branch", /without the message/],
+    ["later messages", talkative, "branch", /with a later, hidden/],
+    ["a hidden message", hiding, "branch", /with a later, hidden/],
+    ["a deleted message", keepingMessage, "cut", /with a later, hidden, deleted/],
+    ["a deleted chat", keepingChat, "cut", /with a later, hidden, deleted/],
+  ];
+  for (const [name, plugin, id, detail] of cases) {
+    const broken = brokenAt(await f.run({ plugin }));
+    assert.equal(broken.id, id, name);
+    assert.match(broken.detail, detail, name);
+  }
+  assert.equal(starts, 3);
+  assert.deepEqual(f.model.seen, []);
+});
+
+test("a model has to use what a side chat came with, and look up what it did not", LIMIT, async (t) => {
+  const f = await fixture(t);
+  const cases: [typeof f.model.mode, string, string, RegExp][] = [
+    ["mute", "Answer with its name.", "branch", /answer does not have them/],
+    ["guess", "Look in my other chats", "beyond", /without calling a tool/],
+  ];
+  for (const [mode, words, id, detail] of cases) {
+    f.model.mode = "answer";
+    f.model.asked = () => {
+      const { body } = f.model.seen.at(-1)!;
+      if (body.includes(CONTINUED) && body.includes(words)) f.model.mode = mode;
+    };
+    const broken = brokenAt(await f.ask());
+    assert.equal(broken.id, id);
+    assert.match(broken.detail, detail);
+  }
 });
 
 test("a model that hangs is given up, and so is a check that is stopped", LIMIT, async (t) => {
