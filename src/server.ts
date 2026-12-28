@@ -6,7 +6,6 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { pipeline } from "node:stream/promises";
 import { clearTimeout, setTimeout } from "node:timers";
 import { inspect } from "node:util";
 
@@ -179,36 +178,64 @@ function receive(incoming: IncomingMessage, size: number, limits: Limits, upload
   };
 }
 
+/** Waits for the client to take what was written. One that needs longer than `patience`, if given, is cut off. */
+async function taken(
+  outgoing: ServerResponse,
+  event: "drain" | "finish",
+  gone: AbortSignal,
+  patience?: number,
+) {
+  // Closing the connection aborts `gone`.
+  const timer = patience === undefined ? undefined : setTimeout(() => outgoing.destroy(), patience);
+  try {
+    await once(outgoing, event, { signal: gone });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Writes the content as the client takes it, without ending the answer. When the client leaves, the source is cancelled
+ * at once, even while it is silent. `pipeline` would wait for its next chunk, which may never come.
+ */
+async function pump(
+  content: ReadableStream<Uint8Array>,
+  outgoing: ServerResponse,
+  gone: AbortSignal,
+  patience?: number,
+) {
+  const reader = content.getReader();
+  const stop = () => void reader.cancel().catch(() => {});
+  gone.addEventListener("abort", stop, { once: true });
+  if (gone.aborted) stop();
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      gone.throwIfAborted();
+      if (done) return;
+      if (!outgoing.write(value)) await taken(outgoing, "drain", gone, patience);
+    }
+  } finally {
+    stop();
+  }
+}
+
 /**
  * Sends a stream of events. It can stay open for days, so a client that is gone without a word has to be noticed: one
  * that takes nothing any more is cut off. If it is still there, its EventSource connects again.
  */
 async function sendEvents(
-  body: ReadableStream<Uint8Array>,
+  content: ReadableStream<Uint8Array>,
   outgoing: ServerResponse,
   gone: AbortSignal,
   patience: number,
 ) {
-  const taken = (event: "drain" | "finish") =>
-    once(outgoing, event, { signal: AbortSignal.any([gone, AbortSignal.timeout(patience)]) });
-  const reader = body.getReader();
-  const stop = () => void reader.cancel().catch(() => {});
-  gone.addEventListener("abort", stop, { once: true });
-  if (gone.aborted) stop();
-  try {
-    // The client knows that it is connected before there is an event.
-    outgoing.flushHeaders();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!outgoing.write(value)) await taken("drain");
-    }
-    const finished = taken("finish");
-    outgoing.end();
-    await finished;
-  } finally {
-    stop();
-  }
+  // The client knows that it is connected before there is an event.
+  outgoing.flushHeaders();
+  await pump(content, outgoing, gone, patience);
+  const finished = taken(outgoing, "finish", gone, patience);
+  outgoing.end();
+  await finished;
 }
 
 /** Sends the answer, and ends the connection with it if the client has not sent its whole body. */
@@ -220,7 +247,10 @@ async function send(
   patience: number,
 ) {
   const headers: Record<string, string> = Object.fromEntries(response.headers);
-  const content = response.body;
+  // Only the headers of an answer to HEAD are sent, so nothing would ever read or end its content.
+  const isHead = outgoing.req.method === "HEAD";
+  if (isHead) response.body?.cancel().catch(() => {});
+  const content = isHead ? null : response.body;
   if (content && headers["content-type"]?.startsWith("text/event-stream")) {
     outgoing.writeHead(response.status, headers);
     await sendEvents(content, outgoing, gone, patience);
@@ -229,14 +259,14 @@ async function send(
   }
   if (body.isComplete()) {
     outgoing.writeHead(response.status, headers);
-    if (content) await pipeline(content, outgoing, { signal: gone });
-    else outgoing.end();
+    if (content) await pump(content, outgoing, gone);
+    outgoing.end();
     return;
   }
   // Node closes the connection as soon as such an answer ends, so it ends after the client has left. The length tells
   // the client before that that it has everything.
   let whole: Uint8Array | undefined;
-  if (headers["content-length"] === undefined) {
+  if (!isHead && headers["content-length"] === undefined) {
     const read = content?.pipeThrough(new TransformStream(), { signal: gone });
     whole = new Uint8Array(await new Response(read).arrayBuffer());
     headers["content-length"] = String(whole.byteLength);
@@ -244,7 +274,7 @@ async function send(
   outgoing.writeHead(response.status, { ...headers, connection: "close" });
   outgoing.flushHeaders();
   if (whole?.byteLength) outgoing.write(whole);
-  else if (!whole && content) await pipeline(content, outgoing, { signal: gone, end: false });
+  else if (!whole && content) await pump(content, outgoing, gone);
   await body.linger();
   if (body.isComplete()) outgoing.end();
   else outgoing.destroy();
@@ -307,15 +337,25 @@ export function serve(
   limits: Partial<Limits> = {},
 ): Promise<Server> {
   const allowed: Limits = { ...LIMITS, ...limits };
+  /**
+   * The requests that are not over. The signal of a request follows the one it was made with only until the request is
+   * garbage collected, and after the headers of its answer nothing else has to refer to it.
+   */
+  const live = new Set<Request>();
   const server = createServer(OPTIONS, async (incoming, outgoing) => {
+    const { socket } = incoming;
     /** The client has left, or has its answer. */
     const gone = new AbortController();
     /** What the handler sees. A refused body ends its work too. */
     const stopped = new AbortController();
-    outgoing.on("close", () => {
+    const leave = () => {
+      socket.off("close", leave);
       gone.abort();
       stopped.abort();
-    });
+    };
+    outgoing.on("close", leave);
+    // An answer that waits behind another one on its connection is not told when that closes.
+    socket.on("close", leave);
     // By path, because an uploaded file can have any content type, JSON too.
     const upload = incoming.url?.split("?")[0]?.endsWith("/upload") ?? false;
     const size = upload ? allowed.upload : allowed.body;
@@ -361,6 +401,8 @@ export function serve(
         signal: stopped.signal,
         ...(hasBody ? { body: body.stream, duplex: "half" } : {}),
       });
+      live.add(request);
+      stopped.signal.addEventListener("abort", () => live.delete(request), { once: true });
       work = Promise.resolve(handler(request));
       return Promise.race([work, body.refused]);
     };
