@@ -138,15 +138,26 @@ export class ChatError extends Error {
   }
 }
 
+/** A message id from a request or a tool call: entry ids travel as strings. */
+export const entryId = (value: unknown): number => {
+  if (typeof value !== "string" || !/^\d{1,15}$/.test(value)) throw new ChatError(400, "Invalid message id");
+  return Number(value);
+};
+
 const NOTE = "zorro.note";
 type NoteData = { about: number; key: string };
 const QUOTE = "\n[In reply to ";
 const MAIN = "main";
+/** `via` of a message the owner sent from the signed-in app. */
+export const APP = "app";
 
 const excerpt = (text: string, length: number) => {
   const line = text.replace(/\s+/g, " ").trim();
   return line.length > length ? `${line.slice(0, length - 1)}…` : line;
 };
+
+/** What a thread without a name is called, from the owner's first message. */
+const titleFrom = (text: string) => excerpt(text, 48);
 
 export const marksView = (marks?: Readonly<MarksState>): MarksView => ({
   deleted: Object.keys(marks?.deleted ?? {}),
@@ -237,13 +248,18 @@ export function createThreads(zorro: Zorro) {
     return result;
   };
 
-  const threadId = (conversation: Conversation) =>
-    conversation.id === zorro.main.id ? MAIN : String(conversation.id);
+  const threadId = ({ id }: Pick<Conversation, "id">) => (id === zorro.main.id ? MAIN : String(id));
   const marksOf = (conversation: Conversation) => zorro.harness.snapshot(Marks, conversation.id, zorro.ctx);
   const goneFrom =
     (marks: Readonly<MarksState> | undefined) =>
     (id: number): boolean =>
       marks?.deleted[id] === true;
+  /** Whether Zorro may no longer see a message: it was deleted, or hidden from it. */
+  const isGone = (marks: Readonly<MarksState> | undefined, id: number) =>
+    goneFrom(marks)(id) || Object.values(marks?.hidden ?? {}).some((group) => group.includes(id));
+  /** What to leave out for the owner, or for Zorro. */
+  const skipIn = (marks: Readonly<MarksState> | undefined, forZorro: boolean) =>
+    forZorro ? (id: number) => isGone(marks, id) : goneFrom(marks);
 
   /** The conversation behind a thread id from a request; the main chat when there is none. */
   async function open(id: unknown): Promise<Conversation> {
@@ -401,28 +417,31 @@ export function createThreads(zorro: Zorro) {
     return [...(first ? [first] : []), ...sorted].map(({ item }) => item);
   }
 
-  /** Leaves out the words of a message that has been deleted since it was quoted. */
-  const forClient = (item: ChatItem, marks: Readonly<MarksState> | undefined): ChatItem => {
-    if (item.role === "note" || !item.replyTo || !goneFrom(marks)(Number(item.replyTo.id))) return item;
+  /** Leaves out the words of a message that is gone since it was quoted. */
+  const withoutLostQuote = (item: ChatItem, gone: (id: number) => boolean): ChatItem => {
+    if (item.role === "note" || !item.replyTo || !gone(Number(item.replyTo.id))) return item;
     const { replyTo: _, ...rest } = item;
     return rest;
   };
 
-  /** A page of chat, with whether there is more on either side. */
+  /**
+   * A page of chat, with whether there is more on either side. `forZorro` gives what Zorro may read in it: messages
+   * only, without those hidden from it.
+   */
   async function page(
     conversation: Conversation,
     limit: number,
     at: { before?: number; after?: number; around?: number } = {},
+    forZorro = false,
   ) {
     const marks = await marksOf(conversation);
+    const skip = skipIn(marks, forZorro);
+    const convert: (entry: EntryRecord) => ChatItem | undefined = forZorro ? toMessage : toItem;
     const read = async (count: number, range: HistoryRange) => {
-      const found = await scanHistory(conversation, zorro.ctx, count + 1, toItem, {
-        ...range,
-        skip: goneFrom(marks),
-      });
+      const found = await scanHistory(conversation, zorro.ctx, count + 1, convert, { ...range, skip });
       const more = found.length > count;
       if (more) found.splice(range.from === "oldest" ? count : 0, 1);
-      return { items: found.map((item) => forClient(item, marks)), more };
+      return { items: found.map((item) => withoutLostQuote(item, skip)), more };
     };
     if (at.around !== undefined) {
       const half = Math.ceil(limit / 2);
@@ -447,11 +466,23 @@ export function createThreads(zorro: Zorro) {
     };
   }
 
-  /** Messages holding every word, newest first, from one thread or all of them. */
-  async function search(query: string, only: string | undefined, before: number | undefined, limit = 30) {
+  /**
+   * Messages holding every word, newest first, from one thread or all of them. `forZorro` leaves out hidden messages,
+   * and archived threads unless one is named.
+   */
+  async function search(
+    query: string,
+    only: string | undefined,
+    before: number | undefined,
+    limit = 30,
+    forZorro = false,
+  ) {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     const state = await zorro.harness.snapshot(Threads, zorro.ctx);
-    const conversations = only === undefined ? await all() : [await open(only)];
+    const conversations =
+      only === undefined
+        ? (await all()).filter(({ id }) => !forZorro || !state?.threads[id]?.archived)
+        : [await open(only)];
     const found = await Promise.all(
       conversations.map(async (conversation) => {
         const id = threadId(conversation);
@@ -475,7 +506,7 @@ export function createThreads(zorro: Zorro) {
               text: `${start ? "…" : ""}${excerpt(text.slice(start), 180)}`,
             };
           },
-          { before, skip: goneFrom(marks) },
+          { before, skip: skipIn(marks, forZorro) },
         );
       }),
     );
@@ -483,8 +514,46 @@ export function createThreads(zorro: Zorro) {
     return { results: results.slice(0, limit), more: results.length > limit };
   }
 
-  const isGone = (marks: Readonly<MarksState> | undefined, id: number) =>
-    goneFrom(marks)(id) || Object.values(marks?.hidden ?? {}).some((group) => group.includes(id));
+  /** The name of a chat for Zorro: empty when it has none, or repeats a message that was deleted or hidden. */
+  async function titleForZorro(conversation: Conversation): Promise<string> {
+    if (conversation.id === zorro.main.id) return "Main chat";
+    const title = (await zorro.harness.snapshot(Threads, zorro.ctx))?.threads[conversation.id]?.title ?? "";
+    const marks = await marksOf(conversation);
+    const gone = [
+      ...Object.keys(marks?.deleted ?? {}).map(Number),
+      ...Object.values(marks?.hidden ?? {}).flat(),
+    ];
+    if (!title || !gone.length) return title;
+    const repeats = await zorro.harness.commit(async (tx) => {
+      for (const id of gone) {
+        const entry = await tx.entry(id as EntryId);
+        const message = entry && toMessage(entry);
+        if (message?.role === "owner" && titleFrom(message.text) === title) return true;
+      }
+      return false;
+    }, zorro.ctx);
+    return repeats ? "" : title;
+  }
+
+  /** Every chat that is not deleted, by the time of the last message Zorro may read in it, latest first. */
+  async function chatsForZorro() {
+    const state = await zorro.harness.snapshot(Threads, zorro.ctx);
+    const chats = await Promise.all(
+      (await all()).map(async (conversation) => {
+        const skip = skipIn(await marksOf(conversation), true);
+        const [last] = await scanHistory(conversation, zorro.ctx, 1, toMessage, { skip });
+        const thread = state?.threads[conversation.id];
+        return {
+          id: threadId(conversation),
+          title: await titleForZorro(conversation),
+          archived: thread?.archived ?? false,
+          lastAt: last?.at,
+          sort: last?.at ?? thread?.createdAt ?? 0,
+        };
+      }),
+    );
+    return chats.sort((a, b) => b.sort - a.sort);
+  }
 
   async function find(conversation: Conversation, id: number): Promise<ChatMessage> {
     const entry = await zorro.harness.commit((tx) => tx.entry(id as EntryId), zorro.ctx);
@@ -539,7 +608,7 @@ export function createThreads(zorro: Zorro) {
       if (id !== MAIN) {
         const thread = (await tx.doc(Threads)).threads[id];
         if (!thread || thread.deleted) throw new ChatError(404, "No such thread");
-        thread.title ||= excerpt(input.text, 48);
+        thread.title ||= titleFrom(input.text);
         thread.archived = false;
         if (want) await followMain(tx, conversation.id, want);
       }
@@ -550,6 +619,8 @@ export function createThreads(zorro: Zorro) {
           kind: base.entry!.kind,
           data: {
             ...(base.entry!.data as JsonObject),
+            // Tells what the owner wrote in the app from what a channel passed on in their name: see transcripts.ts.
+            via: APP,
             ...(replyTo ? { replyTo } : {}),
             ...(input.attachments.length ? { attachments: input.attachments } : {}),
           },
@@ -790,6 +861,8 @@ export function createThreads(zorro: Zorro) {
     list,
     page,
     search,
+    titleForZorro,
+    chatsForZorro,
     send,
     sendStatus,
     react,
@@ -802,7 +875,7 @@ export function createThreads(zorro: Zorro) {
     /** Whether this is a thread besides the main chat. */
     isThread: (id: number) => known.has(id),
     forClient: async (conversation: Conversation, item: ChatItem) =>
-      forClient(item, await marksOf(conversation)),
+      withoutLostQuote(item, goneFrom(await marksOf(conversation))),
   };
 }
 export type ThreadStore = ReturnType<typeof createThreads>;

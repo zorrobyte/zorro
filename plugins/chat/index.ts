@@ -2,7 +2,8 @@ import { type LiveState, section } from "@earendil-works/pi-durable";
 import { type ChatItem, toItem } from "../../src/history.ts";
 import type { Plugin } from "../../src/plugin.ts";
 import { mediaInput, mediaRoutes } from "./media.ts";
-import { ChatError, createThreads, Marks, marksView, Threads } from "./threads.ts";
+import { ChatError, createThreads, entryId, Marks, marksView, Threads } from "./threads.ts";
+import { createTranscripts } from "./transcripts.ts";
 
 const PAGE = 50;
 
@@ -10,11 +11,6 @@ type Stream = { conversationId: number; send(event: unknown): void; close(): voi
 
 const isId = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "" && value.length <= 256;
-/** A message id from a request: entry ids travel as strings. */
-const entryId = (value: unknown): number => {
-  if (typeof value !== "string" || !/^\d{1,15}$/.test(value)) throw new ChatError(400, "Invalid message id");
-  return Number(value);
-};
 const optionalText = (value: unknown, limit: number): string | undefined => {
   if (value === undefined) return undefined;
   if (typeof value !== "string" || value.length > limit) throw new ChatError(400, "Invalid text");
@@ -76,6 +72,7 @@ const plugin: Plugin = (zorro) => {
   let stopped = false;
 
   const isChat = (id: number) => id === zorro.main.id || threads.isThread(id);
+  const transcripts = createTranscripts(zorro, threads, isChat);
 
   /** Sends the thread list to every open page, once a burst of changes is over. */
   const announce = () => {
@@ -105,7 +102,9 @@ const plugin: Plugin = (zorro) => {
               ].join("\n")
             : undefined,
         ),
+        ...(transcripts.sections ?? []),
       ],
+      tools: transcripts.tools,
     },
 
     async start() {

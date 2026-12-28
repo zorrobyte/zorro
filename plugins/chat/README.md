@@ -65,7 +65,25 @@ The type of a file is read from its content. HTML and SVG open as plain text, so
 - **After a disconnect** open `/events` again. It has no event ids to resume from: `history` brings the newest 100 messages and all marks. Skip messages whose id you already have.
 - A `/stop` body that is not JSON gets 400. An empty one stops the main chat.
 
-Known gaps in `app/public/page.html`, which the server cannot close:
+### Looking up other chats
+
+The main chat and the side chats belong to the same owner, so Zorro can read any of them from any other. It does so only when it calls one of these tools; nothing from another chat is added by itself. The code is in `transcripts.ts`.
+
+| Tool | Gives |
+| --- | --- |
+| `chat_list` with `{archived?, after?, limit?}` | Chats, the latest first, with id, title, link and time |
+| `chat_search` with `{query, chat?, before?, limit?}` | Shortened excerpts of messages holding every word, the newest first |
+| `chat_read` with `{chat, around? \| before? \| after?, limit?}` | Messages in chat order, with speaker, time and link |
+
+- **Same records.** The tools read the conversations and marks the app shows. There is no index or copy, so a deletion counts at once. Ids are those of `/threads` and `/history`, and links are `/#thread/<thread>/message/<message>`.
+- **Paging.** An answer names the next page in `next`, `older` or `newer`. A page of `chat_read` ends early at about 30 kB. A single message is cut at 8,000 characters and then has `cut: true`.
+- **What is left out:** messages that were deleted or hidden from Zorro, quotes of them, and a chat title taken from one; also notes, tool calls and results, thinking, and all other stored fields. Attachments are only counted. Archived chats are left out unless `archived` is set or their id is given.
+- **Who may use them.** Every message the current run answers must have been sent through `POST /send`, which stores `via: "app"` with it. Scheduled tasks, action reports, Telegram, continued runs and specialists are refused, also in the main chat and also when such a message joins a run of the owner's. Anything new that writes to a chat is refused until it is allowed on purpose.
+- Text from other chats is handed over as quoted JSON, marked as data and not instructions.
+
+### Known gaps when sending
+
+These are in `app/public/page.html`, and the server cannot close them:
 
 - The id of an unconfirmed message is only in memory, while its draft is in `sessionStorage`. After a reload the draft goes out with a new id, so the message can appear twice. Store the id with the draft.
 - Only the last unconfirmed message keeps its id. Sending something else in between forgets it, with the same result.
