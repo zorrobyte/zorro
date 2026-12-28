@@ -82,6 +82,8 @@ const KEPT = 200;
 export const MAX_PAYLOAD = 64 * 1024;
 const interrupted = "The outcome is unknown. Check the app before asking again.";
 export const refused = "The owner's permissions at /connections do not allow this. Do not try another way.";
+/** Pi result details for an authorized immediate read, independent of the app's data or error text. */
+export const IMMEDIATE_READ = "zorro.connections.immediate-read";
 
 export const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}\n[cut: ${text.length - limit} more characters]` : text;

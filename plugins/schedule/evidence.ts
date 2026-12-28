@@ -33,9 +33,9 @@ function noteIssue(target: Pick<Evidence, "issue">, issue: NonNullable<Run["issu
 
 function weigh(seen: Evidence, name: string, result: ToolResult) {
   if (result.failed) seen.failedCalls++;
-  if (isRead(name)) return;
+  if (isRead(name, result)) return;
   const { outcome, record } = effectOf(name, result);
-  // Immediate connector reads return app data. A change always has a durable request, even under a standing grant.
+  // Results recorded before connector read metadata existed also came without a request when an immediate read worked.
   if (name === "connection_run" && outcome === "done" && !record) return;
   if (outcome === "done" || outcome === "proposed" || outcome === "submitted") {
     seen.changed = true;

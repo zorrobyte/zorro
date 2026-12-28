@@ -19,7 +19,7 @@ import { defineTool } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { createActionsPlugin } from "../plugins/actions/index.ts";
 import chat from "../plugins/chat/index.ts";
-import type { AppTool, ConnectionsAdapter } from "../plugins/connections/composio.ts";
+import type { AppTool, ConnectionsAdapter, Outcome } from "../plugins/connections/composio.ts";
 import { createConnectionsPlugin } from "../plugins/connections/index.ts";
 import memory from "../plugins/memory/index.ts";
 import { effectOf, isRead } from "../plugins/schedule/effects.ts";
@@ -59,7 +59,7 @@ const appTool = (slug: string, toolkit: string, ...tags: string[]): AppTool => (
 });
 
 /** Composio with two connected apps, and a note of every call that reached it. */
-function composio() {
+function composio(readOutcomes: Outcome[] = []) {
   const calls: string[] = [];
   const tools = [
     appTool("GMAIL_FETCH_EMAILS", "gmail", "readOnlyHint"),
@@ -85,6 +85,10 @@ function composio() {
     },
     execute: async (slug) => {
       calls.push(slug);
+      if (slug === "GMAIL_FETCH_EMAILS") {
+        const outcome = readOutcomes.shift();
+        if (outcome) return outcome;
+      }
       return { status: "succeeded", data: { messages: ["Hello"] } };
     },
   };
@@ -211,10 +215,59 @@ test("a cloud read is done, and a call the owner's rules refuse is blocked", opt
 
   // A mistake in the call is a failure, not a rule of the owner.
   const wrong = uses("connection_run", { tool: "GMAIL_NO_SUCH_TOOL", arguments: {} });
-  await app.run("failed", wrong, fauxAssistantMessage("Sent."));
-  assert.equal((await app.latest()).outcome, "failed");
-  assert.deepEqual(calls, ["GMAIL_FETCH_EMAILS"]);
+  const invalid = await app.run("failed", wrong, read, fauxAssistantMessage("Sent."));
+  assert.deepEqual([invalid.calls, invalid.failedCalls], [2, 1]);
+  assert.match(invalid.error!, /There is no tool GMAIL_NO_SUCH_TOOL/);
+  assert.deepEqual(calls, ["GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS"]);
 });
+
+test(
+  "an immediate connector read can fail and retry while the schedule records both calls",
+  options,
+  async (t) => {
+    const { calls, plugin } = composio([
+      { status: "failed", error: "Inbox temporarily unavailable." },
+      { status: "succeeded", data: { messages: ["An inbox message"] } },
+    ]);
+    const app = await start(
+      t,
+      { connections: plugin },
+      { connections: { userId: "owner-1", toolkits: ["gmail"] } },
+    );
+    const read = uses("connection_run", { tool: "GMAIL_FETCH_EMAILS", arguments: {} });
+    const run = await app.run("done", read, read, fauxAssistantMessage("One new message."));
+    assert.deepEqual([run.calls, run.failedCalls, run.error, run.requests], [2, 1, undefined, undefined]);
+    assert.deepEqual(calls, ["GMAIL_FETCH_EMAILS", "GMAIL_FETCH_EMAILS"]);
+    const { items } = await app.ask<{ items: Item[] }>("/tasks/activity");
+    const results = items.filter(({ id }) => id.startsWith("entry:"));
+    assert.deepEqual(results.map(({ outcome }) => outcome).sort(), ["done", "failed"]);
+    assert.equal(
+      results.find(({ outcome }) => outcome === "failed")?.result,
+      "Inbox temporarily unavailable.",
+    );
+  },
+);
+
+test(
+  "a connector error that resembles request status text is still an immediate read error",
+  options,
+  async (t) => {
+    const error = `Request ${ID} is uncertain.`;
+    const { calls, plugin } = composio([{ status: "failed", error }]);
+    const app = await start(
+      t,
+      { connections: plugin },
+      { connections: { userId: "owner-1", toolkits: ["gmail"] } },
+    );
+    const read = uses("connection_run", { tool: "GMAIL_FETCH_EMAILS", arguments: {} });
+    const run = await app.run("done", read, fauxAssistantMessage("The inbox could not be read."));
+    assert.deepEqual([run.calls, run.failedCalls, run.error, run.requests], [1, 1, undefined, undefined]);
+    const item = await app.latest();
+    assert.equal(item.outcome, "failed");
+    assert.equal(item.result, error);
+    assert.deepEqual(calls, ["GMAIL_FETCH_EMAILS"]);
+  },
+);
 
 test("an inbox lookup cannot erase a blocked scheduled email send", options, async (t) => {
   const { calls, plugin } = composio();

@@ -2,7 +2,7 @@
  * The owner's connected apps, through Composio. The owner's permissions decide which reads run at once. Everything
  * else waits for the owner's approval or is refused.
  */
-import { defineTool, section } from "@earendil-works/pi-durable";
+import { defineTool, section, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import { sendJson as json, readJson } from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
@@ -24,7 +24,16 @@ import {
   TELEGRAM_SEND,
   telegramChat,
 } from "./policy.ts";
-import { clip, createRequests, MAX_PAYLOAD, Requests, refused, sweep, withdraw } from "./requests.ts";
+import {
+  clip,
+  createRequests,
+  IMMEDIATE_READ,
+  MAX_PAYLOAD,
+  Requests,
+  refused,
+  sweep,
+  withdraw,
+} from "./requests.ts";
 import { createScopeRoutes } from "./scope-routes.ts";
 
 export { isReadOnly };
@@ -192,9 +201,12 @@ export function createConnectionsPlugin(
     };
 
     /** Tool results for the model: a failure is an answer, not a crash. */
-    const answer = async (task: () => Promise<string>) => {
+    const answer = async (
+      task: () => Promise<string | ToolExecutionResult>,
+    ): Promise<ToolExecutionResult> => {
       try {
-        return say(await task());
+        const result = await task();
+        return typeof result === "string" ? say(result) : result;
       } catch (error) {
         return { ...say(safe(error)), isError: true };
       }
@@ -303,14 +315,17 @@ export function createConnectionsPlugin(
                   return verdict.status === "pending"
                     ? `Request ${verdict.id} waits for the owner's approval at /connections. Nothing has happened yet.`
                     : `Request ${verdict.id} is ${verdict.status}.`;
-                const outcome = await ready().execute(
-                  tool.slug.toUpperCase(),
-                  JSON.parse(payload),
-                  account || undefined,
-                  signal,
-                );
-                if (outcome.status !== "succeeded") throw new Error(outcome.error);
-                return appData(tool.toolkit, JSON.stringify(outcome.data));
+                const result = await answer(async () => {
+                  const outcome = await ready().execute(
+                    tool.slug.toUpperCase(),
+                    JSON.parse(payload),
+                    account || undefined,
+                    signal,
+                  );
+                  if (outcome.status !== "succeeded") throw new Error(outcome.error);
+                  return appData(tool.toolkit, JSON.stringify(outcome.data));
+                });
+                return isReadOnly(tool) ? { ...result, details: IMMEDIATE_READ } : result;
               }),
           }),
           defineTool({

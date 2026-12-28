@@ -4,7 +4,7 @@
  */
 import type { Status as ActionStatus } from "../actions/state.ts";
 import { definitions } from "../actions/types.ts";
-import { type Status as AppStatus, refused } from "../connections/requests.ts";
+import { type Status as AppStatus, IMMEDIATE_READ, refused } from "../connections/requests.ts";
 import type { Outcome, Request } from "./state.ts";
 
 /** Tools that change nothing, so repeating them is harmless. Whether Pi may replay a tool says nothing about that. */
@@ -34,7 +34,8 @@ const READS = new Set([
   "workspace_read",
   "workspace_run_status",
 ]);
-export const isRead = (name: string) => READS.has(name);
+export const isRead = (name: string, result?: ToolResult) =>
+  READS.has(name) || (name === "connection_run" && result?.details === IMMEDIATE_READ);
 
 /** Where the records are that the owner decides on, by what the tools call them. */
 const RECORDS = { Action: "/desk#actions", Request: "/connections", Command: "/workspace" } as const;
@@ -81,7 +82,7 @@ const RECORD =
   /^(Action|Request|Command) ([\da-f-]{36}) (?:((?:is )?wait(?:ing|s))\b|(?:status )?is (\w+)\.|was (refused)\b)/;
 const STARTED = /^Started\. The report will arrive here/;
 
-export type ToolResult = { failed: boolean; text: string };
+export type ToolResult = { failed: boolean; text: string; details?: unknown };
 export type Effect = {
   outcome: ToolOutcome;
   /** Where the real outcome is recorded, when the call made or found a record of its own. */
@@ -92,9 +93,11 @@ export type Effect = {
 export const resultOf = (message: {
   readonly isError: boolean;
   readonly content: readonly { readonly type: string; readonly text?: string }[];
+  readonly details?: unknown;
 }): ToolResult => ({
   failed: message.isError,
   text: message.content.flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n"),
+  details: message.details,
 });
 
 export function effectOf(name: string, result: ToolResult | undefined): Effect {
@@ -102,7 +105,7 @@ export function effectOf(name: string, result: ToolResult | undefined): Effect {
   const { failed, text } = result;
   const plain: Effect = { outcome: failed ? "failed" : "done" };
   // Only these tools write such sentences themselves. In the result of any other they are quoted text.
-  if (!isAsk(name)) return plain;
+  if (!isAsk(name) || isRead(name, result)) return plain;
   if (name === "browser_task" && !failed && STARTED.test(text))
     return { outcome: "submitted", record: { href: "/computer" } };
   if (name === "connection_run" && failed && text.startsWith(refused)) return { outcome: "blocked" };
