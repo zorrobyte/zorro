@@ -57,6 +57,7 @@ function temporary(t: TestContext) {
 }
 
 const PROJECT: Record<string, string> = {
+  LICENSE: "MIT License\n",
   "README.md": "# Example\n",
   "app/README.md": "# App\n",
   "app/main.ts": "export {};\n",
@@ -254,7 +255,10 @@ test("the two Python helpers and the two example proxies are packed, and nothing
     const { archive, release } = await buildRelease({ source, output: join(root, name) });
     const folder = unpack(archive, join(root, `${name}-unpacked`));
     assert.equal((await verifyRelease(folder)).files, release.files.length);
-    const found = release.files.map(({ path }) => path).filter((path) => !/\.(html|json|md|ts)$/.test(path));
+    assert.equal(readFileSync(join(folder, "LICENSE"), "utf8"), PROJECT.LICENSE);
+    const found = release.files
+      .map(({ path }) => path)
+      .filter((path) => path !== "LICENSE" && !/\.(html|json|md|ts)$/.test(path));
     for (const path of found) assert.equal(readFileSync(join(folder, path), "utf8"), PROJECT[path], path);
     return found;
   };
@@ -435,7 +439,17 @@ test("a release of this project can check itself and build itself again before n
     assert.ok(paths.includes(`app/public/${path}`), path);
   assert.deepEqual(
     [...new Set(paths.map((path) => path.split("/")[0]))],
-    ["README.md", "app", "deploy", "package-lock.json", "package.json", "plugins", "scripts", "src"],
+    [
+      "LICENSE",
+      "README.md",
+      "app",
+      "deploy",
+      "package-lock.json",
+      "package.json",
+      "plugins",
+      "scripts",
+      "src",
+    ],
   );
   const optional = [
     "deploy/Caddyfile.pages.example",

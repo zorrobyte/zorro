@@ -2,6 +2,7 @@
   "name": "zorro-desktop",
   "productName": "Zorro",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "description": "Desktop window for Zorro's web client",
   "type": "module",

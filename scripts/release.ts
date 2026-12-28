@@ -32,6 +32,7 @@ export interface Release {
 
 /** Where to look. Everything else in the project stays out. */
 const SOURCES = [
+  "LICENSE",
   "README.md",
   "app",
   "deploy",
@@ -43,7 +44,7 @@ const SOURCES = [
 ];
 /** What may be in a release. Any other file below SOURCES stops the build, so nothing is missed or let in silently. */
 const RUNTIME = [
-  /^(README\.md|package(-lock)?\.json)$/,
+  /^(LICENSE|README\.md|package(-lock)?\.json)$/,
   /^(app|src)\/[\w-]+\.ts$/,
   // The guide to the app. No other Markdown belongs in this folder.
   /^app\/README\.md$/,

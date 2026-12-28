@@ -1,5 +1,7 @@
 # Zorro
 
+[MIT license](LICENSE) · [Setup](#first-start) · [Linux deployment](deploy/linux.md) · [Feature coverage](docs/coverage.md)
+
 A self-hosted personal assistant for one owner. It runs as ordinary Node processes on Linux or macOS, without containers. You supply the model through an OpenAI-compatible server.
 
 Chats, tasks, schedules, goals and approvals are kept by Pi Durable in one SQLite database, so work goes on after a restart. What Zorro remembers about you is in Markdown files next to it. See [Memory](#memory).
