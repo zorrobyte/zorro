@@ -5,8 +5,8 @@
  * whatever way they like. This plugin makes no network requests and adds no tools or prompt sections, so neither the
  * model nor anyone outside can invite, approve, share or read here.
  */
+import { readJson, sendJson } from "../../src/http.ts";
 import type { Plugin } from "../../src/plugin.ts";
-import { readJson, sendJson } from "../actions/json.ts";
 import { MAX_PACKAGE } from "./package.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
 import {

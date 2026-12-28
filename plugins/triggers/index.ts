@@ -15,8 +15,8 @@
  * See deploy/triggers.md for the public address.
  */
 import { defineDoc } from "@earendil-works/pi-durable";
+import { readBytes, sendJson } from "../../src/http.ts";
 import type { Plugin, PluginParts } from "../../src/plugin.ts";
-import { sendJson } from "../actions/json.ts";
 import { composioVerifier, type Origin, type Verifier } from "./composio.ts";
 
 const feeds = ["gmail", "calendar"] as const;
@@ -89,28 +89,11 @@ async function inTime<T>(work: Promise<T>): Promise<T> {
 
 /** The body as text, or undefined when it is missing, too large or too slow. */
 async function readText(request: Request): Promise<string | undefined> {
-  const reader = request.body?.getReader();
-  if (!reader) return undefined;
-  const decoder = new TextDecoder();
-  let cut = false;
-  const stop = () => {
-    cut = true;
-    reader.cancel().catch(() => {});
-  };
-  const timer = setTimeout(stop, TIMEOUT);
-  let length = 0;
-  let text = "";
+  const late = new AbortController();
+  const timer = setTimeout(() => late.abort(), TIMEOUT);
   try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (cut) return undefined;
-      if (done) return text + decoder.decode();
-      length += value.byteLength;
-      if (length > MAX_BODY) stop();
-      else text += decoder.decode(value, { stream: true });
-    }
-  } catch {
-    return undefined;
+    const read = await readBytes(request, MAX_BODY, { signal: late.signal });
+    return "bytes" in read ? new TextDecoder().decode(read.bytes) : undefined;
   } finally {
     clearTimeout(timer);
   }

@@ -4,8 +4,8 @@
  * stands for which idea, and reads the progress from Pi's own record of that request.
  */
 import { defineDoc, type Tx } from "@earendil-works/pi-durable";
+import { readJson, sendJson } from "../../src/http.ts";
 import type { PluginParts, Zorro } from "../../src/plugin.ts";
-import { readJson, sendJson } from "../actions/json.ts";
 import { type Item, isItemId } from "./evidence.ts";
 import { isDismissed, refuse, Stream } from "./stream.ts";
 

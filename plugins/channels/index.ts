@@ -6,8 +6,8 @@
  */
 import { defineSignal, defineTask, type Tx } from "@earendil-works/pi-durable";
 import { lit } from "@earendil-works/pi-schema";
+import { readJson } from "../../src/http.ts";
 import type { Plugin } from "../../src/plugin.ts";
-import { readJson } from "../actions/json.ts";
 import { day, minute } from "../proactive/policy.ts";
 import { observe } from "./observe.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";

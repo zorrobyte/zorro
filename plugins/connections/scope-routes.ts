@@ -1,7 +1,7 @@
 /** The owner's side of task rules: what applies to a task and why, and the routes that change it. */
 import { randomUUID } from "node:crypto";
+import { sendJson as json, readJson } from "../../src/http.ts";
 import type { PluginParts, Zorro } from "../../src/plugin.ts";
-import { sendJson as json, readJson } from "../actions/json.ts";
 import { isMode, type Mode } from "../actions/state.ts";
 import { type Job, Schedule } from "../schedule/state.ts";
 import type { AppConnection, AppTool } from "./composio.ts";

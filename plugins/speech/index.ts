@@ -1,8 +1,8 @@
 /** Speech to text and text to speech, by the owner's own Friday voice service. Off until it is configured. */
 import { defineTool, type TaskId } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { readJson } from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
-import { readJson } from "../actions/json.ts";
 import { originOf } from "../actions/origin.ts";
 import type { Recording } from "../library/service.ts";
 import {

@@ -4,8 +4,8 @@
  * It keeps no records. Each look reads what the other plugins recorded and translates it, so a plugin that is off or
  * fails leaves a gap here, and the answer names it.
  */
+import { sendJson } from "../../src/http.ts";
 import type { Plugin, Zorro } from "../../src/plugin.ts";
-import { sendJson } from "../actions/json.ts";
 import { within } from "../approvals/sources.ts";
 import { alerts, notices } from "./notices.ts";
 import { servePage } from "./page.ts";

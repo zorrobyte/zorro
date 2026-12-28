@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { sendPrivateJson as json, PRIVATE_HEADERS as PRIVATE } from "../../src/http.ts";
 import type { SavedFile } from "./browser.ts";
 
 const UI = readFileSync(join(import.meta.dirname, "page.html"), "utf8");
@@ -18,14 +19,7 @@ const UI_POLICY = [
   "frame-ancestors 'none'",
 ].join("; ");
 
-export const PRIVATE = {
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "same-origin",
-  "cross-origin-resource-policy": "same-origin",
-};
-
-export const json = (value: unknown, status = 200) => Response.json(value, { status, headers: PRIVATE });
+export { json, PRIVATE };
 export const refuse = (error: string, status = 400) => json({ error }, status);
 
 export const page = () =>

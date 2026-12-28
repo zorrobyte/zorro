@@ -11,9 +11,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
 import type { Config } from "../../src/config.ts";
+import { sendJson as json, readJson } from "../../src/http.ts";
 import { buildModels } from "../../src/models.ts";
 import type { Plugin } from "../../src/plugin.ts";
-import { readJson } from "../actions/json.ts";
 import { checkPage, instructionsFor, nameOf, openProfile, originalSoul, withName } from "./identity.ts";
 import { choicesOf, settle, thinkingProblem } from "./models.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
@@ -69,9 +69,6 @@ const LINKS: { plugin?: string; label: string; about: string; href: string }[] =
   { plugin: "workspace", label: "Workspace", about: "Working files and commands", href: "/workspace" },
   { plugin: "library", label: "Files", about: "Finished documents", href: "/files" },
 ];
-
-const json = (data: unknown, status = 200) =>
-  Response.json(data, { status, headers: { "cache-control": "no-store" } });
 
 /** What kind of error it was. Messages can hold paths and content, so they stay out of the log. */
 const kindOf = (error: unknown) =>

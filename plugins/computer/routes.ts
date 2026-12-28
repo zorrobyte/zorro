@@ -1,7 +1,7 @@
 /** Requests from the page at /computer. Only here does the owner decide, take over and clear up. */
 import { readFile } from "node:fs/promises";
+import { readJson } from "../../src/http.ts";
 import type { PluginParts } from "../../src/plugin.ts";
-import { readJson } from "../actions/json.ts";
 import { clearProfile, downloadPath, type OwnerInput, VIEWPORT } from "./browser.ts";
 import type { Decision, Desk } from "./desk.ts";
 import type { History } from "./history.ts";

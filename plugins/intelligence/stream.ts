@@ -3,8 +3,8 @@
  * dismissals. Opinions refer to entries by id and never copy their text, so removing an entry leaves nothing behind.
  */
 import { defineDoc, type Tx } from "@earendil-works/pi-durable";
+import { readJson, sendJson } from "../../src/http.ts";
 import type { PluginParts, Zorro } from "../../src/plugin.ts";
-import { readJson, sendJson } from "../actions/json.ts";
 import { hasSecret } from "../memory/screen.ts";
 import { type IdeaDetail, type Item, isItemId, type Kind, type Source } from "./evidence.ts";
 import type { RunView } from "./ideas.ts";

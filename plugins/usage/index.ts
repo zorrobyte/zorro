@@ -5,8 +5,8 @@
  * POST /status/check does that.
  */
 import { type Config, findModel, sharedKeys, thinkingLevelsOf } from "../../src/config.ts";
+import { sendJson } from "../../src/http.ts";
 import type { Plugin } from "../../src/plugin.ts";
-import { sendJson } from "../actions/json.ts";
 import { modelServer } from "../status/health.ts";
 import { activityOf, type UsageRecord } from "./ledger.ts";
 import { pricesOf, readUsage } from "./read.ts";

@@ -2,8 +2,8 @@
  * Everything that waits for the owner, in one place. It keeps no records and decides nothing: it reads what the other
  * plugins show, and the page sends each decision to the plugin that asked.
  */
+import { sendJson } from "../../src/http.ts";
 import type { Plugin, Zorro } from "../../src/plugin.ts";
-import { sendJson } from "../actions/json.ts";
 import { page } from "./page.ts";
 import { createSources, type Item, type Read, type Source, within } from "./sources.ts";
 

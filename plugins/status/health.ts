@@ -6,8 +6,8 @@
  * content, so none of them is passed on.
  */
 import type { Config } from "../../src/config.ts";
+import { readJson } from "../../src/http.ts";
 import type { Zorro } from "../../src/plugin.ts";
-import { readJson } from "../actions/json.ts";
 
 export type State = "healthy" | "degraded" | "unhealthy" | "unchecked" | "unconfigured" | "disabled";
 export type Finding = { state: State; detail: string };

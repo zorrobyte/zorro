@@ -8,8 +8,8 @@
  * call. See requests.ts for what that relies on. Signing in to Zorro is the gateway's job, and signing in to Gmail
  * belongs to the connections plugin.
  */
+import { readJson, sendJson } from "../../src/http.ts";
 import type { Plugin } from "../../src/plugin.ts";
-import { readJson, sendJson } from "../actions/json.ts";
 import { actionOf, isKey, readDraft } from "./compose.ts";
 import { MAX_MESSAGES, parseInbox, parseSource } from "./message.ts";
 import type { Recorded, Refusal, RequestStatus } from "./requests.ts";

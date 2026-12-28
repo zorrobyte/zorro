@@ -3,6 +3,12 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, section, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
 import { bool, num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import {
+  sendPrivateJson as json,
+  PRIVATE_HEADERS as PRIVATE,
+  readBytes,
+  readJsonObject,
+} from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { makeFile } from "./create.ts";
 import { openFiles } from "./files.ts";
@@ -94,13 +100,6 @@ function parseDraft(input: Record<string, unknown>): Draft | Failure {
 
 const publicItem = ({ requestId: _, ...item }: Item) => item;
 
-const PRIVATE = {
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "same-origin",
-  "cross-origin-resource-policy": "same-origin",
-};
-
 /** An opaque origin with no scripts, network, forms or navigation of the page around it. */
 const sandbox = (type: FileType) =>
   [
@@ -155,47 +154,28 @@ ${body}
 </body>
 </html>`;
 
-/** The whole body, or a failure as soon as it passes the limit: the length a client declares is not trusted. */
-async function readBody(request: Request, limit: number, tooLarge: Failure): Promise<Buffer | Failure> {
-  if (Number(request.headers.get("content-length") ?? 0) > limit) return tooLarge;
-  const reader = request.body?.getReader();
-  if (!reader) return Buffer.alloc(0);
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) return Buffer.concat(chunks);
-      bytes += value.byteLength;
-      if (bytes > limit) {
-        await reader.cancel();
-        return tooLarge;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    return fail("The upload was cut short. Try again.");
-  }
+const cutShort = fail("The upload was cut short. Try again.");
+/** Whether a request says itself that it is too large, so that none of it has to be read. */
+const declaresOver = (request: Request, limit: number) =>
+  Number(request.headers.get("content-length") ?? 0) > limit;
+
+async function readFileBody(request: Request): Promise<Buffer | Failure> {
+  if (declaresOver(request, MAX_FILE)) return tooBig;
+  const read = await readBytes(request, MAX_FILE);
+  if ("bytes" in read) return read.bytes;
+  if (read.problem === "missing") return Buffer.alloc(0);
+  return read.problem === "too-large" ? tooBig : cutShort;
 }
 
 async function readJson(request: Request): Promise<{ body: Record<string, unknown> } | Failure> {
-  const read = await readBody(
-    request,
-    MAX_BODY,
-    fail("That is too large. Artifacts can be at most 1 MiB of text.", 413),
-  );
-  if ("error" in read) return read;
-  try {
-    const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(read));
-    if (body !== null && typeof body === "object" && !Array.isArray(body))
-      return { body: body as Record<string, unknown> };
-  } catch {
-    // Reported below: the body was not UTF-8 or not JSON.
-  }
-  return fail("Expected a JSON object.");
+  const tooLarge = fail("That is too large. Artifacts can be at most 1 MiB of text.", 413);
+  if (declaresOver(request, MAX_BODY)) return tooLarge;
+  const read = await readJsonObject(request, MAX_BODY, { anyType: true, strict: true });
+  if ("body" in read) return read;
+  if (read.problem === "too-large") return tooLarge;
+  return read.problem === "broken" ? cutShort : fail("Expected a JSON object.");
 }
 
-const json = (value: unknown, status = 200) => Response.json(value, { status, headers: PRIVATE });
 const refuse = ({ error, status }: Failure) => json({ error }, status);
 const wrong = ({ error }: Failure) => ({ ...say(error), isError: true });
 const page = (html: string, policy: string) =>
@@ -566,7 +546,7 @@ A line of its own such as ![Caption](library:0123456789ab) puts that image from 
         const title = cleanTitle(replaced?.item.title ?? titleOf(name).slice(0, MAX_TITLE));
         if (typeof title !== "string") return refuse(title);
 
-        const bytes = await readBody(request, MAX_FILE, tooBig);
+        const bytes = await readFileBody(request);
         if ("error" in bytes) return refuse(bytes);
         if (!bytes.length) return refuse(fail("That file is empty."));
         const { type, ext } = recognise(bytes, name);

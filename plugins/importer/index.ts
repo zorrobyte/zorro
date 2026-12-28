@@ -7,8 +7,8 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { readJson, sendJson } from "../../src/http.ts";
 import type { Plugin, Zorro } from "../../src/plugin.ts";
-import { readJson, sendJson } from "../actions/json.ts";
 import type { Ask } from "../memory/claims.ts";
 import { createAsker } from "../memory/model.ts";
 import { readBytes } from "../speech/friday.ts";

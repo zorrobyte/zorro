@@ -3,8 +3,8 @@ import type { FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { defineDoc, defineTool, section } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { sendPrivateJson as json, PRIVATE_HEADERS as PRIVATE, readJson } from "../../src/http.ts";
 import { type PluginParts, say, type Zorro } from "../../src/plugin.ts";
-import { readJson } from "../actions/json.ts";
 import { commandTimeout, createCommands } from "./commands.ts";
 import { type Entry, type Files, MAX_FILE, openFiles, problem, type State, WorkspaceError } from "./files.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
@@ -21,12 +21,6 @@ const Records = defineDoc<State>({
 const MAX_TEXT = 1024 * 1024;
 const PAGE_LENGTH = 15_000;
 
-const PRIVATE = {
-  "cache-control": "no-store",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "same-origin",
-  "cross-origin-resource-policy": "same-origin",
-};
 /** Types a browser may show. Anything else is shown as plain text or downloaded. */
 const TYPES: Record<string, string> = {
   avif: "image/avif",
@@ -58,8 +52,6 @@ const SANDBOX = [
   "form-action 'none'",
   "frame-ancestors 'self'",
 ].join("; ");
-
-const json = (value: unknown, status = 200) => Response.json(value, { status, headers: PRIVATE });
 
 function disposition(kind: "inline" | "attachment", name: string) {
   const ascii = name.replace(/[^ -~]|[%"\\]/g, "_");

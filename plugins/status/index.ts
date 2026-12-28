@@ -8,8 +8,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { join } from "node:path";
+import { sendJson } from "../../src/http.ts";
 import type { Plugin } from "../../src/plugin.ts";
-import { sendJson } from "../actions/json.ts";
 import { type Checked, type Finding, memoryHealth, modelServer, probe, type State } from "./health.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
 

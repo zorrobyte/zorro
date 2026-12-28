@@ -4,8 +4,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
+import { readJson, sendJson as reply } from "../../src/http.ts";
 import { serve } from "../../src/server.ts";
-import { readJson, sendJson as reply } from "./json.ts";
 import { type ActionAdapter, type ActionOutcome, localActions } from "./local.ts";
 import { type ActionKind, isActionKind, parseAction } from "./types.ts";
 

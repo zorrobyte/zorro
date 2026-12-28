@@ -3,7 +3,7 @@
  * any further: its errors can hold paths, prompts, traces and addresses.
  */
 import { Agent } from "undici";
-import { readJson } from "../actions/json.ts";
+import { readJson } from "../../src/http.ts";
 import type { Settings } from "./settings.ts";
 
 export type JobKind = "image.generate" | "image.edit";

@@ -4,9 +4,9 @@
  */
 import { defineTool, section } from "@earendil-works/pi-durable";
 import { map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import { sendJson as json, readJson } from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { addPendingApprovals } from "../actions/approvals.ts";
-import { sendJson as json, readJson } from "../actions/json.ts";
 import type { Mode } from "../actions/state.ts";
 import { type ConnectionsAdapter, composioAdapter, type Settings } from "./composio.ts";
 import { createOwnerRequests } from "./owner-requests.ts";

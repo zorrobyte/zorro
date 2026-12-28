@@ -13,8 +13,8 @@
  */
 import { defineTool, section, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { readJson, sendJson } from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
-import { readJson, sendJson } from "../actions/json.ts";
 import { type Origin, originOf } from "../actions/origin.ts";
 import { faultOf } from "./faults.ts";
 import { createFriday } from "./friday.ts";

@@ -1,4 +1,4 @@
-import { readJson } from "./json.ts";
+import { readJson } from "../../src/http.ts";
 import type { ActionAdapter } from "./local.ts";
 import { type ActionKind, isActionKind } from "./types.ts";
 

@@ -12,8 +12,8 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, lit, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { readJson } from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
-import { readJson } from "../actions/json.ts";
 import type { InitiativeEvent } from "../proactive/index.ts";
 import { day, minute } from "../proactive/policy.ts";
 import {

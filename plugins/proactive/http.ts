@@ -1,6 +1,6 @@
 /** The routes of the page at /feedback, and those for settings and connector events. */
+import { readJson } from "../../src/http.ts";
 import type { PluginParts, Zorro } from "../../src/plugin.ts";
-import { readJson } from "../actions/json.ts";
 import { type Controls, Refusal } from "./controls.ts";
 import type { Pace } from "./pace.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";

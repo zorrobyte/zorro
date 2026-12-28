@@ -4,7 +4,7 @@
  * What the service says about a failure is dropped: it could repeat the text or the token. Every error from here is a
  * fixed sentence that may be shown and logged.
  */
-import { readJson } from "../actions/json.ts";
+import { readJson } from "../../src/http.ts";
 import { MAX_PCM, soundIn, toWav } from "./wav.ts";
 
 /** What Friday accepts in one request. */
