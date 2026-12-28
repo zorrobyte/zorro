@@ -6,11 +6,12 @@ import { defineDoc, defineTool, section } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { createControls } from "./controls.ts";
+import { addJob } from "./create.ts";
 import { createDelivery } from "./delivery.ts";
 import { createGoalJobs } from "./goal-jobs.ts";
 import { page, post, Refusal, respond } from "./http.ts";
-import { History, type Job, logChange, MAX_JOBS, Schedule, sortedJobs, wording } from "./state.ts";
-import { firstRun, nextRun, showTime } from "./time.ts";
+import { type Job, Schedule, sortedJobs } from "./state.ts";
+import { nextRun, showTime } from "./time.ts";
 import { createViews } from "./views.ts";
 
 export { localTime } from "./time.ts";
@@ -62,6 +63,7 @@ const plugin: Plugin = (zorro, options) => {
             throw new Refusal("The limit must be between 1 and 500.");
           return views.activity(limit);
         }),
+      "POST /tasks/create": post(controls.create),
       "POST /tasks/edit": post(async (body) => controls.edit(body)),
       "POST /tasks/pause": post(({ id }) => controls.pause(id)),
       "POST /tasks/resume": post(({ id }) => controls.resume(id)),
@@ -102,17 +104,12 @@ const plugin: Plugin = (zorro, options) => {
               await api.commit(async (tx) => {
                 const receipt = await tx.doc(ScheduleReceipt, api.taskId);
                 if (receipt.result) return receipt.result;
-                const now = api.now();
-                const text = wording(title, task);
-                const nextAt = firstRun(at, cron, now, timezone);
-                const { jobs } = await tx.doc(Schedule);
-                if (Object.keys(jobs).length >= MAX_JOBS)
-                  throw new Error(`There are ${MAX_JOBS} jobs already. Cancel one first.`);
-                let id = crypto.randomUUID().slice(0, 6);
-                while (Object.hasOwn(jobs, id)) id = crypto.randomUUID().slice(0, 6);
-                const timer = await delivery.create(tx, id);
-                jobs[id] = { id, ...text, nextAt, timer, ...(cron === undefined ? {} : { cron }) };
-                logChange(await tx.doc(History), jobs[id]!, now, "zorro", "created");
+                const { id, nextAt } = await addJob(
+                  tx,
+                  delivery,
+                  { title, task, at, cron },
+                  { by: "zorro", now: api.now(), timezone },
+                );
                 receipt.result = `Set (${id}). ${cron === undefined ? "Due" : "First"}: ${show(nextAt)}.`;
                 return receipt.result;
               }, context),

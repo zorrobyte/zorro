@@ -47,6 +47,10 @@
   input, select, textarea { display: block; width: 100%; margin-top: 4px; font: 16px/1.4 system-ui, sans-serif;
     color: var(--fg); background: var(--paper); border: 1px solid var(--line); border-radius: 12px; min-height: 44px; padding: 8px 12px; }
   textarea { min-height: 120px; resize: vertical; } dialog .row { justify-content: flex-end; }
+  .bar { display: flex; gap: 12px; align-items: flex-end; justify-content: space-between; }
+  .check { display: flex; gap: 10px; align-items: center; min-height: 44px; }
+  .check input { flex: none; width: 20px; min-height: 20px; height: 20px; margin: 0; }
+  dt { color: var(--dim); font-size: 14px; margin-top: 12px; } dd { margin: 0; overflow-wrap: anywhere; }
   @media (max-width: 480px) { .card .row button { flex: 1 1 40%; } }
 </style>
 <header><a href="/">← Chat</a><h1>Tasks</h1></header>
@@ -55,7 +59,7 @@
   <p id="warning" role="alert" hidden></p>
 
   <section aria-labelledby="tasks-title">
-    <h2 id="tasks-title">Scheduled</h2>
+    <div class="bar"><h2 id="tasks-title">Scheduled</h2><button id="new" type="button" class="main" disabled>New task</button></div>
     <p id="zone" class="dim"></p>
     <ul id="tasks"></ul>
   </section>
@@ -103,9 +107,19 @@
     <label data-for="monthly">Day of the month<input id="monthday" type="number" min="1" max="31" inputmode="numeric"></label>
     <label data-for="daily weekdays weekly monthly">Time<input id="time" type="time"></label>
     <label data-for="custom">Cron: minute, hour, day, month, weekday<input id="cron" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <p id="editor-zone" class="dim"></p>
+    <label id="run-now-row" class="check"><input id="run-now" type="checkbox">Also run it once now. The schedule stays as it is.</label>
     <p id="editor-note" class="bad" role="alert"></p>
     <div class="row"><button id="cancel" type="button">Cancel</button><button id="save" class="main">Save</button></div>
   </form>
+  <div id="review" hidden>
+    <h2 id="review-title" tabindex="-1">Review the task</h2>
+    <dl id="review-list"></dl>
+    <p class="dim">Nothing is saved until you press Create task.</p>
+    <p id="review-note" class="bad" role="alert"></p>
+    <div class="row"><button id="back" type="button">Back</button><button id="create" type="button" class="main">Create task</button></div>
+  </div>
+  <p id="podcast-note" class="dim" role="status" hidden></p>
 </dialog>
 
 <dialog id="scopes" aria-labelledby="scopes-title">
@@ -137,7 +151,9 @@
     retrying: "Retrying", unfinished: "No result", proposed: "Awaiting review", pending: "Awaiting review", approved: "Approved",
     succeeded: "Done", denied: "Declined" };
   const REQUESTED = { "/desk#actions": "Open in Actions", "/connections": "Open Connections", "/workspace": "Open Workspace", "/computer": "Open Computer" };
+  const PODCAST = "zorro:podcast-draft";
   let zone, data, drawn = "", shownActivity = "", limit = 50, editing, busy = false;
+  let linked = new URLSearchParams(location.search).get("draft") === "podcast";
   const unfolded = new Set();
 
   const when = (at) => new Intl.DateTimeFormat([], { timeZone: zone, weekday: "short", month: "short", day: "numeric",
@@ -156,7 +172,7 @@
     if (response.ok) return response.json();
     if (response.status === 401) throw new Error("You are signed out. Open the chat to sign in again.");
     const problem = await response.json().catch(() => ({}));
-    throw new Error(problem.error || "Something went wrong.");
+    throw Object.assign(new Error(problem.error || "Something went wrong."), { status: response.status });
   }
 
   function repeatOf(cron) {
@@ -286,6 +302,12 @@
     }
     zone = data.timezone;
     draw();
+    $("new").disabled = busy;
+    // The editor needs the time zone, so an address that asks for a draft waits for it.
+    if (linked) {
+      linked = false;
+      draftPodcast();
+    }
   }
 
   async function loadActivity() {
@@ -332,11 +354,33 @@
       label.querySelector("input, select").required = used;
       label.querySelector("input, select").disabled = !used;
     }
+    // Running a one-time task now would use it up, so only a repeating one offers it.
+    $("run-now-row").hidden = Boolean(editing.id) || $("repeat").value === "once";
+    if ($("run-now-row").hidden) $("run-now").checked = false;
   }
   $("repeat").onchange = fields;
+
+  let ready;
+  /** The editor has two steps for a new task: the form, and a review that alone can create it. */
+  function step(reviewing) {
+    clearTimeout(ready);
+    $("form").hidden = reviewing;
+    $("review").hidden = !reviewing;
+    $("review-note").textContent = "";
+    // A second press meant for the form must not land on the button that creates the task.
+    $("create").disabled = true;
+    if (reviewing) ready = setTimeout(() => { $("create").disabled = false; }, 400);
+  }
   function edit(task) {
     const repeat = task.cron ? repeatOf(task.cron) : { kind: "once" };
+    const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
     editing = task;
+    $("editor-title").textContent = task.id ? "Edit task" : "New task";
+    $("save").textContent = task.id ? "Save" : "Review";
+    $("editor-zone").textContent = "Time zone: " + zone + "." + (here && here !== zone ? " This device uses " + here + "." : "");
+    $("run-now").checked = false;
+    $("podcast-note").hidden = !task.podcast;
+    step(false);
     $("title").value = task.title;
     $("task").value = task.task;
     $("repeat").value = repeat.kind;
@@ -347,8 +391,58 @@
     $("cron").value = task.cron ?? "0 9 * * *";
     $("editor-note").textContent = "";
     fields();
+    checkBrief();
     $("editor").showModal();
   }
+  // The id stays with the draft: sending it again after a lost answer cannot make a second task.
+  const compose = (draft) => edit({ title: "", task: "", ...draft, requestId: crypto.randomUUID() });
+  $("new").onclick = () => compose({});
+
+  // A podcast that repeats. The address only names the kind of draft; what it is about never leaves this tab's storage.
+  const BLANK = "[what it is about]";
+  const checkBrief = () => $("task").setCustomValidity(editing.podcast && $("task").value.includes(BLANK)
+    ? "Replace " + BLANK + " with the subject of the podcast." : "");
+  $("task").oninput = checkBrief;
+  function podcastSubject() {
+    let kept = "";
+    try { kept = sessionStorage.getItem(PODCAST) ?? ""; } catch {}
+    try { kept = JSON.parse(kept)?.topic; } catch {}
+    return typeof kept === "string" ? kept.replace(/\s+/g, " ").trim().slice(0, 1000) : "";
+  }
+  function draftPodcast() {
+    const weekly = new URLSearchParams(location.search).get("frequency") === "weekly";
+    compose({
+      podcast: true,
+      title: "Private podcast",
+      cron: weekly ? "0 9 * * 1" : "0 9 * * *",
+      task: [
+        "Prepare the next episode of my private podcast about: " + (podcastSubject() || BLANK),
+        "Write a new script as plain text of at most 8,000 characters, without repeating earlier episodes, and save it with library_save. Don’t publish it or send it to anyone.",
+        "speech_narrate refuses to record in a scheduled run, so don’t call it now. Tell me the title and ask whether to record it. When I say yes in the chat, record exactly that script with speech_narrate.",
+        "Say plainly what was and was not done. Only call an episode recorded when speech_narrate says it saved the recording.",
+      ].join("\n\n"),
+    });
+    checkVoice(editing);
+  }
+  async function checkVoice(mine) {
+    const rule = " A scheduled run only writes the script and asks you. An episode is recorded after you answer in the chat.";
+    $("podcast-note").textContent = "Checking the voice service…" + rule;
+    let state;
+    try {
+      const speech = await call("/speech/status");
+      state = !speech.enabled ? "Recording is not set up: " + speech.detail
+        : speech.ready ? "The voice service is ready now." : "The voice service is not ready: " + speech.detail;
+    } catch (error) {
+      state = error.status === 404 ? "Recording is not available: the speech plugin is switched off."
+        : "Couldn’t check the voice service. " + error.message;
+    }
+    if (editing === mine) $("podcast-note").textContent = state + rule;
+  }
+  $("editor").onclose = () => {
+    if (!editing.podcast) return;
+    try { sessionStorage.removeItem(PODCAST); } catch {}
+    history.replaceState(null, "", "/tasks");
+  };
   function timing() {
     const kind = $("repeat").value;
     if (kind === "once") return { at: $("at").value.slice(0, 16) };
@@ -363,6 +457,7 @@
   }
   $("form").onsubmit = async (event) => {
     event.preventDefault();
+    if (!editing.id) return review();
     $("save").disabled = true;
     try {
       await call("/tasks/edit", { id: editing.id, title: $("title").value, task: $("task").value, ...timing() });
@@ -376,6 +471,39 @@
     $("save").disabled = false;
   };
   $("cancel").onclick = () => $("editor").close();
+
+  function review() {
+    const runNow = $("run-now").checked;
+    const body = { requestId: editing.requestId, title: $("title").value.trim(), task: $("task").value.trim(), ...timing(), ...(runNow ? { runNow } : {}) };
+    editing.body = body;
+    const schedule = body.cron !== undefined ? describe(body.cron)
+      : "Once, " + new Intl.DateTimeFormat([], { timeZone: "UTC", dateStyle: "full", timeStyle: "short" }).format(Date.parse(body.at + "Z"));
+    const rows = [["Title", body.title], ["What Zorro should do", body.task], ["When", schedule], ["Time zone", zone],
+      ["Run now", runNow ? "Yes, once as soon as it is created. The schedule stays as it is." : "No. It waits for its time."]];
+    $("review-list").replaceChildren(...rows.flatMap(([name, value]) => [el("dt", { textContent: name }), el("dd", { className: "pre", textContent: value })]));
+    step(true);
+    $("review-title").focus();
+  }
+  $("back").onclick = () => { step(false); $("title").focus(); };
+  $("create").onclick = async () => {
+    const mine = editing;
+    $("create").disabled = $("back").disabled = true;
+    $("review-note").textContent = "";
+    try {
+      const made = await call("/tasks/create", mine.body);
+      if (editing === mine) $("editor").close();
+      await refresh();
+      note("Created “" + made.title + "”. Next scheduled run: " + when(made.nextAt) + "."
+        + (mine.body.runNow ? " It was also asked to run now; the answer appears in the chat." : ""));
+      loadActivity().catch(() => {});
+    } catch (error) {
+      if (editing === mine) {
+        $("review-note").textContent = error.message;
+        $("create").disabled = false;
+      }
+    }
+    $("back").disabled = false;
+  };
 
   let doomed;
   function remove(task) {

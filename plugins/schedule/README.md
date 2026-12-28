@@ -4,6 +4,7 @@ Reminders and recurring jobs. A due job is sent to the main chat as a message to
 
 ## The page
 
+- **New task** opens an editor with a title, what Zorro should do, and when: once, daily, on weekdays, weekly, monthly or by a cron rule. A review follows, and only its **Create task** button saves anything. A repeating task can also run once at once, if you tick that box. All times are in the time zone from the configuration, which the editor names; a task has no time zone of its own.
 - **Scheduled** lists every task with its next run and its history. Each task can be edited, paused, resumed, run now, stopped while it runs, and deleted.
 - **Running now** lists answers, tool calls and compactions in progress. Each can be stopped by itself. Zorro's own loops are listed under "Always running" with a link to where they are managed.
 - **Activity** lists tool calls in the chat and in private background conversations, messages Zorro sent on its own, task runs, and the owner's changes to tasks. Proposed actions show their current state from the Actions plugin when it is on.
@@ -17,6 +18,12 @@ Reminders and recurring jobs. A due job is sent to the main chat as a message to
 - **Edit** is refused while the task runs. Editing a task that waits to retry ends that run. If its time is unchanged and has passed, it starts again with the new text.
 - **Stop** ends the current run, including its tool calls. A stopped run is not retried.
 - **Delete** does not stop an answer that has already started.
+
+### A draft for a podcast
+
+`/tasks?draft=podcast&frequency=daily` (or `weekly`) opens the editor with a template for a private podcast. Nothing is saved or started by the link, and it never holds the subject. The page that links here can put the subject in `sessionStorage` under `zorro:podcast-draft`, as `{"topic": "..."}` or plain text. It is removed when the editor closes. Without it, the owner has to fill in the subject before the review.
+
+`speech_narrate` works only in a run that the owner's own message started. So a scheduled run, "Run now" included, writes the script, saves it and asks; the episode is recorded after the owner answers in the chat. This needs the speech plugin with a configured voice service, and the library. The editor shows what `GET /speech/status` says at that moment, which can be different when a run comes.
 
 ### Tasks that belong to a goal
 
@@ -86,11 +93,14 @@ The token limit only warns. It does not stop Zorro. A day starts at midnight in 
 | `GET /tasks/data` | |
 | `GET /tasks/activity` | `?limit=` 1 to 500, default 50 |
 | `GET /tasks/usage` | |
+| `POST /tasks/create` | `{ requestId, title, task, at }` or `{ requestId, title, task, cron, runNow }`, answered with `{ id, title, nextAt }` |
 | `POST /tasks/edit` | `{ id, title, task, at }` or `{ id, title, task, cron }` |
 | `POST /tasks/pause`, `/resume`, `/run`, `/stop`, `/delete` | `{ id }` of a task |
 | `POST /tasks/work/cancel` | `{ id }` from `running` in `/tasks/data` |
 
-`at` is local time as `YYYY-MM-DDTHH:MM`. A refused request gets `{ error }` with status 400, 404 or 409.
+`at` is local time as `YYYY-MM-DDTHH:MM`. A new task also takes an ISO time with an offset, such as `2027-01-02T08:00:00-05:00` or one that ends in `Z`. A refused request gets `{ error }` with status 400, 404 or 409.
+
+`requestId` is made by the page for each new task: 8 to 100 letters, digits, `-` or `_`. The same request again gets the first answer and makes nothing, also after a restart, or when the task is done or deleted. With other contents it gets 409. A refused request leaves its id free. To know this, a digest and the answer are kept for every task made this way. `runNow` is optional, and refused for a one-time task, which it would use up.
 
 Each task in `/tasks/data` has a `state`: `scheduled`, `waiting`, `running`, `retrying`, `paused`, or the outcome of a last run that went wrong. Next to it are `reason`, `trigger` and `attempts` of the latest run, `maxAttempts`, `retryAt`, `overdue` with `dueAt`, `missed`, `failures` (runs in a row) and `held` (it waits for the owner). Each run has `reason`, `trigger`, `dueAt`, `attempts`, `missed`, `calls`, `failedCalls` and `requests`.
 
@@ -103,6 +113,7 @@ Each task in `/tasks/data` has a `state`: `scheduled`, `waiting`, `running`, `re
 | `time.ts` | Timezones, cron rules and changing clocks |
 | `delivery.ts` | The durable task that sends, follows and retries a run |
 | `evidence.ts` | What an attempt really did |
+| `create.ts` | Making a task, for the tool and the page alike |
 | `controls.ts` | What the owner can change |
 | `goal-jobs.ts` | Deleting the tasks of a goal together with it |
 | `views.ts`, `http.ts`, `tasks.html` | The page and its data |

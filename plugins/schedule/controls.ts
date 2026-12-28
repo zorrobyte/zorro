@@ -1,6 +1,7 @@
 /** What the owner can do to a job or to running work. Every change is one commit, so a repeated request is harmless. */
 import { type ConversationId, LiveDoc, type LiveRun, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
+import { createOnce, refusing } from "./create.ts";
 import { type Delivery, wasStopped } from "./delivery.ts";
 import { Refusal } from "./http.ts";
 import {
@@ -15,15 +16,6 @@ import {
   wording,
 } from "./state.ts";
 import { firstRun, localStamp, nextRun } from "./time.ts";
-
-/** Turns what a check finds wrong with the input into an answer for the page. */
-function refusing<T>(check: () => T): T {
-  try {
-    return check();
-  } catch (error) {
-    throw new Refusal(error instanceof Error ? error.message : String(error));
-  }
-}
 
 /** Whether an answer for this job is on its way or waits to be recorded. Reads a table, so ask before any write. */
 export async function isBusy(tx: Tx, { sent }: Job): Promise<boolean> {
@@ -167,6 +159,7 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
 
   return {
     remove,
+    create: (body: Record<string, unknown>) => createOnce(zorro, delivery, body),
     edit,
     pause,
     resume,
