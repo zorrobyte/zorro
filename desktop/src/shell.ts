@@ -15,6 +15,7 @@ import {
 import { COMMANDS, type Command, type CommandId, callScript } from "./commands.ts";
 import { type Consent, guardPage, guardSession } from "./guard.ts";
 import { drawMark } from "./icon.ts";
+import { isRegistered, LoginItem, type LoginState } from "./login-item.ts";
 import { appMenu, type MenuActions, type MenuState, SHOW_HIDE_KEYS, type Toggle, trayMenu } from "./menus.ts";
 import { Microphone } from "./microphone.ts";
 import { noticePage } from "./notice.ts";
@@ -42,6 +43,9 @@ export class Shell {
   readonly #tray: Tray | undefined;
   readonly #actions: MenuActions;
   readonly #microphone: Microphone;
+  readonly #loginItem = new LoginItem(app, process.platform);
+  /** What the menu says now. A click answers this, even if the system has changed since. */
+  #shownLogin: LoginState = "unsupported";
   #quitting = false;
   #offering = false;
   /** The page is being ended to close the microphone, so it can't ask to stay. */
@@ -85,6 +89,10 @@ export class Shell {
     });
     for (const change of ["show", "hide", "minimize", "restore"] as const)
       this.#window.on(change as "show", () => this.#refreshMenus());
+    // The owner may come back from the system's settings. Only a change replaces the menu, which may be opening.
+    this.#window.on("focus", () => {
+      if (this.#loginItem.state() !== this.#shownLogin) this.#refreshMenus();
+    });
 
     this.#applyKeepAwake();
     if (settings.value.globalShortcut && !this.#applyGlobalShortcut())
@@ -246,6 +254,7 @@ export class Shell {
     return {
       mac: MAC,
       visible: this.#window.isVisible() && !this.#window.isMinimized(),
+      login: this.#loginItem.state(),
       closeToTray,
       keepAwake,
       globalShortcut: shortcut,
@@ -258,11 +267,13 @@ export class Shell {
   #refreshMenus(): void {
     if (this.#window.isDestroyed()) return;
     const state = this.#menuState();
+    this.#shownLogin = state.login;
     Menu.setApplicationMenu(Menu.buildFromTemplate(appMenu(state, this.#actions)));
     this.#tray?.setContextMenu(Menu.buildFromTemplate(trayMenu(state, this.#actions)));
   }
 
   #toggle(id: Toggle): void {
+    if (id === "openAtLogin") return this.#toggleLogin();
     const on = !this.#menuState()[id];
     if (id === "notifications" || id === "microphone") {
       this.#saveAnswer(id, on);
@@ -276,6 +287,13 @@ export class Shell {
       dialog.showErrorBox("Shortcut not available", `${SHOW_HIDE_KEYS} is in use by another app.`);
     }
     this.#refreshMenus();
+  }
+
+  /** Not in the settings file: a second copy of the system's answer could only go stale. */
+  #toggleLogin(): void {
+    const problem = this.#loginItem.set(!isRegistered(this.#shownLogin));
+    this.#refreshMenus();
+    if (problem) dialog.showErrorBox("Open at Login", problem);
   }
 
   /** For this address only. */

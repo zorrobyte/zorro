@@ -9,6 +9,7 @@ import { classify, DEFAULT_ORIGIN } from "../src/policy.ts";
 const STATE: MenuState = {
   mac: false,
   visible: true,
+  login: "unsupported",
   closeToTray: true,
   keepAwake: false,
   globalShortcut: false,
@@ -99,6 +100,21 @@ test("the menu says when the system blocks the microphone", () => {
   assert.match(note?.label ?? "", /Microphone.*Privacy Settings/);
   assert.equal(note?.click, undefined);
   assert.equal(others.length, 0);
+});
+
+test("opening at login is offered only where it works, and shows what the system says", () => {
+  const { calls, actions } = recorder();
+  const shown = (login: MenuState["login"]) =>
+    flat(appMenu({ ...STATE, login }, actions))
+      .filter(({ label }) => /at Login/.test(label ?? ""))
+      .map(({ type, checked, enabled }) => (type === "checkbox" ? checked : enabled === false && "note"));
+  assert.deepEqual(shown("unsupported"), []);
+  assert.deepEqual(shown("off"), [false]);
+  assert.deepEqual(shown("on"), [true]);
+  assert.deepEqual(shown("blocked"), [true, "note"]);
+  assert.deepEqual(shown("unknown"), ["note"]);
+  click(appMenu({ ...STATE, login: "off" }, actions), "Open at Login");
+  assert.deepEqual(calls, ["toggle openAtLogin"]);
 });
 
 test("the tray shows or hides the window and can quit", () => {

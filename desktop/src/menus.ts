@@ -4,10 +4,12 @@
  */
 import type { MenuItemConstructorOptions } from "electron";
 import { COMMANDS, type Command, type CommandId } from "./commands.ts";
+import { isRegistered, type LoginState } from "./login-item.ts";
 
 export const SHOW_HIDE_KEYS = "Ctrl+Alt+Z";
 
 const TOGGLES = {
+  openAtLogin: "Open at Login",
   closeToTray: "Keep Running in Tray When Closed",
   keepAwake: "Keep Computer Awake",
   globalShortcut: `Show or Hide With ${SHOW_HIDE_KEYS} Anywhere`,
@@ -15,10 +17,13 @@ const TOGGLES = {
   microphone: "Allow Microphone",
 } as const;
 export type Toggle = keyof typeof TOGGLES;
+/** The toggles whose answer is the app's own. The system keeps the one about login. */
+type SavedToggle = Exclude<Toggle, "openAtLogin">;
 
-export interface MenuState extends Record<Toggle, boolean> {
+export interface MenuState extends Record<SavedToggle, boolean> {
   mac: boolean;
   visible: boolean;
+  login: LoginState;
   /** The owner said yes here, but the system's privacy settings say no. */
   microphoneBlocked: boolean;
 }
@@ -39,8 +44,20 @@ function command(id: CommandId, actions: MenuActions): MenuItemConstructorOption
   return { label, accelerator, registerAccelerator: !pageOwnsKeys, click: () => actions.run(id) };
 }
 
-function toggle(id: Toggle, state: MenuState, actions: MenuActions): MenuItemConstructorOptions {
-  return { label: TOGGLES[id], type: "checkbox", checked: state[id], click: () => actions.toggle(id) };
+function toggle(id: Toggle, checked: boolean, actions: MenuActions): MenuItemConstructorOptions {
+  return { label: TOGGLES[id], type: "checkbox", checked, click: () => actions.toggle(id) };
+}
+
+const note = (label: string): MenuItemConstructorOptions => ({ label, enabled: false });
+
+/** No checkbox without a known answer, because either position could be wrong. */
+function loginItems(login: LoginState, actions: MenuActions): MenuItemConstructorOptions[] {
+  if (login === "unsupported") return [];
+  if (login === "unknown") return [note("The System Doesn’t Say Whether Zorro Opens at Login")];
+  return [
+    toggle("openAtLogin", isRegistered(login), actions),
+    ...(login === "blocked" ? [note("Opening at Login Is Off for Zorro in the System’s Settings")] : []),
+  ];
 }
 
 export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstructorOptions[] {
@@ -49,17 +66,14 @@ export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstru
   const settings = command("settings", actions);
   const places: CommandId[] = ["chat", "goals", "feed", "ideas", "gallery"];
   // macOS always keeps the app in the Dock, so the tray choice means nothing there.
-  const toggles: Toggle[] = [
+  const toggles: SavedToggle[] = [
     ...(mac ? [] : (["closeToTray"] as const)),
     "keepAwake",
     "globalShortcut",
     "notifications",
     "microphone",
   ];
-  const blocked: MenuItemConstructorOptions = {
-    label: "Microphone Is Off for Zorro in the System’s Privacy Settings",
-    enabled: false,
-  };
+  const blocked = note("Microphone Is Off for Zorro in the System’s Privacy Settings");
   return [
     ...(mac
       ? [
@@ -108,7 +122,11 @@ export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstru
     },
     {
       label: "&Options",
-      submenu: [...toggles.map((id) => toggle(id, state, actions)), ...(state.microphoneBlocked ? [blocked] : [])],
+      submenu: [
+        ...loginItems(state.login, actions),
+        ...toggles.map((id) => toggle(id, state[id], actions)),
+        ...(state.microphoneBlocked ? [blocked] : []),
+      ],
     },
     { role: "windowMenu" },
   ];
@@ -121,7 +139,7 @@ export function trayMenu(state: MenuState, actions: MenuActions): MenuItemConstr
     { label: COMMANDS.chat.label, click: () => actions.run("chat") },
     { label: COMMANDS.settings.label, click: () => actions.run("settings") },
     separator,
-    toggle("keepAwake", state, actions),
+    toggle("keepAwake", state.keepAwake, actions),
     separator,
     { role: "quit", label: "Quit Zorro" },
   ];

@@ -12,7 +12,7 @@ npm install
 npm start
 ```
 
-`npm start` compiles `src` to `dist` and opens the window. The first start also downloads Electron itself, so it needs the internet. There is no installer, but you can [make a Mac app](#make-a-mac-app). The app never adds itself to the programs that start with your computer.
+`npm start` compiles `src` to `dist` and opens the window. The first start also downloads Electron itself, so it needs the internet. There is no installer, but you can [make a Mac app](#make-a-mac-app). The app starts with your computer only if you turn on [Open at Login](#open-at-login), which `npm start` does not offer.
 
 ## Address
 
@@ -49,6 +49,7 @@ If a page does not offer search, the panel or settings, the menu opens `/desk` o
 
 | Option | Default | Effect |
 | --- | --- | --- |
+| Open at Login | Off | Opens the app when you sign in to your computer. Only in a packaged app on macOS or Windows. See [Open at Login](#open-at-login) |
 | Keep Running in Tray When Closed | On | Closing hides the window. Not shown on macOS, where the app always stays in the Dock. Without a tray, closing quits |
 | Keep Computer Awake | Off | Prevents sleep while the app runs. The display may still turn off |
 | Show or Hide With Ctrl+Alt+Z Anywhere | Off | A key that also works in other apps. It is `Ctrl` on macOS too |
@@ -56,6 +57,27 @@ If a page does not offer search, the panel or settings, the menu opens `/desk` o
 | Allow Microphone | Off | Your answer for this address only. See [Microphone](#microphone) |
 
 To get notifications, turn on **Allow Notifications** first and then the client's own notification setting. Until you allow them, the client sees them as blocked.
+
+## Open at Login
+
+This option is in the menu only when the app is packaged and runs on macOS or Windows. With `npm start` it is missing, because the system would register the plain Electron program instead of Zorro. On Linux, Electron has no such function.
+
+It is off until you turn it on, and only your click changes it. The app then asks the system, through Electron, to add or remove its own login item. It adds no scripts or background service.
+
+The system keeps this choice, not `settings.json`. The app reads it again when its window gets the focus, so a change you make in the system's settings shows in the menu:
+
+- macOS: System Settings, General, Login Items
+- Windows: Settings, Apps, Startup, or Task Manager
+
+If you turn Zorro off there, or macOS still waits for your approval, the option can stay checked with a line below it that says the system keeps it off. Allow Zorro in the system's settings, or uncheck the option to remove the entry. After each change the app asks the system whether it worked, and tells you if it did not. If the system gives no answer, the menu says that instead of showing a checkbox.
+
+Good to know:
+
+- To undo it, uncheck the option. Do this before you delete or move the app, because nothing else removes the entry.
+- After you replace the app with a new version, look at the option again. The ad-hoc signature makes each version a different app to macOS, which may ask for your approval again.
+- At login the app opens its window as usual. It does not start Zorro itself. Until your Zorro runs, the window says that it is not reachable and tries again.
+- The login item does not pass on `--origin` or variables from your shell. Set another address in `settings.json`.
+- There is no script here that makes a Windows app. The option is for one you package yourself.
 
 ## Microphone
 
@@ -65,7 +87,7 @@ Only you can turn on **Allow Microphone**. The page can't turn it on or ask you 
 - Zorro's window is in front, and you clicked or pressed a key in the page in the last 5 seconds.
 - Your system's privacy settings allow it.
 
-Turning the option on does not open the microphone or a system question. macOS asks you the first time the page uses the microphone. If you say no there, the Options menu says so. To change that answer, open System Settings, Privacy & Security, Microphone, and then start Zorro again. The app never changes system settings.
+Turning the option on does not open the microphone or a system question. macOS asks you the first time the page uses the microphone. If you say no there, the Options menu says so. To change that answer, open System Settings, Privacy & Security, Microphone, and then start Zorro again. The app never changes the system's privacy settings.
 
 Turning the option off refuses every new request. If the page got the microphone since it was loaded, the app also closes and reopens the page at once, because that is the only sure way to end a recording. Text you have not sent may be lost.
 
@@ -141,7 +163,7 @@ If `~/Zorro-unwanted.app` is there already, move it away first. Settings and sig
 - For a link to another site, such as a source or a sign-in at `/connections`, the app shows the address and asks whether to open it in your browser.
 - Notifications and the microphone need your permission. Copying text to the clipboard works. Everything else is refused: camera, screen, location, reading the clipboard and connected devices.
 - Downloads are accepted only from Zorro, and you choose where to save each file.
-- The app does not control the computer. Apart from its own settings and Electron's profile, it writes only files you save.
+- The app does not control the computer. Apart from its own settings and Electron's profile, it writes only files you save, and the login item if you turn on [Open at Login](#open-at-login). The page can't see or change that option.
 
 ## Limitations
 
@@ -157,13 +179,14 @@ npm run typecheck
 npm test
 ```
 
-The tests run in plain Node. They cover the rules for addresses, navigation, permissions, downloads, window position, settings, menus and packaging, with stand-ins for Electron and Apple's tools. They don't open a window or make a real app, so check the tray, dialogs, keys, microphone and `npm run package:mac` by hand after an Electron update.
+The tests run in plain Node. They cover the rules for addresses, navigation, permissions, downloads, window position, settings, menus, the login item and packaging, with stand-ins for Electron and Apple's tools. They don't open a window, change a login item or make a real app, so check the tray, dialogs, keys, microphone, Open at Login and `npm run package:mac` by hand after an Electron update.
 
 | File | Role |
 | --- | --- |
 | `src/policy.ts` | Every rule about what is allowed, as pure functions |
 | `src/guard.ts` | Applies the rules to the page and its session |
 | `src/microphone.ts` | Decides on each request for the microphone, and ends its use |
+| `src/login-item.ts` | Reads and changes the system's login item |
 | `src/shell.ts` | Connects window, menus, tray and options |
 | `src/window.ts`, `src/window-state.ts` | The window and its position |
 | `src/menus.ts`, `src/commands.ts` | Menus, and the places they open |
