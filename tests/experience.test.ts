@@ -348,17 +348,31 @@ test("desk tabs load, a new goal and file are kept, and old desk links still wor
   ]);
   const reading = ["Feed", "Ideas", "Goals"];
   for (const name of names) {
+    // Every load makes a new place for tools. The desk opens on Feed, so choosing Feed loads the same tab again, and
+    // only this place tells the two loads apart.
+    const before = await page.locator("#tools > .tools").elementHandle();
     await follow(page, name);
     await heading(page, name);
     // Choosing a tab closes the popup, and the keyboard goes on from the new heading.
     await tabs.waitFor({ state: "hidden" });
     await page.locator("h1:focus", { hasText: name }).waitFor();
-    assert.deepEqual(await page.locator("#tabs a[aria-current=page]").allTextContents(), [name]);
-    await page.locator("#status", { hasText: "Loading…" }).waitFor({ state: "detached" });
-    await page.locator("section > *").first().waitFor();
-    assert.equal(await page.locator("#status").textContent(), "", name);
-    const column = await page.locator("body > main").boundingBox();
-    assert.equal(column?.width, reading.includes(name) ? 600 : 800, `the width of ${name}`);
+    // Read all at once when a later load is complete, since the desk can load a tab again at any time.
+    const loaded = await page.waitForFunction((before) => {
+      const section = document.querySelector("section");
+      if (before?.isConnected || section?.getAttribute("aria-busy") !== "false") return;
+      return {
+        current: [...document.querySelectorAll("#tabs a[aria-current=page]")].map((a) => a.textContent),
+        heading: document.querySelector("h1")?.textContent,
+        status: document.querySelector("#status")?.textContent,
+        filled: [...section.children].some((child) => child.getBoundingClientRect().height > 0),
+        width: document.querySelector("body > main")?.getBoundingClientRect().width,
+      };
+    }, before);
+    assert.deepEqual(
+      await loaded.jsonValue(),
+      { current: [name], heading: name, status: "", filled: true, width: reading.includes(name) ? 600 : 800 },
+      name,
+    );
   }
   // Preferences still links to this tab by its old name.
   await page.goto(`${origin}/desk#memory`);
