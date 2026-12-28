@@ -1,5 +1,6 @@
 /**
- * A spoken call with Zorro in the main chat: `window.zorroCall()` opens it, and nothing listens before Start is pressed.
+ * A spoken call with Zorro: `window.zorroCall()` opens it, and nothing listens before Start is pressed. The call belongs
+ * to the chat that is open at Start, or to the main chat on pages without one, and stays with it until it ends.
  *
  * It takes turns: listen, send, wait, speak. The microphone is closed in every other phase, so Zorro cannot hear
  * itself. Only final words are sent, and only replies saved in the chat are spoken.
@@ -738,7 +739,19 @@
     };
   }
 
-  // ---- Main chat ----
+  // ---- The chat ----
+
+  const MAIN = "main";
+  const GONE = "This call’s side chat no longer exists, so the call ended. Nothing was sent to another chat.";
+  /** The chat that is open: `thread` is the chat page's own. Other pages have none and use the main chat. */
+  function openChat() {
+    if (typeof thread === "undefined") return MAIN;
+    return /^(?:main|\d{1,15})$/.test(thread) ? thread : undefined;
+  }
+  /** Only a 404 says that a chat was deleted. A server that is down or restarting says nothing about it. */
+  const isGone = async (id) => id !== MAIN && (await fetch(`/history?thread=${id}&limit=1`, {
+    signal: AbortSignal.timeout(SEND_LIMIT),
+  }).then((response) => response.status === 404, () => false));
 
   const UNSURE = "Zorro didn’t confirm that message. Try again: it won’t be sent twice.";
   /** `sent` only when the server says so; `refused` when it certainly was not; otherwise `unsure`. */
@@ -752,7 +765,7 @@
       });
       if (response.ok) return (await response.json())?.ok === true ? { outcome: "sent" } : { outcome: "unsure" };
       if (response.status >= 500) return { outcome: "unsure" };
-      return { outcome: "refused", message: await response.text().catch(() => "") };
+      return { outcome: "refused", status: response.status, message: await response.text().catch(() => "") };
     } catch {
       return { outcome: "unsure" };
     }
@@ -778,7 +791,7 @@
     #zorro-call .c-line:empty { display: none; }
     #call-you { color: var(--c-dim); }
     #call-reply { max-height: 30dvh; overflow-y: auto; padding: 10px 12px; background: var(--c-card); border-radius: 14px; }
-    #call-about, #call-note { color: var(--c-dim); font-size: 13px; }
+    #call-about, #call-note, #call-chat { color: var(--c-dim); font-size: 13px; }
     #call-note[data-bad="1"] { color: var(--c-bad); }
     #zorro-call label { display: block; margin: 0 0 10px; color: var(--c-dim); font-size: 13px; }
     #zorro-call select { display: block; width: 100%; min-height: 40px; margin-top: 4px; padding: 0 10px; font: inherit;
@@ -823,9 +836,9 @@
   const ABOUT = {
     "": "Nothing is heard until you start.",
     browser:
-      "Nothing is heard until you start. Your browser turns speech into text and may send the audio to its maker’s speech service. Zorro gets only the finished text, in the main chat.",
+      "Nothing is heard until you start. Your browser turns speech into text and may send the audio to its maker’s speech service. Zorro gets only the finished text, in the chat named above.",
     local:
-      "Nothing is heard until you start. Zorro passes what you say to your own speech service, which turns it into text and speaks the replies. Only the text is kept, in the main chat.",
+      "Nothing is heard until you start. Zorro passes what you say to your own speech service, which turns it into text and speaks the replies. Only the text is kept, in the chat named above.",
   };
 
   /** An element with properties; `aria` holds attributes that have no property everywhere. */
@@ -841,6 +854,7 @@
   function createView(act) {
     const view = {
       status: el("div", { id: "call-status", aria: { role: "status" } }),
+      chat: el("p", { id: "call-chat", className: "c-line" }),
       you: el("p", { id: "call-you", className: "c-line" }),
       reply: el("p", { id: "call-reply", className: "c-line" }),
       note: el("p", { id: "call-note", className: "c-line" }),
@@ -867,6 +881,7 @@
       "div",
       { id: "call-panel", aria: { role: "group", "aria-label": "Call with Zorro" } },
       el("div", { className: "c-row c-head" }, view.status, view.close),
+      view.chat,
       view.you,
       view.reply,
       view.note,
@@ -901,7 +916,8 @@
     problem: (message) => note(message, true),
   });
   let view;
-  // { phase, engine, ready, offline, busy, waiting, muted, listening, hearing, final, interim, fails, newest, turn, replies, source, tabs, timers }
+  // `thread` and `title` are those of the chat the call belongs to. `thread` never changes.
+  // { thread, title, phase, engine, ready, offline, busy, waiting, muted, listening, hearing, final, interim, fails, newest, turn, replies, source, tabs, timers }
   // `hearing` is "speech" or "text" while your own service has something you said that is not words yet.
   let call;
   let opener;
@@ -917,6 +933,15 @@
     view.note.setAttribute("role", bad ? "alert" : "status");
     view.note.textContent = message;
   }
+  const openTitle = () => document.getElementById("title")?.textContent.trim() ?? "";
+  /** Which chat the call is in, or would be in. */
+  function chatLabel() {
+    const open = openChat(), id = call ? call.thread : open;
+    if (!id) return "The open chat can’t take calls.";
+    const title = id === MAIN ? "" : call ? call.title : openTitle();
+    const name = id === MAIN ? "Main chat" : title ? `Side chat: ${title}` : "Side chat";
+    return id === open ? name : `${name} (not the chat that is open)`;
+  }
   function paint() {
     const phase = call?.phase ?? "ready", turn = call?.turn;
     const label = call?.offline && phase !== "connecting" ? "Reconnecting…"
@@ -926,6 +951,7 @@
     // A screen reader announcing each phase into an open microphone would be taken for speech.
     view.status.setAttribute("aria-live", call ? "off" : "polite");
     view.status.textContent = label;
+    view.chat.textContent = chatLabel();
     view.avatar.setAttribute("aria-label", `${label}. ${view.panel.hidden ? "Show" : "Hide"} call`);
     view.avatar.setAttribute("aria-expanded", String(!view.panel.hidden));
     view.start.hidden = view.about.hidden = !!call;
@@ -980,9 +1006,12 @@
 
   function start() {
     if (call) return;
+    const chat = openChat();
+    if (!chat) return note("A call can’t start in this chat. Open another one first.", true);
     speaker.hush();
     speaker.unlock();
-    call = { phase: "connecting", busy: false, final: "", interim: "", fails: 0, newest: 0, replies: [], timers: {} };
+    call = { thread: chat, title: openTitle(), phase: "connecting", busy: false, final: "", interim: "", fails: 0,
+      newest: 0, replies: [], timers: {} };
     if ("BroadcastChannel" in window) {
       call.tabs = new BroadcastChannel("zorro-voice");
       call.tabs.onmessage = () => end("Voice moved elsewhere, so the call ended.");
@@ -1012,6 +1041,8 @@
     if (focused && !view.panel.hidden) view.start.focus(); // the button that had it is gone
     void listMicrophones();
   }
+  /** Without its chat a call ends. It never goes on in another one. */
+  const endGone = (mine) => { if (call === mine) end(GONE, true); };
 
   /** Moves the call to whatever should happen next. Safe to call at any time. */
   function advance() {
@@ -1126,11 +1157,16 @@
     turn.state = "sending";
     note("");
     advance();
-    const { outcome, message } = await post("/send", { text: turn.text, id: turn.id });
+    const { outcome, status, message } = await post("/send", {
+      text: turn.text,
+      id: turn.id,
+      thread: mine.thread === MAIN ? undefined : mine.thread,
+    });
     if (turn.cancelled) return outcome === "refused" ? dropTurn(mine, turn, "Cancelled.") : stopTurn(mine, turn);
     // The chat itself may have confirmed the message before the answer to the request came.
     if (call !== mine || mine.turn !== turn || turn.state !== "sending") return;
     if (outcome === "sent") return confirm(turn);
+    if (status === 404 && mine.thread !== MAIN) return endGone(mine);
     turn.state = "unsent";
     note(message || UNSURE, true);
     advance();
@@ -1154,7 +1190,8 @@
       forget("grace");
       advance();
     }
-    const { outcome } = await post("/stop", { thread: "main" });
+    const { outcome, status } = await post("/stop", { thread: mine.thread });
+    if (status === 404 && mine.thread !== MAIN) return endGone(mine);
     if (outcome === "sent") dropTurn(mine, turn, "Stopped.");
     else dropTurn(mine, turn, "Couldn’t stop Zorro. It may still be working.", true);
   }
@@ -1175,7 +1212,7 @@
     }
     later("grace", GRACE, () => {
       turn.state = "done";
-      note("No reply yet. It will be in the main chat, and is read out if the call is still on.");
+      note("No reply yet. It will be in the chat named above, and is read out if the call is still on.");
       advance();
     });
   }
@@ -1208,13 +1245,27 @@
       call.busy = !!event.busy;
       call.waiting = !!event.waiting;
       error = event.error;
-    } else return;
+    } else {
+      if (event.type === "threads") void checkChat(event.threads);
+      return;
+    }
     settleTurn(error);
     advance();
   }
+  /** Follows a new name of the call's side chat, and notices when it was deleted. */
+  async function checkChat(chats) {
+    const mine = call;
+    if (mine.thread === MAIN) return;
+    const chat = chats.find(({ id }) => id === mine.thread);
+    if (chat) {
+      mine.title = chat.title;
+      paint();
+    } else if (await isGone(mine.thread)) endGone(mine); // a list can also be older than a new chat
+  }
   /** Its own stream, as other pages have none and the chat page may be showing another thread. */
   function connect() {
-    const mine = call, source = new EventSource("/events");
+    const mine = call;
+    const source = new EventSource(mine.thread === MAIN ? "/events" : `/events?thread=${mine.thread}`);
     mine.source = source;
     const current = () => call === mine && mine.source === source;
     source.onmessage = ({ data }) => { if (current()) onEvent(JSON.parse(data)); };
@@ -1223,7 +1274,11 @@
       mine.offline = true;
       paint();
       // The browser retries a dropped connection by itself, but not one that was refused.
-      if (source.readyState === 2) later("reconnect", RECONNECT, connect);
+      if (source.readyState !== 2) return;
+      later("reconnect", RECONNECT, async () => {
+        if (await isGone(mine.thread)) endGone(mine);
+        else if (current()) connect();
+      });
     };
   }
 
@@ -1317,6 +1372,11 @@
       if (call) end("You chose another kind of speech, so the call ended.");
       else note("");
       void refresh();
+    });
+    // Another chat was opened. A call stays where it is, and says so even if its panel was put away.
+    window.addEventListener("zorro-thread", () => {
+      if (call && call.thread !== openChat()) togglePanel(true);
+      else paint();
     });
     devices?.addEventListener?.("devicechange", () => void listMicrophones());
     document.addEventListener("visibilitychange", () => {

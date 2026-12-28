@@ -116,6 +116,10 @@ type Options = {
   getUserMedia?: () => Promise<unknown>;
   /** What GET /speech/status answers. By default the server has no speech service. */
   speechStatus?: () => Response;
+  /** The chat page's own `thread`, and its heading. Without it this is another page, such as the desk. */
+  chat?: { id: string; title: string };
+  /** What GET /history answers. By default every chat exists. */
+  history?: () => Response;
 };
 const accepted = () => Response.json({ ok: true });
 
@@ -136,7 +140,9 @@ function browser(t: TestContext, options: Options = {}) {
   const listen = (name: string, action: () => void) => {
     listeners[name] = action;
   };
+  const heading = { textContent: options.chat?.title ?? "" };
   const document = {
+    getElementById: (id: string) => (id === "title" && options.chat ? heading : null),
     hidden: false,
     activeElement: undefined,
     head: new FakeElement("head"),
@@ -195,6 +201,10 @@ function browser(t: TestContext, options: Options = {}) {
         checks.push(path);
         return (options.speechStatus ?? (() => Response.json({ enabled: false, ready: false })))();
       }
+      if (path.startsWith("/history?")) {
+        checks.push(path);
+        return (options.history ?? (() => Response.json({ messages: [] })))();
+      }
       const request = { path, body: JSON.parse(String(init.body)) };
       requests.push(request);
       return (options.answer ?? accepted)(request);
@@ -224,6 +234,7 @@ function browser(t: TestContext, options: Options = {}) {
       cancel() {},
     };
   }
+  if (options.chat) context.thread = options.chat.id;
   context.window = context;
   runInNewContext(script, context);
 
@@ -252,6 +263,19 @@ function browser(t: TestContext, options: Options = {}) {
     open: () => (context.zorroCall as () => void)(),
     phase: () => find("zorro-call").dataset.phase,
     note: () => find("call-note").textContent,
+    label: () => find("call-chat").textContent,
+    /** The owner opens another chat in the same window. */
+    show(id: string, title: string) {
+      context.thread = id;
+      heading.textContent = title;
+      listeners["zorro-thread"]!();
+    },
+    /** The connection is refused, which the browser does not retry by itself. */
+    refuse() {
+      const source = sources.at(-1)!;
+      source.readyState = 2;
+      source.onerror!();
+    },
     mic: () => recognitions.at(-1)!,
     listening: () => recognitions.filter((recognition) => recognition.open).length,
     sends: () => requests.filter(({ path }) => path === "/send"),
@@ -558,6 +582,183 @@ test("a reconnect speaks a reply that was missed, once", async (t) => {
     page.spoken.map(({ text }) => text),
     ["Two letters."],
   );
+});
+
+const trip = { id: "42", title: "Trip" };
+const missing = () => new Response("No such thread", { status: 404 });
+
+test("a call from a side chat stays in it when another chat is opened", async (t) => {
+  const page = browser(t, { chat: trip });
+  await page.begin();
+  assert.equal(page.label(), "Side chat: Trip");
+  assert.equal(page.sources[0]!.url, "/events?thread=42");
+  await page.say("Any trains?");
+  await page.press("call-avatar");
+  assert.equal(page.find("call-panel").hidden, true);
+
+  page.show("main", "Main chat");
+  assert.equal(page.label(), "Side chat: Trip (not the chat that is open)");
+  assert.equal(page.find("call-panel").hidden, false, "the panel comes back to say so");
+  await page.message(6, "owner", "Any trains?");
+  await page.message(7, "zorro", "Two.");
+  await page.live(false);
+  assert.deepEqual(
+    page.spoken.map(({ text }) => text),
+    ["Two."],
+  );
+  await page.playOut();
+  await page.say("Book one");
+  await page.press("call-cancel");
+  assert.deepEqual(
+    page.requests.map(({ path, body }) => [path, body.thread]),
+    [
+      ["/send", "42"],
+      ["/send", "42"],
+      ["/stop", "42"],
+    ],
+  );
+  assert.equal(page.phase(), "listening");
+  assert.equal(page.sources.length, 1);
+
+  await page.press("call-end");
+  assert.equal(page.label(), "Main chat", "the next call would be in the open chat");
+  await page.press("call-start");
+  assert.equal(page.sources[1]!.url, "/events");
+});
+
+test("a chat opened before the start is the one that is called", async (t) => {
+  const page = browser(t, { chat: trip });
+  page.open();
+  await page.settle();
+  page.show("43", "Garden");
+  assert.equal(page.label(), "Side chat: Garden");
+  await page.press("call-start");
+  assert.equal(page.sources[0]!.url, "/events?thread=43");
+});
+
+test("trying again after a switch repeats the same message in the same side chat", async (t) => {
+  let answers = 0;
+  const page = browser(t, {
+    chat: trip,
+    answer: () => (++answers === 1 ? new Response("down", { status: 502 }) : accepted()),
+  });
+  await page.begin();
+  await page.say("Remember this");
+  assert.equal(page.phase(), "unsent");
+  page.show("main", "Main chat");
+  await page.press("call-retry");
+  assert.equal(page.phase(), "thinking");
+  assert.equal(page.sends()[1]!.body.thread, "42");
+  assert.deepEqual(page.sends()[0], page.sends()[1]);
+});
+
+test("a stop that comes after the call ended still goes to its side chat", async (t) => {
+  const sending = Promise.withResolvers<Response>();
+  const page = browser(t, {
+    chat: trip,
+    answer: ({ path }) => (path === "/send" ? sending.promise : accepted()),
+  });
+  await page.begin();
+  await page.say("Wait");
+  await page.press("call-cancel");
+  await page.press("call-end");
+  page.show("main", "Main chat");
+  sending.resolve(accepted());
+  await page.settle();
+  assert.deepEqual(page.requests.at(-1), { path: "/stop", body: { thread: "42" } });
+});
+
+test("a restarting server is waited for in the side chat, and a deleted chat ends the call", async (t) => {
+  let history = () => new Response("restarting", { status: 502 });
+  const page = browser(t, { chat: trip, history: () => history() });
+  await page.begin();
+  page.refuse();
+  await page.wait(3000);
+  assert.deepEqual(
+    page.sources.map(({ url }) => url),
+    ["/events?thread=42", "/events?thread=42"],
+  );
+  assert.equal(page.checks.at(-1), "/history?thread=42&limit=1");
+
+  history = missing;
+  page.refuse();
+  await page.wait(3000);
+  assert.equal(page.phase(), "ready");
+  assert.match(page.note(), /no longer exists/);
+  await page.wait(60_000);
+  assert.equal(page.sources.length, 2, "it does not go on in the main chat");
+  assert.equal(page.sources[1]!.closed, true);
+  assert.equal(page.listening(), 0);
+  assert.equal(page.requests.length, 0);
+});
+
+test("a deleted side chat ends the call and nothing goes to the main chat", async (t) => {
+  type Page = ReturnType<typeof browser>;
+  const cases: Record<string, { refused?: string; act: (page: Page) => Promise<void>; paths: string[] }> = {
+    "seen in the list": {
+      act: (page) => page.event({ type: "threads", threads: [{ id: "main", title: "Main chat" }] }),
+      paths: [],
+    },
+    "seen on sending": { refused: "/send", act: (page) => page.say("Hello"), paths: ["/send"] },
+    "seen on stopping": {
+      refused: "/stop",
+      act: async (page) => {
+        await page.say("Hello");
+        await page.press("call-cancel");
+      },
+      paths: ["/send", "/stop"],
+    },
+  };
+  for (const [name, { refused, act, paths }] of Object.entries(cases))
+    await t.test(name, async (t) => {
+      const page = browser(t, {
+        chat: trip,
+        history: missing,
+        answer: ({ path }) => (path === refused ? missing() : accepted()),
+      });
+      await page.begin();
+      await act(page);
+      assert.equal(page.phase(), "ready");
+      assert.match(page.note(), /no longer exists/);
+      assert.equal(page.find("call-note").attributes.role, "alert");
+      await page.wait(60_000);
+      assert.equal(page.listening(), 0);
+      assert.equal(page.sources.length, 1);
+      assert.deepEqual(
+        page.requests.map(({ path, body }) => [path, body.thread]),
+        paths.map((path) => [path, "42"]),
+      );
+    });
+});
+
+test("a call follows a new name, and an old list does not end it", async (t) => {
+  const page = browser(t, { chat: trip });
+  await page.begin();
+  await page.event({ type: "threads", threads: [{ id: "42", title: "Lisbon" }] });
+  assert.equal(page.label(), "Side chat: Lisbon");
+  await page.event({ type: "threads", threads: [{ id: "main", title: "Main chat" }] });
+  assert.equal(page.phase(), "listening");
+});
+
+test("only the main chat or a proper chat id can be called", async (t) => {
+  await t.test("the desk has no chat open", async (t) => {
+    const page = browser(t);
+    page.open();
+    await page.settle();
+    assert.equal(page.label(), "Main chat");
+    await page.press("call-start");
+    assert.equal(page.sources[0]!.url, "/events");
+  });
+  for (const id of ["", "main&x=1", "42/../7", "1234567890123456"])
+    await t.test(JSON.stringify(id), async (t) => {
+      const page = browser(t, { chat: { id, title: "Odd" } });
+      page.open();
+      await page.settle();
+      await page.press("call-start");
+      assert.equal(page.phase(), "ready");
+      assert.match(page.note(), /can’t start in this chat/);
+      assert.deepEqual([page.sources.length, page.requests.length, page.recognitions.length], [0, 0, 0]);
+    });
 });
 
 test("without a speech service of your own, a call says that the browser listens", async (t) => {

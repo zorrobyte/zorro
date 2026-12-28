@@ -7,6 +7,9 @@
  * about before its first use, and a failure never switches from one way to the other. See docs/voice.md.
  *
  * The microphone and the speaker are never on together, so Zorro cannot hear itself.
+ *
+ * All of it belongs to the open chat and ends when another one opens. Like nav.js, this uses names that page.html
+ * declares: `thread`, `drafts` and `keepDraft`.
  */
 (() => {
   "use strict";
@@ -129,6 +132,8 @@
 
   let dictation; // { before, after, original, stopping, waiting, timer }
   let live; // { phase, heard, hearing, listening, sending, awaiting, barge, fails, lastActive, timer, wait }
+  let visits = 0; // counts the chats opened, so that what was started in one does not go on in the next
+  let unsent = ""; // what live mode heard and is waiting to send
   // What to listen and speak with, as zorroSpeech.engine() tells it.
   let engine = { kind: "browser", offered: false, problem: "" };
   const local = () => engine.kind === "local";
@@ -347,8 +352,7 @@
 
   let afterConsent; // { action, key, value }: what to do and to remember once you agree
   /** Each kind of speech is agreed to on its own, because your voice goes somewhere else. */
-  async function withConsent(action) {
-    await probed;
+  function withConsent(action) {
     const consent = store.get("consent");
     if (local() ? store.get("localConsent") === "yes" : consent === "online" || (consent === "device" && onDevice))
       return action();
@@ -367,8 +371,11 @@
   }
   /** Everything that uses the microphone starts here, from a tap. */
   async function begin(action) {
+    const visit = visits;
     window.zorroSpeech?.unlock();
     const { kind, problem } = await checkEngine();
+    await probed;
+    if (visit !== visits) return; // the tap was meant for a chat that is no longer open
     if (problem) return say(problem, true);
     if (kind === "browser" && !Recognition) return unsupported();
     return withConsent(action);
@@ -747,7 +754,11 @@
   }
   /** Sends words through the page's own form, leaving any draft in the box alone. */
   async function submit(words, wanted) {
+    const visit = visits;
+    unsent = words;
     const keep = () => {
+      if (visit !== visits) return false; // the box is another chat's, and the words are in the draft of their own
+      unsent = "";
       setText(words + (text.value ? `\n${text.value}` : ""));
       return false;
     };
@@ -757,6 +768,7 @@
       await pause(100);
     }
     if (!wanted()) return keep();
+    unsent = "";
     const draft = text.value;
     text.value = words;
     form.requestSubmit();
@@ -874,6 +886,22 @@
       if (was && !busy && event.error && canSpeak()) queue.push("Sorry, that didn’t work.");
       if (was || busy) advance();
     }
+  });
+
+  const openChat = () => (typeof thread === "string" ? thread : "main");
+  let chat = openChat();
+  // Another chat is open. The page has already kept the old draft, with what was dictated, and filled the box anew.
+  window.addEventListener("zorro-thread", () => {
+    const left = chat, words = live?.heard || unsent;
+    chat = openChat();
+    visits++;
+    unsent = "";
+    busy = false; // the new chat's stream tells whether Zorro works there
+    closeAsk();
+    if (words) keepDraft(left, [words, drafts.get(left)].filter(Boolean).join("\n"));
+    if (dictation) finishDictation("Dictation ended because you opened another chat.");
+    if (live)
+      endLive(`Live ended because you opened another chat.${words ? " What you said is in the other chat’s message box." : ""}`);
   });
 
   document.addEventListener("visibilitychange", () => {
