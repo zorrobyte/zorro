@@ -836,7 +836,7 @@
     sent: { text: "Gmail confirmed that it was sent." },
     denied: { text: "You declined it. Nothing was sent.", again: "Edit again" },
     expired: { text: "It was not approved in time. Nothing was sent.", again: "Edit again" },
-    withdrawn: { text: "It was withdrawn because you changed the permissions. Nothing was sent.", again: "Edit again" },
+    withdrawn: { text: "This request was withdrawn. Nothing was sent.", again: "Edit again" },
     failed: { text: "Gmail or Composio reported a failure. See the details in Connections.", again: "Edit again" },
   };
   const known = (state) => (Object.hasOwn(SUBMITTED, state ?? "") ? state : "uncertain");
@@ -860,10 +860,23 @@
     go("inbox", { failed: "" }, "compose:to");
   }
   function discard(draft) {
-    mailDrafts.delete(draft.messageId);
+    if (busy.has(draft.key) || mailDrafts.get(draft.messageId) !== draft) return;
+    const previous = !draft.asked && draft.previous;
+    if (previous) mailDrafts.set(draft.messageId, previous);
+    else mailDrafts.delete(draft.messageId);
     editors.delete(draft.key);
     keepDrafts();
-    go("inbox", { discarding: "" }, `mail:${draft.messageId}`);
+    go("inbox", { discarding: "", reviewed: undefined }, previous ? "compose:check" : `mail:${draft.messageId}`);
+    if (previous) void check(previous);
+  }
+  function revise(draft) {
+    if (draft.status !== "pending" || busy.has(draft.key) || draft.account !== views.inbox.source.data.account ||
+      mailDrafts.get(draft.messageId) !== draft) return;
+    editors.delete(draft.key);
+    mailDrafts.set(draft.messageId, { ...draft, previous: draft, key: crypto.randomUUID(),
+      asked: false, status: "", href: "", error: "" });
+    keepDrafts();
+    go("inbox", { reviewed: undefined, discarding: "" }, "compose:body");
   }
   /** Redraws, and moves the focus only if the owner is still at this draft. */
   function settleAt(draft, focus) {
@@ -894,7 +907,8 @@
     settleAt(draft, draft.error ? "compose:review" : "compose:edit");
   }
   async function submit(draft, checked) {
-    if (busy.has(draft.key)) return;
+    if (busy.has(draft.key) || draft.asked || mailDrafts.get(draft.messageId) !== draft ||
+        checked !== views.inbox.reviewed || checked.key !== draft.key) return;
     busy.add(draft.key);
     // Kept before it is asked, so that a reload in between does not make it look unsubmitted.
     Object.assign(draft, { asked: true, status: "unknown", href: "", error: "" });
@@ -902,7 +916,9 @@
     keepDrafts();
     paint("inbox");
     try {
-      settle(draft, await api("/mail/submit", checked));
+      settle(draft, draft.previous
+        ? await api("/mail/revise", { ...checked, replaces: draft.previous.key })
+        : await api("/mail/submit", checked));
     } catch (error) {
       // Only these two say for certain that this submission was refused.
       if (error.status === 400 || error.status === 409) Object.assign(draft, { asked: false, status: "", error: error.message });
@@ -912,8 +928,10 @@
     keepDrafts();
     settleAt(draft, draft.asked ? "compose:check" : "compose:review");
   }
-  const settle = (draft, { status: state, href }) =>
+  const settle = (draft, { status: state, href }) => {
+    delete draft.previous;
     Object.assign(draft, { status: known(state), href: typeof href === "string" ? href : "", error: "" });
+  };
   async function check(draft) {
     // One thing at a time for each draft: a look-up during a submission would find nothing yet.
     if (busy.has(draft.key)) return;
@@ -987,11 +1005,14 @@
         link(draft.href, draft.status === "pending" ? "Review and decide →" : "See the request →"),
         el("div", { className: "agent-actions" },
           open && button("compose:check", "Check again", () => void check(draft), { disabled: waits }),
+          draft.status === "pending" && draft.account === account &&
+            button("compose:revise", "Edit request", () => revise(draft), { disabled: waits }),
           again && account && button("compose:again", again, () => editAgain(draft)),
           draft.status !== "unknown" && button("compose:dismiss", "Dismiss", () => discard(draft))));
     }
     if (view.discarding === draft.key)
-      return el("section", { className: "agent-card", "aria-label": kind }, el("p", {}, "Discard this draft? It cannot be brought back."),
+      return el("section", { className: "agent-card", "aria-label": kind }, el("p", {}, draft.previous
+        ? "Discard these edits and return to the original request?" : "Discard this draft? It cannot be brought back."),
         el("div", { className: "agent-actions" }, button("compose:keep", "Keep it", () => go("inbox", { discarding: "" }, "compose:discard")),
           button("compose:gone", "Discard draft", () => discard(draft))));
     if (draft.account !== account)
@@ -1007,11 +1028,13 @@
         el("h4", {}, `Is this ${kind.toLowerCase()} right?`),
         facts([...recipients(checked).map(([name, list]) => [name, list.join("\n")]), ["About", draft.about], ["Gmail account", checked.account]]),
         pre(checked.body), draft.kind === "forward" && dim("Gmail adds the original message."),
-        dim("Nothing is sent yet. You approve this exact request in Connections next."),
+        dim(draft.previous ? "Replacing the pending request withdraws the old one. You still need to approve the new request in Connections."
+          : "Nothing is sent yet. You approve this exact request in Connections next."),
         el("div", { className: "agent-actions" },
           button("compose:edit", "← Edit", () => go("inbox", { reviewed: undefined }, "compose:review")),
-          button("compose:submit", "Ask to send", () => void submit(draft, checked), { className: "main" })));
+          button("compose:submit", draft.previous ? "Replace request" : "Ask to send", () => void submit(draft, checked), { className: "main" })));
     return el("section", { className: "agent-card", "aria-label": kind }, el("h4", {}, kind),
+      draft.previous && dim("The original request can still be approved until you replace it. Discard to go back to it."),
       dim("Enter plain addresses yourself, with commas between them.",
         mail && ` This message says it is from ${line(mail.from) || "nobody"}. Anyone can write that, so it is not filled in.`),
       error, unkept, editor(draft));

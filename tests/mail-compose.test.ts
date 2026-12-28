@@ -89,6 +89,13 @@ function fakeConnections() {
         if (world.breaks === "after") throw new Error("x-api-key: fake-key-7c2e");
         return { id: record.id, status: record.status };
       },
+      async revise({ replaces, keep: _, ...draft }) {
+        const prior = world.records.get(replaces);
+        if (prior?.status !== "pending") return { refused: "settled" };
+        const next = await this.submit(draft);
+        if (!("refused" in next)) prior.status = "revoked";
+        return next;
+      },
       async find(key) {
         const record = world.records.get(key);
         return record && { id: record.id, status: record.status };
@@ -743,11 +750,60 @@ test("a forward names the message and holds none of its text", async (t) => {
   assert.doesNotMatch(JSON.stringify([world.submitted, page.drafts()]), /evil\.example/);
 });
 
-test("the panel posts only to the identity pages and the two mail routes, and writes no HTML", () => {
+test("editing pending mail survives navigation, can be discarded and needs fresh approval", async (t) => {
+  const { world, app, page } = await start(t);
+  await write(page);
+  await page.review();
+  await page.press("compose:submit");
+  const key = world.submitted[0]!.key;
+  await page.press("compose:revise");
+  page.type("body", "First try");
+  await page.press("compose:discard");
+  await page.press("compose:gone");
+  assert.equal(world.submitted.length, 1);
+  assert.equal(world.records.get(key)!.status, "pending");
+  await page.press("compose:revise");
+  assert.equal(page.control("compose:body").value, "Noon works.");
+  page.type("body", "An hour later.");
+  const next = browse(app, page.stored);
+  await next.open();
+  await next.press("mail:m1");
+  await next.review();
+  assert.match(next.text(), /Replace request/);
+  assert.equal(world.submitted.length, 1);
+  await next.press("compose:submit");
+  assert.equal(world.records.get(key)!.status, "revoked");
+  assert.equal(world.submitted.length, 2);
+  assert.notEqual(world.submitted[1]!.key, key);
+  assert.equal(world.submitted[1]!.args.message_body, "An hour later.");
+  assert.equal(world.records.get(world.submitted[1]!.key)!.status, "pending");
+  assert.deepEqual(next.links(), ["/connections#request-r2"]);
+  assert.doesNotMatch(JSON.stringify(next.drafts()), /Noon works/);
+});
+
+test("an edit that loses a race with approval cannot create a second send", async (t) => {
+  const { world, page } = await start(t);
+  await write(page);
+  await page.review();
+  await page.press("compose:submit");
+  await page.press("compose:revise");
+  page.type("body", "Changed my mind");
+  await page.review();
+  world.set("approved");
+  await page.press("compose:submit");
+  assert.match(page.text(), /no longer waits/);
+  assert.equal(world.submitted.length, 1);
+  await page.press("compose:discard");
+  await page.press("compose:gone");
+  assert.match(page.text(), /You approved it/);
+  assert.equal(page.has("compose:revise"), false);
+});
+
+test("the panel posts only to the identity pages and the mail routes, and writes no HTML", () => {
   assert.equal(script.match(/method:/g)?.length, 1);
   assert.deepEqual(
     Array.from(script.matchAll(/\bapi\((["`])([^"`]+)\1, /g), ([, , path]) => path),
-    ["/identity/pages", "/mail/review", "/mail/submit"],
+    ["/identity/pages", "/mail/review", "/mail/revise", "/mail/submit"],
   );
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML/);
 });

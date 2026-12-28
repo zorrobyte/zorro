@@ -920,7 +920,7 @@ test("the panel only reads, from addresses that a plugin serves", async () => {
   assert.equal(script.match(/method:/g)?.length, 1);
   assert.deepEqual(
     Array.from(script.matchAll(/\bapi\((["`])([^"`]+)\1, /g), ([, , path]) => path),
-    ["/identity/pages", "/mail/review", "/mail/submit"],
+    ["/identity/pages", "/mail/review", "/mail/revise", "/mail/submit"],
   );
   // The memory files have their editor at /knowledge, and only there.
   assert.ok(app.requests.every(({ path }) => path !== "/memory/pages"));
