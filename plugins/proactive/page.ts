@@ -153,7 +153,9 @@ const SCRIPT = `
     $("closed").replaceChildren(...closed.map(commitmentRow));
     $("history").hidden = closed.length === 0;
     // Never overwrites a limit that is being changed.
-    if (!$("limits").contains(document.activeElement)) for (const name of FIELDS) $(name).value = state.settings[name];
+    if (!$("limits").contains(document.activeElement)) for (const name of FIELDS) {
+      $(name).defaultValue = $(name).value = String(state.settings[name]);
+    }
     if (!jumped) jump();
   }
   function jump() {
@@ -190,7 +192,10 @@ const SCRIPT = `
       await refresh();
     };
   }
-  form("limits", () => call("/feedback/settings", Object.fromEntries(FIELDS.map((name) => [name, Number($(name).value)]))));
+  form("limits", () => {
+    const changed = FIELDS.filter(name => $(name).value !== $(name).defaultValue);
+    if (changed.length) return call("/feedback/settings", Object.fromEntries(changed.map(name => [name, Number($(name).value)])));
+  });
   form("add", async (target) => {
     const data = Object.fromEntries([...new FormData(target)].filter(([, value]) => value));
     await call("/feedback/commitments", data);

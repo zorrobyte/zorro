@@ -80,7 +80,7 @@ function check(par,label){
   holder.append(document.createTextNode(label));
   return input;
 }
-function editor(par,title,fields,submit,intro){
+function editor(par,title,fields,submit,{intro,changesOnly=false}={}){
   const form=node(par,"form");
   node(form,"h2",title);
   const controls=[];
@@ -99,15 +99,23 @@ function editor(par,title,fields,submit,intro){
   }
   const b=node(form,"button","Save");
   b.type="submit";
-  form.onsubmit=e=>{
-    e.preventDefault();
+  const values=()=>{
     const data={};
     for(const c of controls) {
       if(c.type==="checkbox") data[c.name]=c.checked;
       else if(c.type==="number") {if(c.value)data[c.name]=c.valueAsNumber}
       else data[c.name]=c.value.trim();
     }
-    perform(b,()=>submit(data));
+    return data;
+  };
+  const initial=changesOnly?values():null;
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const data=values();
+    if(initial) for(const name of Object.keys(data)) {
+      if(initial[name]===data[name]) delete data[name];
+    }
+    return perform(b,()=>submit(data));
   };
 }
 async function insights(root,tab){
@@ -358,7 +366,10 @@ function proactive(root,{settings:s,timezone,today,paces}){
     ["sourceDailyLimit","Most messages from one source per day","number",s.sourceDailyLimit],
     ["sourceCooldownMinutes","Minutes between messages from one source, before feedback adjustments","number",s.sourceCooldownMinutes],
     ["preferences","What should Zorro look for?","textarea",s.preferences]
-  ], data=>api("/api/initiative/settings",{...data,reviewTimes:data.reviewTimes.split(",").map(v=>v.trim()).filter(Boolean)}),intro);
+  ], data=>{
+    if(data.reviewTimes!==undefined) data.reviewTimes=data.reviewTimes.split(",").map(v=>v.trim()).filter(Boolean);
+    if(Object.keys(data).length) return api("/api/initiative/settings",data);
+  },{intro,changesOnly:true});
   const paused=s.pausedUntil>Date.now();
   const pause=card(root,"Pause proactive messages",paused?"Paused until "+when(s.pausedUntil):"Not paused","Reminders and watches you asked for still reach you.");
   button(pause,"Pause for a day",()=>api("/api/initiative/settings",{pausedUntil:Date.now()+86400000}));

@@ -39,6 +39,9 @@ class Element {
   get hash() {
     return this.href.includes("#") ? this.href.slice(this.href.indexOf("#")) : "";
   }
+  get valueAsNumber() {
+    return Number(this.value);
+  }
   append(...children: Element[]) {
     this.children.push(...children);
   }
@@ -296,6 +299,20 @@ test("previewing a different pace keeps preferences and quiet hours and sends no
   assert.equal(field("quietStart"), "19:15");
   assert.equal(field("preferences"), "Weekend hikes");
   assert.deepEqual(desk.sent, []);
+});
+
+test("a pace saved from a stale tab patches only edited settings", async () => {
+  const desk = await open("#settings", {
+    "/api/initiative": {
+      settings: { ...settings, ...paces.active, preferences: "  prior preference  " },
+      paces,
+    },
+    "/api/initiative/settings": {},
+  });
+  await desk.press("Light · up to 2 messages");
+  const form = desk.part("section").all("form")[0]!;
+  await (form.onsubmit as (event: object) => Promise<void>)({ preventDefault() {} });
+  assert.deepEqual(desk.sent, [{ path: "/api/initiative/settings", body: paces.light }]);
 });
 
 test("the activity tab shows what is available when a source is off", async () => {
