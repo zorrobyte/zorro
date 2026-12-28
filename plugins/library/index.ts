@@ -1,5 +1,4 @@
 /** The files Zorro makes and the owner uploads, with search, history, previews and a trash that can be undone. */
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, section, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
@@ -24,99 +23,42 @@ import { forDocument, forModel, Problem } from "./images.ts";
 import { type Facts, inspectFile, pdfPages, previewOffice } from "./inspect.ts";
 import { escapeHtml, parseMarkdown, pictureIds, renderMarkdown } from "./markdown.ts";
 import { PAGE_POLICY, pageHtml } from "./page.ts";
+import {
+  Contents,
+  cleanTitle,
+  DAY,
+  type Draft,
+  discard,
+  expired,
+  type Failure,
+  fail,
+  ID,
+  Index,
+  type Item,
+  MAX_FILE,
+  MAX_TITLE,
+  MAX_VERSIONS,
+  missing,
+  noVersion,
+  openRecords,
+  purge,
+  recover,
+  revert,
+  store,
+  TRASH_DAYS,
+  Trash,
+  tooBig,
+  type Version,
+} from "./records.ts";
+import { createServices, SERVICE_REQUEST } from "./service.ts";
 
-export { fileName, MAX_CONTENT, renderMarkdown };
+export { fileName, MAX_CONTENT, MAX_FILE, MAX_VERSIONS, renderMarkdown, TRASH_DAYS };
 export type ArtifactType = FileType;
-type Author = "owner" | "zorro";
-
-/** The latest state of an artifact, without its content. */
-type Item = {
-  id: string;
-  title: string;
-  type: FileType;
-  /** The extension, where the type does not settle it. */
-  ext?: string;
-  /** When the content last changed, in epoch milliseconds. */
-  at: number;
-  createdAt: number;
-  version: number;
-  size: number;
-  by: Author;
-  /** Lets the owner's page retry a create without making a second artifact. */
-  requestId?: string;
-};
-type Trashed = Item & { deletedAt: number };
-/** A file on disk. */
-type FileRef = { blob: string; size: number; sha: string; pages?: number; width?: number; height?: number };
-type Version = {
-  version: number;
-  type: FileType;
-  ext?: string;
-  /** The text itself, or the source a file was made from; empty for an uploaded file. */
-  content: string;
-  file?: FileRef;
-  /** The words in an uploaded file, for search and the model. */
-  text?: string;
-  at: number;
-  size: number;
-  by: Author;
-};
-type Draft = {
-  title: string;
-  type: FileType;
-  content: string;
-  ext?: string;
-  text?: string;
-  file?: FileRef;
-  id?: string;
-  requestId?: string;
-};
-type Failure = { error: string; status: number };
-/** `drop` names files on disk that nothing refers to any more once the change is committed. */
-type Saved = { item: Item; drop: string[] };
 type ToolChange = { said: string; drop: string[] };
 
-export const MAX_VERSIONS = 30;
-export const MAX_FILE = 50 * 1024 * 1024;
-export const TRASH_DAYS = 30;
-const MAX_HISTORY = 4 * MAX_CONTENT;
-const MAX_FILE_HISTORY = 4 * MAX_FILE;
-const MAX_ITEMS = 500;
-const MAX_TITLE = 200;
 /** JSON can spend six bytes on one byte of content. */
 const MAX_BODY = 6 * MAX_CONTENT + 64 * 1024;
 const PAGE = 15_000;
-const ID = /^[0-9a-f]{12}$/;
-const DAY = 24 * 60 * 60 * 1000;
-
-const Index = defineDoc<{ items: Record<string, Item> }>({
-  kind: "zorro.library",
-  version: 1,
-  scope: "session",
-  initial: () => ({ items: {} }),
-  checkpointWhen: () => true,
-});
-
-// Deleted artifacts keep their content where it is; only their entry moves here.
-const Trash = defineDoc<{ items: Record<string, Trashed> }>({
-  kind: "zorro.library-trash",
-  version: 1,
-  scope: "session",
-  initial: () => ({ items: {} }),
-  checkpointWhen: () => true,
-});
-
-// Content is spread over several docs, so a save rewrites a small part of the library and the prompt never loads it.
-const Contents = Array.from({ length: 32 }, (_, shard) =>
-  defineDoc<{ artifacts: Record<string, Record<string, Version>> }>({
-    kind: `zorro.library-content-${shard}`,
-    version: 1,
-    scope: "session",
-    initial: () => ({ artifacts: {} }),
-    checkpointWhen: () => true,
-  }),
-);
-const contentsOf = (id: string) => Contents[Number.parseInt(id.slice(0, 2), 16) % Contents.length]!;
 
 // The receipt and the change commit together, so a replayed tool call cannot make the change twice.
 const SaveReceipt = defineDoc<{ result?: string }>({
@@ -127,28 +69,12 @@ const SaveReceipt = defineDoc<{ result?: string }>({
   checkpointWhen: () => true,
 });
 
-const fail = (error: string, status = 400): Failure => ({ error, status });
-const missing = fail("That artifact is not in the library.", 404);
-const noVersion = fail("That version is no longer kept.", 404);
-const tooBig = fail("Files can be at most 50 MB.", 413);
-
-function cleanTitle(value: unknown): string | Failure {
-  if (typeof value !== "string") return fail("Give the artifact a title.");
-  const title = value
-    .toWellFormed()
-    .replace(/[\p{Cc}\u2028-\u202e\u2066-\u2069]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!title) return fail("Give the artifact a title.");
-  if (title.length > MAX_TITLE) return fail(`Keep the title under ${MAX_TITLE} characters.`);
-  return title;
-}
-
 /** Which artifact a save is for: a known one, or a new one that may be retried. */
 function parseTarget({ id, requestId }: Record<string, unknown>): Pick<Draft, "id" | "requestId"> | Failure {
   if (id !== undefined && (typeof id !== "string" || !ID.test(id))) return missing;
   if (requestId !== undefined && (typeof requestId !== "string" || !requestId || requestId.length > 100))
     return fail("Invalid request id.");
+  if (requestId?.startsWith(SERVICE_REQUEST)) return fail("Invalid request id.");
   return { ...(id === undefined ? {} : { id }), ...(requestId === undefined ? {} : { requestId }) };
 }
 
@@ -164,163 +90,6 @@ function parseDraft(input: Record<string, unknown>): Draft | Failure {
   const target = parseTarget(input);
   if ("error" in target) return target;
   return { title, type, content: content.toWellFormed(), ...target };
-}
-
-const newId = () => crypto.randomUUID().replaceAll("-", "").slice(0, 12);
-
-/** The named files that no kept version uses. Versions can share one after an old version is restored. */
-const unused = (versions: Record<string, Version>, blobs: string[]) => {
-  const kept = new Set(Object.values(versions).map((entry) => entry.file?.blob));
-  return blobs.filter((blob) => !kept.has(blob));
-};
-
-/** Creates an artifact or adds a version. Saving the same content again only updates the title. */
-async function store(tx: Tx, draft: Draft, by: Author, at: number): Promise<Saved | Failure> {
-  const { items } = await tx.doc(Index);
-  const retried =
-    draft.requestId === undefined
-      ? undefined
-      : Object.values(items).find((item) => item.requestId === draft.requestId)?.id;
-  const known = draft.id ?? retried;
-  if (known !== undefined && !Object.hasOwn(items, known)) return missing;
-  const existing = known === undefined ? undefined : items[known]!;
-  if (!existing && Object.keys(items).length >= MAX_ITEMS)
-    return fail(`The library is full (${MAX_ITEMS} artifacts). Delete some first.`, 409);
-
-  let id = known ?? newId();
-  if (!existing) {
-    const trash = (await tx.doc(Trash)).items;
-    while (Object.hasOwn(items, id) || Object.hasOwn(trash, id)) id = newId();
-  }
-  const { artifacts } = await tx.doc(contentsOf(id));
-  if (!Object.hasOwn(artifacts, id)) artifacts[id] = {};
-  const versions = artifacts[id]!;
-  const own = draft.file ? [draft.file.blob] : [];
-  if (existing) {
-    const latest = versions[String(existing.version)];
-    // A made file is the same when its source is; an uploaded one when its bytes are.
-    const same =
-      latest?.type === draft.type &&
-      latest.content === draft.content &&
-      (draft.content !== "" || latest.file?.sha === draft.file?.sha);
-    if (same) {
-      if (existing.title !== draft.title) existing.title = draft.title;
-      return { item: { ...existing }, drop: unused(versions, own) };
-    }
-  }
-
-  const version = (existing?.version ?? 0) + 1;
-  const size = draft.file?.size ?? Buffer.byteLength(draft.content);
-  // Editing a .csv leaves it a .csv.
-  const ext = draft.ext ?? (draft.type === "text" && existing?.type === "text" ? existing.ext : undefined);
-  const named = ext === undefined ? {} : { ext };
-  versions[String(version)] = {
-    version,
-    type: draft.type,
-    ...named,
-    content: draft.content,
-    ...(draft.file ? { file: { ...draft.file } } : {}),
-    ...(draft.text ? { text: draft.text } : {}),
-    at,
-    size,
-    by,
-  };
-  const kept = Object.values(versions)
-    .map((entry) => ({
-      version: entry.version,
-      text: Buffer.byteLength(entry.content) + Buffer.byteLength(entry.text ?? ""),
-      file: entry.file?.size ?? 0,
-      blob: entry.file?.blob,
-    }))
-    .sort((a, b) => a.version - b.version);
-  let count = kept.length;
-  let text = kept.reduce((sum, entry) => sum + entry.text, 0);
-  let bytes = kept.reduce((sum, entry) => sum + entry.file, 0);
-  const trimmed: string[] = [];
-  for (const old of kept) {
-    if (old.version === version) break;
-    if (count <= MAX_VERSIONS && text <= MAX_HISTORY && bytes <= MAX_FILE_HISTORY) break;
-    delete versions[String(old.version)];
-    count--;
-    text -= old.text;
-    bytes -= old.file;
-    if (old.blob) trimmed.push(old.blob);
-  }
-
-  const requestId = existing?.requestId ?? draft.requestId;
-  const item: Item = {
-    id,
-    title: draft.title,
-    type: draft.type,
-    ...named,
-    at,
-    createdAt: existing?.createdAt ?? at,
-    version,
-    size,
-    by,
-    ...(requestId === undefined ? {} : { requestId }),
-  };
-  items[id] = item;
-  return { item: { ...item }, drop: unused(versions, trimmed) };
-}
-
-/** Makes an older version the latest one again, as a new version. */
-async function revert(tx: Tx, id: string, number: number, by: Author, at: number): Promise<Saved | Failure> {
-  const { items } = await tx.doc(Index);
-  if (!Object.hasOwn(items, id)) return missing;
-  const versions = (await tx.doc(contentsOf(id))).artifacts[id] ?? {};
-  const old = Object.hasOwn(versions, String(number)) ? versions[String(number)]! : undefined;
-  if (!old) return noVersion;
-  const draft: Draft = {
-    id,
-    title: items[id]!.title,
-    type: old.type,
-    content: old.content,
-    ...(old.ext === undefined ? {} : { ext: old.ext }),
-    ...(old.text === undefined ? {} : { text: old.text }),
-    ...(old.file ? { file: { ...old.file } } : {}),
-  };
-  return store(tx, draft, by, at);
-}
-
-async function discard(tx: Tx, id: string, at: number): Promise<Item | Failure> {
-  const { items } = await tx.doc(Index);
-  if (!Object.hasOwn(items, id)) return missing;
-  const item = { ...items[id]! };
-  (await tx.doc(Trash)).items[id] = { ...item, deletedAt: at };
-  delete items[id];
-  return item;
-}
-
-const expired = (item: Trashed, now: number) => item.deletedAt + TRASH_DAYS * DAY <= now;
-
-async function recover(tx: Tx, id: string, now: number): Promise<Item | Failure> {
-  const trash = (await tx.doc(Trash)).items;
-  if (!Object.hasOwn(trash, id) || expired(trash[id]!, now))
-    return fail("That artifact is not in the trash.", 404);
-  const { items } = await tx.doc(Index);
-  if (Object.keys(items).length >= MAX_ITEMS)
-    return fail(`The library is full (${MAX_ITEMS} artifacts). Delete some first.`, 409);
-  const { deletedAt: _, ...item } = { ...trash[id]! };
-  items[id] = item;
-  delete trash[id];
-  return { ...item };
-}
-
-/** Deletes trashed artifacts for good; returns how many, and their files. */
-async function purge(tx: Tx, chosen: (item: Trashed) => boolean): Promise<{ count: number; drop: string[] }> {
-  const trash = (await tx.doc(Trash)).items;
-  const ids = Object.values(trash)
-    .filter(chosen)
-    .map((item) => item.id);
-  const drop: string[] = [];
-  for (const id of ids) {
-    const { artifacts } = await tx.doc(contentsOf(id));
-    for (const { file } of Object.values(artifacts[id] ?? {})) if (file) drop.push(file.blob);
-    delete artifacts[id];
-    delete trash[id];
-  }
-  return { count: ids.length, drop: [...new Set(drop)] };
 }
 
 const publicItem = ({ requestId: _, ...item }: Item) => item;
@@ -455,6 +224,9 @@ function snippet(text: string, words: string[]): string {
 const plugin: Plugin = (zorro, options) => {
   const { owner } = zorro.config;
   const files = openFiles(join(zorro.home, "library"));
+  const records = openRecords(zorro, files);
+  const { find, persist } = records;
+  Object.assign(zorro.services, createServices(zorro, files, records));
   const pages = pdfPages();
   const paper = options.paper === "a4" ? "a4" : "letter";
   const font = typeof options.pdfFont === "string" ? options.pdfFont : undefined;
@@ -469,17 +241,6 @@ const plugin: Plugin = (zorro, options) => {
     return Object.values(trash?.items ?? {})
       .filter((item) => !expired(item, Date.now()))
       .sort((a, b) => b.deletedAt - a.deletedAt);
-  };
-  /** An artifact with its kept versions, and the one asked for (the latest by default). */
-  const find = async (id: string, wanted?: string) => {
-    if (!ID.test(id)) return undefined;
-    const index = await zorro.harness.snapshot(Index, zorro.ctx);
-    if (!index || !Object.hasOwn(index.items, id)) return undefined;
-    const item = index.items[id]!;
-    const versions = (await zorro.harness.snapshot(contentsOf(id), zorro.ctx))?.artifacts[id];
-    if (!versions) return undefined;
-    const key = wanted ?? String(item.version);
-    return { item, versions, chosen: Object.hasOwn(versions, key) ? versions[key] : undefined };
   };
   const requested = async (request: Request) => {
     const query = new URL(request.url).searchParams;
@@ -528,32 +289,6 @@ const plugin: Plugin = (zorro, options) => {
       zorro.log("library", `Could not make a ${type} file: ${String(error)}`);
       return fail(`The ${type} file could not be made.`, 500);
     }
-  };
-  /**
-   * Writes the file first and its record second, so no record ever names a missing file. If the commit throws, whether
-   * it happened is unknown: the file stays, and the next start removes it if nothing refers to it.
-   */
-  const persist = async <T extends { drop: string[] }>(
-    draft: Draft,
-    made: { bytes?: Buffer; facts?: Facts },
-    commit: (draft: Draft) => Promise<T | Failure>,
-  ): Promise<T | Failure> => {
-    const { bytes, facts: known = {} } = made;
-    if (!bytes) {
-      const result = await commit(draft);
-      if (!("error" in result)) await files.remove(result.drop);
-      return result;
-    }
-    const { text, ...facts } = known;
-    const sha = createHash("sha256").update(bytes).digest("hex");
-    const blob = await files.write(bytes);
-    const result = await commit({
-      ...draft,
-      ...(text ? { text } : {}),
-      file: { blob, size: bytes.length, sha, ...facts },
-    });
-    await files.remove("error" in result ? [blob] : result.drop);
-    return result;
   };
   const saveAsOwner = (draft: Draft) =>
     zorro.harness.commit((tx) => store(tx, draft, "owner", Date.now()), zorro.ctx);

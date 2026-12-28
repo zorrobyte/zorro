@@ -1,4 +1,5 @@
-/** Drawing SVG, and turning pictures into forms a document or the model can take. */
+/** Checking and drawing pictures, and turning them into forms a document or the model can take. */
+import { crc32 } from "node:zlib";
 
 /** Something the person or the model can put right; its message is shown to them. */
 export class Problem extends Error {}
@@ -37,6 +38,38 @@ export function dimensions(bytes: Buffer, ext: string): { width: number; height:
     // The file ends early.
   }
   return undefined;
+}
+
+const PNG_SIGNATURE = Buffer.from("\x89PNG\r\n\x1a\n", "latin1");
+
+/** Whether every chunk is there and undamaged, from the header to the end mark, with nothing after it. */
+function isWholePng(bytes: Buffer): boolean {
+  let at = PNG_SIGNATURE.length;
+  if (!bytes.subarray(0, at).equals(PNG_SIGNATURE)) return false;
+  if (bytes.toString("latin1", at + 4, at + 8) !== "IHDR") return false;
+  // Each chunk is a length, a type, its data and a checksum over the type and data.
+  while (at + 12 <= bytes.length) {
+    const end = at + 12 + bytes.readUInt32BE(at);
+    if (end > bytes.length || crc32(bytes.subarray(at + 4, end - 4)) !== bytes.readUInt32BE(end - 4))
+      return false;
+    if (bytes.toString("latin1", at + 4, at + 8) === "IEND") return end === bytes.length;
+    at = end;
+  }
+  return false;
+}
+
+/** The size of a PNG that is complete and can be shown. Throws a Problem for anything else. */
+export async function checkPng(bytes: Buffer): Promise<{ width: number; height: number }> {
+  const size = isWholePng(bytes) ? dimensions(bytes, "png") : undefined;
+  if (!size) throw new Problem("That is not a complete PNG image.");
+  // Before it is decoded, which takes memory for every pixel it claims to have.
+  if (!size.width || !size.height || size.width * size.height > MAX_PIXELS)
+    throw new Problem("That image is empty or has too many pixels.");
+  const { loadImage } = await import("@napi-rs/canvas");
+  const image = await loadImage(bytes).catch(() => undefined);
+  if (image?.width !== size.width || image.height !== size.height)
+    throw new Problem("That image could not be read.");
+  return size;
 }
 
 /** Draws one SVG element as a PNG, at least 1600 pixels on its longer side. */

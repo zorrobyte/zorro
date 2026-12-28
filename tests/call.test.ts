@@ -114,6 +114,8 @@ type Options = {
   storage?: Record<string, string>;
   answer?: (request: Request) => Response | Promise<Response>;
   getUserMedia?: () => Promise<unknown>;
+  /** What GET /speech/status answers. By default the server has no speech service. */
+  speechStatus?: () => Response;
 };
 const accepted = () => Response.json({ ok: true });
 
@@ -124,6 +126,8 @@ function browser(t: TestContext, options: Options = {}) {
   const recognitions: FakeRecognition[] = [];
   const sources: FakeSource[] = [];
   const requests: Request[] = [];
+  /** Reads, which carry nothing the owner said. */
+  const checks: string[] = [];
   const spoken: FakeUtterance[] = [];
   const tracks: FakeTrack[] = [];
   const channels: { onmessage?: () => void; closed: boolean }[] = [];
@@ -187,6 +191,10 @@ function browser(t: TestContext, options: Options = {}) {
       }
     },
     fetch: async (path: string, init: RequestInit) => {
+      if (path === "/speech/status") {
+        checks.push(path);
+        return (options.speechStatus ?? (() => Response.json({ enabled: false, ready: false })))();
+      }
       const request = { path, body: JSON.parse(String(init.body)) };
       requests.push(request);
       return (options.answer ?? accepted)(request);
@@ -221,7 +229,7 @@ function browser(t: TestContext, options: Options = {}) {
 
   /** Lets promises run, as real time does not pass here. */
   const settle = async () => {
-    for (let i = 0; i < 5; i++) await new Promise((done) => setImmediate(done));
+    for (let i = 0; i < 10; i++) await new Promise((done) => setImmediate(done));
   };
   const find = (id: string) => {
     const element = elements.find((candidate) => candidate.id === id);
@@ -234,6 +242,7 @@ function browser(t: TestContext, options: Options = {}) {
     recognitions,
     sources,
     requests,
+    checks,
     spoken,
     tracks,
     channels,
@@ -298,6 +307,7 @@ test("opening a call uses nothing until it is started", async (t) => {
   assert.equal(page.phase(), "ready");
   assert.equal(page.find("zorro-call").hidden, false);
   assert.deepEqual([page.recognitions.length, page.sources.length, page.requests.length], [0, 0, 0]);
+  assert.deepEqual([page.checks, page.tracks.length], [["/speech/status"], 0]);
   await page.press("call-start");
   assert.equal(page.phase(), "connecting");
   assert.equal(page.listening(), 0);
@@ -548,6 +558,50 @@ test("a reconnect speaks a reply that was missed, once", async (t) => {
     page.spoken.map(({ text }) => text),
     ["Two letters."],
   );
+});
+
+test("without a speech service of your own, a call says that the browser listens", async (t) => {
+  for (const [name, speechStatus] of Object.entries({
+    "not set up": () => Response.json({ enabled: false, ready: false, detail: "Speech is not set up." }),
+    "no such plugin": () => new Response("Not found", { status: 404 }),
+  }))
+    await t.test(name, async (t) => {
+      const page = browser(t, { speechStatus });
+      page.open();
+      await page.settle();
+      assert.match(page.find("call-about").textContent, /Your browser turns speech into text/);
+      await page.begin();
+      assert.equal(page.listening(), 1);
+    });
+});
+
+test("the browser listens only when that was chosen or there is nothing else", async (t) => {
+  const failing: Record<string, () => Response> = {
+    "no answer": () => {
+      throw new TypeError("offline");
+    },
+    "signed out": () => new Response("Sign in again", { status: 401 }),
+    "not ready": () =>
+      Response.json({ enabled: true, ready: false, detail: "The voice service could not be reached." }),
+    "no way to record": () => Response.json({ enabled: true, ready: true, detail: "Ready." }),
+  };
+  for (const [name, speechStatus] of Object.entries(failing))
+    await t.test(name, async (t) => {
+      const page = browser(t, { speechStatus });
+      page.open();
+      await page.settle();
+      await page.press("call-start");
+      assert.equal(page.phase(), "ready");
+      assert.equal(page.find("call-note").attributes.role, "alert");
+      assert.notEqual(page.note(), "");
+      assert.deepEqual([page.recognitions.length, page.requests.length], [0, 0]);
+      assert.ok(page.sources.every((source) => source.closed));
+
+      // The same trouble does not matter to someone who chose the browser.
+      page.stored.set("zorro.voice.engine", "browser");
+      await page.begin();
+      assert.equal(page.listening(), 1);
+    });
 });
 
 test("what the browser lacks is said out in the open", async (t) => {

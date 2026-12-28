@@ -1,8 +1,10 @@
 /**
  * Voice and notifications for the chat page: dictation, hands-free conversation, and alerts for hidden tabs.
  *
- * Nothing here talks to the network. Two browser features can, so both are opt-in and labelled: speech
- * recognition (asked about before first use) and "online" voices (never picked automatically).
+ * Speech goes one of two ways. With the owner's own speech service, `window.zorroSpeech` in call.js does the listening
+ * and speaking, and it is the default once the server has one. Otherwise the browser does, and two of its features use
+ * the network: speech recognition and "online" voices (never picked automatically). Either way the microphone is asked
+ * about before its first use, and a failure never switches from one way to the other. See docs/voice.md.
  *
  * The microphone and the speaker are never on together, so Zorro cannot hear itself.
  */
@@ -19,6 +21,8 @@
   const SILENCE = 1500; // a pause this long ends what you are saying
   const TAIL = 400; // the speaker gets this long to fall silent before the microphone opens
   const QUIET = 5 * 60e3; // live mode ends itself after this long without speech
+  // With the owner's own service, how long a pause ends the speech and how long to wait for any, in milliseconds.
+  const DICTATING = { silence: 3000, patience: 15e3 }, TALKING = { silence: SILENCE, patience: 60e3 };
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
   const memory = new Map();
@@ -95,6 +99,8 @@
     </div>
     <div id="voice-panel" role="group" aria-label="Voice and notification settings" hidden>
       <p id="voice-hint" role="status"></p>
+      <div class="v-line" id="voice-engine-line" hidden><label for="voice-engine">Speech</label><select id="voice-engine"></select></div>
+      <div class="v-line" id="voice-input-line" hidden><label for="voice-input">Microphone</label><select id="voice-input"></select></div>
       <div class="v-line" data-needs="speech"><label for="voice-pick">Voice</label><select id="voice-pick"></select></div>
       <div class="v-line" data-needs="speech"><label for="voice-rate">Speed</label>
         <input type="range" id="voice-rate" min="0.7" max="1.6" step="0.1"><output id="voice-rate-out" for="voice-rate"></output>
@@ -119,9 +125,14 @@
   const status = $("voice-status"), heardLine = $("voice-heard"), liveButton = $("voice-live"), skip = $("voice-skip");
   const more = $("voice-more"), panel = $("voice-panel"), hintLine = $("voice-hint"), ask = $("voice-ask");
   const pick = $("voice-pick"), rate = $("voice-rate"), notifyBox = $("voice-notify"), test = $("voice-test");
+  const enginePick = $("voice-engine"), input = $("voice-input");
 
-  let dictation; // { before, after, original, stopping, timer }
-  let live; // { phase, heard, listening, sending, awaiting, barge, fails, lastActive, timer, wait }
+  let dictation; // { before, after, original, stopping, waiting, timer }
+  let live; // { phase, heard, hearing, listening, sending, awaiting, barge, fails, lastActive, timer, wait }
+  // What to listen and speak with, as zorroSpeech.engine() tells it.
+  let engine = { kind: "browser", offered: false, problem: "" };
+  const local = () => engine.kind === "local";
+  const canSpeak = () => !!synth || local();
 
   function say(message, bad = false) {
     // A screen reader announcing this into an open microphone would be taken for speech.
@@ -152,8 +163,10 @@
     panel.hidden = !open;
     more.setAttribute("aria-expanded", String(open));
     if (!open) return;
-    fillVoices();
     notifyBox.checked = notifying();
+    // What is under way keeps the speech it started with.
+    if (live || dictation) void fillPanel();
+    else void checkEngine().then(fillPanel);
   }
   function hint(message) {
     if (panel.hidden && message) togglePanel(true);
@@ -193,6 +206,48 @@
     wave.stop(at + 0.15);
   }
 
+  // ---- Which speech to use ----
+
+  let checks = 0;
+  /** Finds out what to listen and speak with now, and shows it. */
+  async function checkEngine() {
+    const check = ++checks, client = window.zorroSpeech;
+    const found = client
+      ? await client.engine()
+      : store.get("engine") === "local"
+        ? { kind: "local", offered: false, problem: "This server has no client for your own speech service." }
+        : { kind: "browser", offered: false, problem: "" };
+    if (check === checks && !live && !dictation) {
+      engine = found;
+      paintEngine();
+    }
+    return engine;
+  }
+  function paintEngine() {
+    $("voice-engine-line").hidden = !engine.offered;
+    $("voice-input-line").hidden = !local();
+    for (const line of panel.querySelectorAll("[data-needs=speech]")) line.hidden = !canSpeak();
+    const usable = engine.kind !== "browser" || !!Recognition;
+    for (const button of [micButton, liveButton]) button.setAttribute("aria-disabled", String(!usable));
+  }
+  async function fillPanel() {
+    const client = window.zorroSpeech;
+    if (client) {
+      enginePick.replaceChildren(...client.choices.map(([value, name]) => new Option(name, value)));
+      enginePick.value = client.choice();
+    }
+    await Promise.all([fillVoices(), fillMicrophones()]);
+  }
+  async function fillMicrophones() {
+    const client = window.zorroSpeech;
+    if (!client || !local()) return;
+    const found = await client.microphones(), chosen = client.microphone();
+    // One that is unplugged stays chosen: another is never used in its place without a word.
+    if (chosen && !found.some(([id]) => id === chosen)) found.push([chosen, "Chosen microphone, not connected"]);
+    input.replaceChildren(...[["", "Browser default"], ...found].map(([id, name]) => new Option(name, id)));
+    input.value = chosen;
+  }
+
   // ---- Microphone ----
 
   const unspaced = /^(zh|yue|ja|th|lo|km|my)\b/i.test(lang);
@@ -230,6 +285,7 @@
     const held = mic;
     if (!held) return;
     mic = undefined;
+    if (held.local) return held.local.abort();
     released = new Promise((done) => {
       held.released = done;
       setTimeout(done, 1000);
@@ -240,8 +296,25 @@
       held.released();
     }
   }
-  async function listen(on) {
+  /** The owner's own service records one stretch of speech at a time and gives all of its words at once. */
+  function listenLocally(limits, on) {
+    const held = {};
+    mic = held;
+    const current = (action) => (value) => { if (mic === held) action?.(value); };
+    held.local = window.zorroSpeech.listen({ device: window.zorroSpeech.microphone(), ...limits }, {
+      start: current(on.start),
+      speech: current(on.speech),
+      busy: current(on.busy),
+      words: current(on.words),
+      end: current((message) => {
+        mic = undefined;
+        on.end("", message);
+      }),
+    });
+  }
+  async function listen(limits, on) {
     release();
+    if (local()) return listenLocally(limits, on);
     const mine = {};
     opening = mine;
     await Promise.all([released, probed]);
@@ -272,30 +345,46 @@
     }
   }
 
-  let afterConsent;
+  let afterConsent; // { action, key, value }: what to do and to remember once you agree
+  /** Each kind of speech is agreed to on its own, because your voice goes somewhere else. */
   async function withConsent(action) {
     await probed;
     const consent = store.get("consent");
-    if (consent === "online" || (consent === "device" && onDevice)) return action();
-    afterConsent = action;
+    if (local() ? store.get("localConsent") === "yes" : consent === "online" || (consent === "device" && onDevice))
+      return action();
+    afterConsent = local()
+      ? { action, key: "localConsent", value: "yes" }
+      : { action, key: "consent", value: onDevice ? "device" : "online" };
     $("voice-ask-text").textContent = `${
-      onDevice
-        ? "Your browser will turn speech into text on this device."
-        : "Your browser’s speech service turns speech into text, and may send the audio to the browser’s maker."
-    } Zorro only receives the text. The microphone is on only while it is marked here.`;
+      local()
+        ? "Zorro passes what you say to your own speech service, which turns it into text. The recording is not kept."
+        : onDevice
+          ? "Your browser will turn speech into text on this device. Zorro only receives the text."
+          : "Your browser’s speech service turns speech into text, and may send the audio to the browser’s maker. Zorro only receives the text."
+    } The microphone is on only while it is marked here.`;
     ask.hidden = false;
     $("voice-yes").focus();
+  }
+  /** Everything that uses the microphone starts here, from a tap. */
+  async function begin(action) {
+    window.zorroSpeech?.unlock();
+    const { kind, problem } = await checkEngine();
+    if (problem) return say(problem, true);
+    if (kind === "browser" && !Recognition) return unsupported();
+    return withConsent(action);
   }
   function closeAsk() {
     ask.hidden = true;
     afterConsent = undefined;
   }
   $("voice-yes").onclick = () => {
-    const action = afterConsent;
-    store.set("consent", onDevice ? "device" : "online");
+    const agreed = afterConsent;
     closeAsk();
+    if (!agreed) return;
+    store.set(agreed.key, agreed.value);
     wakeAudio();
-    action?.();
+    window.zorroSpeech?.unlock();
+    agreed.action();
   };
   $("voice-no").onclick = () => {
     closeAsk();
@@ -323,8 +412,12 @@
     dictation = mine;
     paint();
     say("Starting microphone…");
-    void listen({
+    void listen(DICTATING, {
       start: () => say("Dictating. Press Esc to cancel."),
+      busy() {
+        mine.stopping = mine.waiting = true;
+        say("Turning speech into text…");
+      },
       words(words) {
         if (!words) return;
         const spoken = join(mine.before, words);
@@ -332,16 +425,18 @@
         text.scrollTop = text.scrollHeight;
         mine.heard = true;
       },
-      end(problem) {
-        const message = problems[problem];
+      end(problem, told) {
+        const message = told || problems[problem];
         finishDictation(message ?? (mine.heard ? "" : "Didn’t hear anything."), !!message);
       },
     });
   }
   function stopDictation() {
     const mine = dictation;
+    if (mine?.waiting) return cancelDictation(); // a second press gives up on the words
     if (!mine || mine.stopping) return;
     if (!mic) return finishDictation("");
+    if (mic.local) return mic.local.stop();
     mine.stopping = true;
     say("Finishing…");
     mic.recognition.stop(); // unlike abort(), this still delivers the last words
@@ -363,9 +458,8 @@
     setText(original, original.length);
   }
   micButton.onclick = () => {
-    if (!Recognition) return unsupported();
     if (dictation) return stopDictation();
-    void withConsent(startDictation);
+    void begin(startDictation);
   };
   // Typing or sending ends dictation, so late results can't overwrite an edit or refill a sent message.
   text.addEventListener("input", (event) => { if (event.isTrusted && dictation) finishDictation(""); });
@@ -374,7 +468,7 @@
   // ---- Speaking ----
 
   const queue = [];
-  let speaking; // the utterance under way, or the short silence after it
+  let speaking; // the utterance or sound under way, or the short silence after it
   const segmenter = "Segmenter" in Intl ? new Intl.Segmenter(lang, { granularity: "sentence" }) : undefined;
 
   /** Markdown as you would read it out. */
@@ -431,7 +525,22 @@
       local.find((voice) => voice.default) ?? local.find((voice) => sameTag(voice.lang, lang)) ?? local[0]
     );
   }
-  function fillVoices() {
+  async function fillVoices() {
+    if (local()) {
+      const client = window.zorroSpeech;
+      if (!client) return;
+      const { voices, problem } = await client.voices();
+      if (!local()) return;
+      pick.replaceChildren(
+        new Option("Automatic", ""),
+        ...voices.map(({ id, name, lang: tag }) => new Option(tag ? `${name} (${tag})` : name, id)),
+      );
+      if (problem) hintLine.textContent = problem;
+      // A voice the service no longer has would make every reply fail.
+      else if (!voices.some(({ id }) => id === client.voice())) client.setVoice("");
+      pick.value = client.voice();
+      return;
+    }
     if (!synth) return;
     const voices = synth.getVoices();
     const mine = new Set([lang, ...(navigator.languages ?? [])].map(language));
@@ -454,6 +563,19 @@
   function speakNext() {
     const words = queue.shift();
     if (!words) return settle();
+    if (local()) {
+      const turn = {};
+      speaking = turn;
+      turn.sound = window.zorroSpeech.speak(words, (problem) => {
+        if (speaking !== turn) return;
+        if (problem) {
+          queue.length = 0;
+          hint(problem);
+        }
+        speakNext();
+      });
+      return;
+    }
     const voice = chooseVoice();
     if (voice === undefined) {
       queue.length = 0;
@@ -506,6 +628,7 @@
   function hushSpeech() {
     queue.length = 0;
     clearTimeout(speaking?.timer);
+    speaking?.sound?.stop();
     speaking = undefined;
     synth?.cancel();
   }
@@ -515,6 +638,7 @@
   let busy = false;
   const phases = {
     listening: "Listening",
+    transcribing: "Turning speech into text…",
     thinking: "Zorro is thinking…",
     speaking: "Zorro is speaking",
     paused: "Paused while this tab is hidden",
@@ -536,7 +660,7 @@
     tabs?.postMessage("taken");
     live = { phase: "", heard: "", fails: 0, lastActive: Date.now() };
     log.setAttribute("aria-live", "off"); // replies are already read aloud
-    if (synth && chooseVoice() === undefined) hint(`No ${lang} voice on this device. Pick a voice to hear replies.`);
+    if (!local() && synth && chooseVoice() === undefined) hint(`No ${lang} voice on this device. Pick a voice to hear replies.`);
     advance();
   }
   function endLive(message, bad) {
@@ -554,7 +678,7 @@
 
   /** Moves live mode to whatever should happen next. Safe to call at any time. */
   function advance() {
-    if (!live || live.heard || live.sending || speaking) return; // let the current turn finish
+    if (!live || live.heard || live.hearing || live.sending || speaking) return; // let the current turn finish
     if (queue.length) {
       closeMic();
       setPhase("speaking");
@@ -571,14 +695,16 @@
     if (!live.listening) hear();
   }
   function closeMic() {
-    live.listening = false;
+    live.listening = live.hearing = false;
     release();
   }
   function hear() {
     const mine = live, since = Date.now();
     mine.listening = true;
     setPhase("listening");
-    void listen({
+    void listen(TALKING, {
+      speech: () => { mine.hearing = true; },
+      busy: () => setPhase("transcribing"),
       words(words) {
         mine.heard = words;
         mine.fails = 0;
@@ -587,9 +713,10 @@
         clearTimeout(mine.timer);
         if (words) mine.timer = setTimeout(sendHeard, SILENCE);
       },
-      end(problem) {
-        mine.listening = false;
+      end(problem, told) {
+        mine.listening = mine.hearing = false;
         if (mine.heard) return void sendHeard();
+        if (told) return endLive(told, true);
         if (problems[problem]) return endLive(problems[problem], true);
         if (Date.now() - mine.lastActive > QUIET) return endLive("Live ended after five quiet minutes.");
         mine.fails = Date.now() - since < 1000 ? mine.fails + 1 : 0;
@@ -643,9 +770,8 @@
 
   liveButton.onclick = () => {
     if (live) return endLive("Live ended.");
-    if (!Recognition) return unsupported();
     wakeAudio();
-    void withConsent(startLive);
+    void begin(startLive);
   };
   skip.onclick = () => {
     if (!live) return;
@@ -724,7 +850,7 @@
     if (live) {
       live.awaiting = false;
       live.lastActive = Date.now();
-      if (synth) for (const reply of replies) queue.push(...pieces(plain(reply.text)));
+      if (canSpeak()) for (const reply of replies) queue.push(...pieces(plain(reply.text)));
       advance();
     }
     void notify(replies);
@@ -745,15 +871,16 @@
       if (!live) return;
       if (busy) live.awaiting = false;
       else live.barge = false;
-      if (was && !busy && event.error && synth) queue.push("Sorry, that didn’t work.");
+      if (was && !busy && event.error && canSpeak()) queue.push("Sorry, that didn’t work.");
       if (was || busy) advance();
     }
   });
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) shown?.close();
-    else if (dictation) finishDictation("");
+    else if (dictation && !dictation.waiting) finishDictation(""); // while waiting, the microphone is already closed
     if (live?.heard && document.hidden) void sendHeard();
+    else if (live?.hearing && document.hidden) mic?.local?.stop(); // what was said so far is still sent
     else advance();
   });
   window.addEventListener("pagehide", () => {
@@ -787,24 +914,55 @@
     store.set("rate", rate.value);
     showRate();
   };
-  pick.onchange = () => {
-    store.set("voice", pick.value);
+  pick.onchange = (event) => {
+    if (!local()) store.set("voice", pick.value);
+    else if (event?.isTrusted) window.zorroSpeech.setVoice(pick.value);
+    else return void fillVoices(); // the settings page changed the browser's voice, which this list is not showing
     hint("");
   };
-  test.onclick = () => {
+  enginePick.onchange = () => window.zorroSpeech.choose(enginePick.value);
+  input.onchange = () => {
+    window.zorroSpeech.setMicrophone(input.value);
+    if (dictation) finishDictation("Microphone changed. Start again.");
+    if (!live?.listening) return;
+    closeMic();
+    live.phase = "";
+    advance();
+  };
+  // Someone chose another kind of speech, here, in the call or in the settings.
+  window.addEventListener("zorro-speech", () => {
+    const message = "You chose another kind of speech. Start again.";
+    closeAsk();
+    if (dictation) finishDictation(message);
+    if (live) endLive(message);
+    hushSpeech();
+    hintLine.textContent = "";
+    void checkEngine().then(({ problem }) => {
+      if (panel.hidden) return;
+      hintLine.textContent = problem;
+      return fillPanel();
+    });
+  });
+  test.onclick = async () => {
     hint("");
     hushSpeech();
+    wakeAudio();
+    window.zorroSpeech?.unlock();
+    const { problem } = await checkEngine();
+    if (problem) return hint(problem);
+    if (live || dictation || speaking) return;
     queue.push("Hi, this is how I sound.");
     speakNext();
   };
-  if (synth) synth.onvoiceschanged = fillVoices;
-  else for (const line of panel.querySelectorAll("[data-needs=speech]")) line.hidden = true;
+  if (synth) synth.onvoiceschanged = () => { if (!local()) void fillVoices(); };
   if (!("Notification" in window)) {
     notifyBox.disabled = true;
     notifyBox.nextElementSibling.textContent = "This browser doesn’t support notifications";
   }
-  if (!Recognition) for (const button of [micButton, liveButton]) button.setAttribute("aria-disabled", "true");
   showRate();
-  fillVoices();
+  void fillVoices();
+  paintEngine();
   paint();
+  // call.js, which has the client, runs after this file and before this event.
+  document.addEventListener("DOMContentLoaded", () => void checkEngine());
 })();

@@ -33,6 +33,10 @@ An artifact keeps up to 30 versions, within 4 MiB of text and 200 MB of files. R
 
 Records are in Zorro's database, and files are in the `library` folder of Zorro's home. Back up both together.
 
+## For other plugins
+
+`zorro.services.artifacts` reads an image and keeps a new one, for trusted plugins such as `render`; no route or tool reaches it. The contract is in `plugins/render/artifacts.ts`. Only whole PNG images of up to 50 MB and 60 megapixels are kept. Saving again with the same request id returns the image made the first time and changes nothing, also when it is in the trash. Once it is deleted forever, its request id is forgotten too.
+
 ## Tools
 
 `library_save`, `library_create`, `library_read`, `library_list`, `library_search`, `library_delete` and `library_restore`.

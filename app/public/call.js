@@ -2,10 +2,11 @@
  * A spoken call with Zorro in the main chat: `window.zorroCall()` opens it, and nothing listens before Start is pressed.
  *
  * It takes turns: listen, send, wait, speak. The microphone is closed in every other phase, so Zorro cannot hear
- * itself. Only words the browser reports as final are sent, and only replies saved in the chat are spoken.
+ * itself. Only final words are sent, and only replies saved in the chat are spoken.
  *
- * Separate from voice.js, which dictates into the message box. They share the voice settings, and a channel that
- * keeps the two (and other tabs) from using the microphone at the same time.
+ * Separate from voice.js, which dictates into the message box. They share the voice settings, a channel that keeps the
+ * two (and other tabs) from using the microphone at the same time, and `window.zorroSpeech`, the client of the owner's
+ * own speech service. It is in this file because every page with voice.js has this one too. See docs/voice.md.
  */
 (() => {
   "use strict";
@@ -47,6 +48,402 @@
   };
   const MIC_KEY = "zorro.call.microphone", SPEAKER_KEY = "zorro.call.speaker";
 
+  // ---- The owner's own speech service ----
+
+  /** Runs beside the page: passes the microphone on as mono blocks and plays nothing. */
+  const CAPTURE = `registerProcessor("zorro-capture", class extends AudioWorkletProcessor {
+    constructor() {
+      super();
+      this.block = new Float32Array(2048);
+      this.size = 0;
+      this.open = true;
+      this.port.onmessage = () => { this.open = false; };
+    }
+    process([channels]) {
+      for (let i = 0; i < (channels[0]?.length ?? 0); i++) {
+        let sum = 0;
+        for (const channel of channels) sum += channel[i];
+        this.block[this.size++] = sum / channels.length;
+        if (this.size < this.block.length) continue;
+        this.port.postMessage(this.block);
+        this.size = 0;
+      }
+      return this.open;
+    }
+  });`;
+
+  /**
+   * The one client of the server's /speech routes, for calls and for dictation. It never uses the browser's speech
+   * service: when something fails it says so, and the owner decides what to use instead.
+   */
+  function createSpeech() {
+    const ENGINE_KEY = "zorro.voice.engine", VOICE_KEY = "zorro.voice.localVoice";
+    const RATE = 16_000; // what /speech/stt takes, in samples a second
+    const LONGEST = 110 * RATE; // the server refuses more than two minutes
+    const LEAD = RATE / 2; // kept from before speech was noticed, so the first word is whole
+    const ONSET = 120; // sound shorter than this, in milliseconds, is a click and not speech
+    const STALL = 5000; // a microphone that sends nothing for this long is given up
+    const CHECK_LIMIT = 12e3;
+    const WORK_LIMIT = 90e3; // the first request loads a model
+    const OTHER = "You can choose the browser’s speech instead.";
+    const MIC_PROBLEMS = {
+      NotAllowedError: "Microphone blocked. Allow it in this site’s browser settings, then start again.",
+      NotFoundError: "No microphone found.",
+      OverconstrainedError: "That microphone isn’t available. Choose another one and start again.",
+      NotReadableError: "Another program is using the microphone.",
+    };
+
+    // Which speech to use
+
+    let checking;
+    /** What the server says about the service; undefined when it could not be asked. */
+    async function status() {
+      const mine = (checking ??= (async () => {
+        try {
+          const response = await fetch("/speech/status", { signal: AbortSignal.timeout(CHECK_LIMIT) });
+          if (response.status === 404) return { enabled: false }; // the plugin is switched off
+          const answer = response.ok ? await response.json() : undefined;
+          return typeof answer?.enabled === "boolean" ? answer : undefined;
+        } catch {
+          return undefined;
+        }
+      })());
+      const found = await mine;
+      // Trouble may pass, so it is asked about again next time.
+      if (checking === mine && found?.enabled !== false && !found?.ready) checking = undefined;
+      return found;
+    }
+    const cannotRecord = () =>
+      window.isSecureContext === false
+        ? "Browsers only allow the microphone on a secure (https) address."
+        : devices && window.AudioWorkletNode ? "" : "This browser can’t record for your own speech service.";
+
+    /**
+     * What to listen and speak with now: `kind` is "local", "browser", or "" when that could not be found out. With a
+     * `problem` nothing may start. `offered` tells whether there is a choice to show.
+     */
+    async function engine() {
+      const choice = store.get(ENGINE_KEY);
+      if (choice === "browser") return { kind: "browser", offered: true, problem: "" };
+      const found = await status();
+      if (found?.enabled === false && choice !== "local") return { kind: "browser", offered: false, problem: "" };
+      const kind = found ? "local" : choice;
+      const problem = !found ? `Couldn’t check your own speech service, so nothing was started. ${OTHER}`
+        : !found.ready ? `${found.detail || "Your own speech service is switched off."} ${OTHER}`
+        : cannotRecord();
+      return { kind, offered: true, problem };
+    }
+
+    // Requests
+
+    /** `value`, or a `problem` that can be shown. */
+    async function ask(path, init, controller, read) {
+      const limit = setTimeout(() => controller.abort(), WORK_LIMIT);
+      try {
+        const response = await fetch(path, { ...init, signal: controller.signal });
+        if (response.ok) return { value: await read(response) };
+        const told = await response.json().catch(() => undefined);
+        return { problem: typeof told?.error === "string" ? told.error : `Your speech service failed (HTTP ${response.status}).` };
+      } catch {
+        return { problem: controller.signal.aborted ? "Your speech service took too long." : "Your speech service can’t be reached." };
+      } finally {
+        clearTimeout(limit);
+      }
+    }
+
+    // Sound
+
+    let context, capture;
+    /** Browsers only let a page use sound after a tap, so this belongs in the handler of one. */
+    function unlock() {
+      try {
+        context ??= new AudioContext();
+        void context.resume().catch(() => {});
+      } catch {
+        // `running` reports it.
+      }
+    }
+    /** The sound system once it runs; undefined when the browser does not let it. */
+    async function running() {
+      unlock();
+      if (!context) return undefined;
+      await Promise.race([context.resume().catch(() => {}), new Promise((done) => setTimeout(done, 1000))]);
+      return context.state === "running" ? context : undefined;
+    }
+    async function loadCapture(audio) {
+      const url = URL.createObjectURL(new Blob([CAPTURE], { type: "text/javascript" }));
+      try {
+        await (capture ??= audio.audioWorklet.addModule(url));
+      } catch (error) {
+        capture = undefined;
+        throw error;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    /** Turns samples of any rate into 16-bit ones at RATE. Each is the average of the time it covers. */
+    function converter(rate) {
+      const step = rate / RATE;
+      let missing = step, sum = 0;
+      return (samples) => {
+        const out = [];
+        for (const sample of samples) {
+          let share = 1;
+          while (share >= missing) {
+            const level = Math.max(-1, Math.min(1, (sum + sample * missing) / step));
+            out.push(Math.round(level * 32767));
+            share -= missing;
+            missing = step;
+            sum = 0;
+          }
+          sum += sample * share;
+          missing -= share;
+        }
+        return Int16Array.from(out);
+      };
+    }
+
+    /** Collects one stretch of speech. What was said before it, except for a moment, is dropped at once. */
+    function createRecording(rate, silence, patience) {
+      const convert = converter(rate);
+      let chunks = [], size = 0, heard = false;
+      let floor = 0.003, loud = 0, quiet = 0, waited = 0;
+      return {
+        heard: () => heard,
+        /** "speech" when it begins, "done" when it is over, "nothing" when none came. */
+        add(samples) {
+          const pcm = convert(samples), time = (samples.length / rate) * 1000;
+          const level = Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
+          // Follows the room: down at once, up slowly, so speech stands out and a fan does not.
+          floor = Math.min(0.03, Math.max(0.003, level < floor ? level : floor * 1.01));
+          const speaking = level > floor * 3;
+          chunks.push(pcm);
+          size += pcm.length;
+          if (heard) {
+            quiet = speaking ? 0 : quiet + time;
+            return quiet >= silence || size >= LONGEST ? "done" : "";
+          }
+          while (size - chunks[0].length >= LEAD) size -= chunks.shift().length;
+          loud = speaking ? loud + time : 0;
+          waited += time;
+          if (loud >= ONSET) {
+            heard = true;
+            return "speech";
+          }
+          return waited >= patience ? "nothing" : "";
+        },
+        /** The samples as the server takes them: every browser's machine is little-endian. */
+        take() {
+          const all = new Int16Array(size);
+          let at = 0;
+          for (const chunk of chunks) {
+            all.set(chunk, at);
+            at += chunk.length;
+          }
+          chunks = [];
+          return all;
+        },
+      };
+    }
+
+    /**
+     * Records one stretch of speech and asks for its words. Nothing is uploaded unless speech was heard. The
+     * microphone is let go before the upload begins.
+     *
+     * Calls `on.start`, `on.speech` when speech begins, `on.busy` when it is over, `on.words(text)` when there are
+     * any, and always last `on.end(problem)`. `stop` ends the speech now, `abort` drops everything without a word.
+     */
+    function listen({ device, silence, patience = Infinity }, on) {
+      const request = new AbortController();
+      let state = "opening"; // then "open", "asking", "over"
+      let stream, source, node, stall, recording;
+
+      function release() {
+        clearTimeout(stall);
+        if (node) {
+          node.port.onmessage = null;
+          node.port.postMessage("stop");
+          node.disconnect();
+        }
+        source?.disconnect();
+        for (const track of stream?.getTracks() ?? []) {
+          track.onended = null;
+          track.stop();
+        }
+        stream = source = node = undefined;
+      }
+      function finish(problem) {
+        if (state === "over") return;
+        state = "over";
+        release();
+        on.end(problem);
+      }
+      function stop() {
+        if (state === "opening") return finish("");
+        if (state !== "open") return;
+        state = "asking";
+        release();
+        if (!recording.heard()) return finish("");
+        on.busy?.();
+        if (state === "asking") void transcribe();
+      }
+      async function transcribe() {
+        const language = /^[a-z]{2,3}(?=-|$)/i.exec(lang)?.[0];
+        const { value, problem } = await ask(
+          `/speech/stt${language ? `?language=${language}` : ""}`,
+          { method: "POST", headers: { "content-type": "application/octet-stream" }, body: recording.take() },
+          request,
+          (response) => response.json(),
+        );
+        if (state === "over") return;
+        if (problem || typeof value?.text !== "string")
+          return finish(`${problem ?? "Your speech service gave no usable answer."} What you said was dropped. ${OTHER}`);
+        const words = value.text.trim();
+        if (words) on.words(words);
+        finish("");
+      }
+      function watch() {
+        clearTimeout(stall);
+        stall = setTimeout(() => finish("The microphone sends no sound. Choose another one and start again."), STALL);
+      }
+      async function open() {
+        try {
+          stream = await devices.getUserMedia({
+            audio: {
+              ...(device ? { deviceId: { exact: device } } : {}),
+              channelCount: 1,
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+        } catch (error) {
+          return finish(MIC_PROBLEMS[error?.name] ?? "The microphone could not be opened.");
+        }
+        // It may be over while the browser was asking.
+        if (state !== "opening") return release();
+        for (const track of stream.getAudioTracks()) track.onended = () => finish(MIC_PROBLEMS.OverconstrainedError);
+        try {
+          const audio = await running();
+          if (!audio) throw new Error("No sound");
+          await loadCapture(audio);
+          if (state !== "opening") return;
+          recording = createRecording(audio.sampleRate, silence, patience);
+          source = audio.createMediaStreamSource(stream);
+          node = new AudioWorkletNode(audio, "zorro-capture");
+          node.port.onmessage = ({ data }) => {
+            if (state !== "open") return;
+            watch();
+            const news = recording.add(data);
+            if (news === "speech") on.speech?.();
+            else if (news) stop();
+          };
+          source.connect(node);
+          node.connect(audio.destination); // silent, but browsers only run what leads to the speaker
+        } catch {
+          return finish("This browser couldn’t record from the microphone. Try again.");
+        }
+        state = "open";
+        watch();
+        on.start?.();
+      }
+      void open();
+      return {
+        stop,
+        abort() {
+          if (state === "over") return;
+          state = "over";
+          release();
+          request.abort();
+        },
+      };
+    }
+
+    /** Says one piece of text, then calls `end(problem)`. After `stop` it stays silent and calls nothing. */
+    function speak(words, end) {
+      const request = new AbortController();
+      let over = false, source, limit;
+      const close = () => {
+        over = true;
+        clearTimeout(limit);
+        request.abort();
+        if (!source) return;
+        source.onended = null;
+        source.stop();
+        source.disconnect();
+      };
+      const finish = (problem) => {
+        if (over) return;
+        close();
+        end(problem);
+      };
+      void (async () => {
+        const text = words.replace(/[^\P{Cc}\t\n\r]/gu, "");
+        const voice = store.get(VOICE_KEY), speed = Number(store.get("zorro.voice.rate")) || 1;
+        const { value, problem } = await ask(
+          "/speech/tts",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ text, ...(voice ? { voice } : {}), speed: Math.min(2, Math.max(0.5, speed)) }),
+          },
+          request,
+          (response) => response.arrayBuffer(),
+        );
+        if (over) return;
+        if (problem) return finish(problem);
+        const audio = await running();
+        const sound = await audio?.decodeAudioData(value).catch(() => undefined);
+        if (over) return;
+        if (!sound) return finish("The browser didn’t play speech.");
+        source = audio.createBufferSource();
+        source.buffer = sound;
+        source.connect(audio.destination);
+        source.onended = () => finish("");
+        source.start();
+        // Browsers can suspend sound without a word, which would leave the conversation stuck.
+        limit = setTimeout(() => finish(""), sound.duration * 1000 + 3000);
+      })();
+      return { stop: () => { if (!over) close(); } };
+    }
+
+    return {
+      engine,
+      choices: [["", "Automatic"], ["local", "Your own speech service"], ["browser", "This browser’s speech"]],
+      choice: () => store.get(ENGINE_KEY),
+      /** Whatever is listening or speaking stops, here and in voice.js. */
+      choose(kind) {
+        store.set(ENGINE_KEY, kind);
+        window.dispatchEvent(new Event("zorro-speech"));
+      },
+      /** `voices` with `id`, `name` and perhaps `lang`, or a `problem`. */
+      async voices() {
+        const { value, problem } = await ask("/speech/voices", {}, new AbortController(), (response) => response.json());
+        return Array.isArray(value?.voices)
+          ? { voices: value.voices }
+          : { voices: [], problem: problem ?? "Your speech service gave no usable answer." };
+      },
+      voice: () => store.get(VOICE_KEY),
+      setVoice: (id) => store.set(VOICE_KEY, id),
+      /** Shared by calls and dictation. "" is the browser's default. */
+      microphone: () => store.get(MIC_KEY),
+      setMicrophone: (id) => store.set(MIC_KEY, id),
+      /** `[id, name]` of each. Browsers only name microphones once one has been allowed. */
+      async microphones() {
+        const all = (await devices?.enumerateDevices().catch(() => [])) ?? [];
+        return all
+          .filter(({ kind, deviceId }) => kind === "audioinput" && deviceId && !["default", "communications"].includes(deviceId))
+          .map(({ deviceId, label }, i) => [deviceId, label || `Microphone ${i + 1}`]);
+      },
+      unlock,
+      listen,
+      speak,
+    };
+  }
+  const speech = createSpeech();
+  window.zorroSpeech = speech;
+
   // ---- Microphone ----
 
   const unspaced = /^(zh|yue|ja|th|lo|km|my)\b/i.test(lang);
@@ -72,7 +469,7 @@
   };
 
   function createMicrophone() {
-    let held; // { recognition, stream, ended, released, timer }
+    let held; // { recognition, stream, ended, released, timer }, or { local } with the owner's own service
     let released = Promise.resolve();
     const stopTracks = (stream) => { for (const track of stream?.getTracks() ?? []) track.stop(); };
 
@@ -81,6 +478,7 @@
       const mine = held;
       held = undefined;
       if (!mine) return;
+      mine.local?.abort();
       clearTimeout(mine.timer);
       stopTracks(mine.stream);
       if (!mine.recognition || mine.ended) return;
@@ -118,18 +516,29 @@
       return true;
     }
 
-    async function open(deviceId, on) {
+    async function open(local, deviceId, on) {
       close();
       const mine = {};
       held = mine;
-      const finish = (problem) => {
+      const finish = (problem, message) => {
         if (held !== mine) return;
         close();
-        on.end(problem);
+        on.end(problem, message);
       };
       mine.finish = finish;
       await released;
       if (held !== mine) return;
+      if (local) {
+        // It hears the pause that ends your turn by itself, and its words are always final.
+        mine.local = speech.listen({ device: deviceId, silence: SILENCE }, {
+          start: on.start,
+          speech: on.speech,
+          busy: on.busy,
+          words: (final) => on.words({ final, interim: "" }),
+          end: (message) => finish("no-speech", message),
+        });
+        return;
+      }
       if (deviceId) {
         let stream;
         try {
@@ -239,11 +648,12 @@
 
   function createSpeaker(on) {
     const queue = [];
-    let turn; // the utterance under way, or the short silence after it
+    let turn; // the utterance or sound under way, or the short silence after it
 
     function settle() {
       queue.length = 0;
       clearTimeout(turn?.timer);
+      turn?.sound?.stop();
       const silence = {};
       turn = silence;
       silence.timer = setTimeout(() => {
@@ -254,12 +664,22 @@
     }
     function fail(message) {
       settle();
-      synth.cancel();
+      synth?.cancel();
       on.problem(message);
     }
     function next() {
       const words = queue.shift();
       if (!words) return settle();
+      if (on.local()) {
+        const mine = {};
+        turn = mine;
+        mine.sound = speech.speak(words, (problem) => {
+          if (turn !== mine) return;
+          if (problem) fail(`${problem} The reply is shown as text.`);
+          else next();
+        });
+        return;
+      }
       const voice = chooseVoice();
       if (voice === undefined) return fail(`No ${lang} voice on this device. Replies are shown as text.`);
       const utterance = new SpeechSynthesisUtterance(words);
@@ -291,6 +711,7 @@
       active: () => turn !== undefined,
       /** Mobile browsers only let a page speak later if it first spoke during a tap. */
       unlock() {
+        speech.unlock();
         if (!synth) return;
         const silent = new SpeechSynthesisUtterance(" ");
         silent.volume = 0;
@@ -304,12 +725,13 @@
       skip() {
         if (!turn) return;
         settle();
-        synth.cancel();
+        synth?.cancel();
       },
       /** Stops talking for good. */
       hush() {
         queue.length = 0;
         clearTimeout(turn?.timer);
+        turn?.sound?.stop();
         turn = undefined;
         synth?.cancel();
       },
@@ -378,7 +800,7 @@
     #zorro-call :is(button, select):focus-visible { outline: 2px solid var(--c-go); outline-offset: 2px; }
     @media (prefers-reduced-motion: no-preference) {
       #zorro-call:is([data-phase=listening], [data-phase=speaking]) #call-avatar { animation: c-pulse 1.8s ease-in-out infinite; }
-      #zorro-call:is([data-phase=sending], [data-phase=thinking], [data-phase=connecting]) #call-avatar { animation: c-breathe 1.8s ease-in-out infinite; }
+      #zorro-call:is([data-phase=transcribing], [data-phase=sending], [data-phase=thinking],[data-phase=connecting]) #call-avatar { animation: c-breathe 1.8s ease-in-out infinite; }
       @keyframes c-pulse { 50% { box-shadow: 0 0 0 9px color-mix(in srgb, var(--c-go) 25%, transparent); } }
       @keyframes c-breathe { 50% { opacity: .6; } }
     }`;
@@ -387,6 +809,7 @@
     ready: "Call Zorro",
     connecting: "Connecting…",
     listening: "Listening",
+    transcribing: "Turning speech into text…",
     sending: "Sending…",
     unsent: "Not confirmed",
     thinking: "Zorro is thinking…",
@@ -394,6 +817,15 @@
     stopping: "Stopping…",
     muted: "Microphone muted",
     paused: "Paused while this tab is hidden",
+  };
+
+  /** Where your voice goes, for each kind of speech. */
+  const ABOUT = {
+    "": "Nothing is heard until you start.",
+    browser:
+      "Nothing is heard until you start. Your browser turns speech into text and may send the audio to its maker’s speech service. Zorro gets only the finished text, in the main chat.",
+    local:
+      "Nothing is heard until you start. Zorro passes what you say to your own speech service, which turns it into text and speaks the replies. Only the text is kept, in the main chat.",
   };
 
   /** An element with properties; `aria` holds attributes that have no property everywhere. */
@@ -412,12 +844,12 @@
       you: el("p", { id: "call-you", className: "c-line" }),
       reply: el("p", { id: "call-reply", className: "c-line" }),
       note: el("p", { id: "call-note", className: "c-line" }),
-      about: el("p", {
-        id: "call-about",
-        className: "c-line",
-        textContent:
-          "Nothing is heard until you start. Your browser turns speech into text and may send the audio to its maker’s speech service. Zorro gets only the finished text, in the main chat.",
-      }),
+      about: el("p", { id: "call-about", className: "c-line" }),
+      engine: el(
+        "select",
+        { id: "call-engine", onchange: act.engine },
+        ...speech.choices.map(([value, textContent]) => el("option", { value, textContent })),
+      ),
       mics: el("select", { id: "call-microphone", onchange: act.microphone }),
       start: control("call-start", "Start call", act.start, "c-go"),
       retry: control("call-retry", "Try again", act.retry, "c-go"),
@@ -428,6 +860,7 @@
       close: control("call-close", "✕", act.close),
     };
     view.close.setAttribute("aria-label", "Close call");
+    view.engineField = el("label", { hidden: true }, "Speech", view.engine);
     view.micField = el("label", { hidden: !devices }, "Microphone", view.mics);
     view.controls = el("div", { className: "c-row" }, view.mute, view.speaker, view.cancel);
     view.panel = el(
@@ -438,6 +871,7 @@
       view.reply,
       view.note,
       view.about,
+      view.engineField,
       view.micField,
       view.controls,
       el("div", { className: "c-row" }, view.start, view.retry, view.end),
@@ -462,14 +896,21 @@
       : "";
   const microphone = createMicrophone();
   const speaker = createSpeaker({
+    local: () => local(),
     done: () => advance(),
     problem: (message) => note(message, true),
   });
   let view;
-  let call; // { phase, ready, offline, busy, waiting, muted, listening, final, interim, fails, newest, turn, replies, source, tabs, timers }
+  // { phase, engine, ready, offline, busy, waiting, muted, listening, hearing, final, interim, fails, newest, turn, replies, source, tabs, timers }
+  // `hearing` is "speech" or "text" while your own service has something you said that is not words yet.
+  let call;
   let opener;
   let defaultMicOnly = false; // learned the first time another microphone is asked for
-  const speakerOn = () => !!synth && store.get(SPEAKER_KEY) !== "off";
+  let setup = { kind: "", offered: false, problem: "" }; // what the next call would use
+  const local = () => call?.engine === "local";
+  const canPickMic = () => !defaultMicOnly || setup.kind === "local";
+  const canSpeak = () => !!synth || local();
+  const speakerOn = () => canSpeak() && store.get(SPEAKER_KEY) !== "off";
 
   function note(message, bad = false) {
     view.note.dataset.bad = bad ? "1" : "";
@@ -488,18 +929,21 @@
     view.avatar.setAttribute("aria-label", `${label}. ${view.panel.hidden ? "Show" : "Hide"} call`);
     view.avatar.setAttribute("aria-expanded", String(!view.panel.hidden));
     view.start.hidden = view.about.hidden = !!call;
-    view.start.disabled = !!unsupported;
+    view.start.disabled = setup.kind === "browser" && !!unsupported;
+    view.about.textContent = ABOUT[setup.kind];
+    view.engineField.hidden = !!call || !setup.offered;
+    view.engine.value = speech.choice();
     view.controls.hidden = view.end.hidden = !call;
     view.retry.hidden = phase !== "unsent";
     view.mute.textContent = call?.muted ? "Unmute" : "Mute";
     view.mute.setAttribute("aria-pressed", String(!!call?.muted));
     view.speaker.textContent = speakerOn() ? "Speaker on" : "Speaker off";
     view.speaker.setAttribute("aria-pressed", String(speakerOn()));
-    view.speaker.disabled = !synth;
+    view.speaker.disabled = !canSpeak();
     view.cancel.textContent = phase === "speaking" ? "Skip" : phase === "thinking" ? "Stop" : "Cancel";
-    view.cancel.disabled = !(phase === "speaking" || phase === "thinking" || phase === "unsent"
-      || (phase === "sending" && !turn?.cancelled) || (phase === "listening" && (call.final || call.interim)));
-    view.mics.disabled = defaultMicOnly;
+    view.cancel.disabled = !(phase === "speaking" || phase === "thinking" || phase === "unsent" || phase === "transcribing"
+      || (phase === "sending" && !turn?.cancelled) || (phase === "listening" && (call.final || call.interim || call.hearing)));
+    view.mics.disabled = !canPickMic();
   }
   function setPhase(phase) {
     call.phase = phase;
@@ -513,9 +957,29 @@
   }
   const forget = (name) => clearTimeout(call.timers[name]);
 
+  let checks = 0;
+  /** Finds out what a call would use, and shows it. */
+  async function refresh() {
+    const check = ++checks, found = await speech.engine();
+    if (check !== checks) return setup;
+    setup = { ...found, problem: found.problem || (found.kind === "browser" ? unsupported : "") };
+    if (!call && setup.problem) note(setup.problem, true);
+    paint();
+    if (view.start.disabled && document.activeElement === view.start) view.close.focus();
+    return setup;
+  }
+  /** Decides once for the whole call: it never changes to the other kind of speech by itself. */
+  async function chooseEngine(mine) {
+    const { kind, problem } = await refresh();
+    if (call !== mine) return;
+    if (problem) return end(problem, true);
+    mine.engine = kind;
+    if (!canSpeak()) note("This browser can’t speak. Replies are shown as text.");
+    advance();
+  }
+
   function start() {
     if (call) return;
-    if (unsupported) return note(unsupported, true);
     speaker.hush();
     speaker.unlock();
     call = { phase: "connecting", busy: false, final: "", interim: "", fails: 0, newest: 0, replies: [], timers: {} };
@@ -525,10 +989,11 @@
       call.tabs.postMessage("taken");
     }
     view.you.textContent = view.reply.textContent = "";
-    note(synth ? "" : "This browser can’t speak. Replies are shown as text.");
+    note("");
     connect();
     later("connect", CONNECT_LIMIT, () => end("Couldn’t reach Zorro. Try again in a moment.", true));
     advance();
+    void chooseEngine(call);
     view.mute.focus();
   }
   /** Every way out of a call comes through here, so the microphone never outlives it. */
@@ -552,10 +1017,10 @@
   function advance() {
     if (!call) return;
     const { turn } = call;
-    if (!call.ready) return setPhase("connecting");
+    if (!call.ready || !call.engine) return setPhase("connecting");
     if (speaker.active()) return setPhase("speaking");
     if (turn && ["sending", "unsent", "stopping"].includes(turn.state)) return setPhase(turn.state);
-    if (call.final || call.interim) return paint(); // let the sentence finish
+    if (call.final || call.interim || call.hearing) return paint(); // let the sentence finish
     if (call.replies.length) {
       closeMicrophone();
       setPhase("speaking");
@@ -576,21 +1041,31 @@
 
   function closeMicrophone() {
     call.listening = call.quiet = false;
-    call.final = call.interim = "";
+    call.final = call.interim = call.hearing = "";
     for (const name of ["words", "quiet", "again"]) forget(name);
     microphone.close();
   }
   function hear() {
     const mine = call;
-    const current = (action) => (value) => { if (call === mine) action(value); };
+    const current = (action) => (...values) => { if (call === mine) action(...values); };
     mine.listening = true;
     setPhase("listening");
     if (!mine.quiet) {
       mine.quiet = true;
       later("quiet", QUIET, () => end("The call ended after five quiet minutes."));
     }
-    void microphone.open(defaultMicOnly ? "" : chosenMicrophone(), {
+    void microphone.open(local(), canPickMic() ? chosenMicrophone() : "", {
       start: current(() => void listMicrophones()),
+      speech: current(() => {
+        Object.assign(call, { hearing: "speech", fails: 0, quiet: false });
+        forget("quiet");
+        note("");
+        paint();
+      }),
+      busy: current(() => {
+        call.hearing = "text";
+        setPhase("transcribing");
+      }),
       defaultOnly: current(() => {
         defaultMicOnly = true;
         view.mics.value = "";
@@ -615,11 +1090,13 @@
     } else forget("words");
     paint();
   }
-  function stoppedHearing(problem) {
+  function stoppedHearing(problem, message) {
     const { final, interim } = call;
     call.listening = false;
+    call.hearing = "";
     forget("words");
     if (final && !interim) return sendHeard();
+    if (message) return end(message, true);
     if (interim) discardWords("Didn’t catch all of that, so nothing was sent. Please say it again.", true);
     if (problems[problem]) return end(problems[problem], true);
     call.fails = problem === "no-speech" ? 0 : call.fails + 1;
@@ -756,14 +1233,12 @@
   let known = new Set(); // browsers only name microphones once one has been allowed
   async function listMicrophones() {
     if (!devices) return;
-    const all = await devices.enumerateDevices().catch(() => []);
-    const mics = all.filter(({ kind, deviceId }) => kind === "audioinput" && deviceId && !["default", "communications"].includes(deviceId));
-    known = new Set(mics.map(({ deviceId }) => deviceId));
+    const mics = await speech.microphones();
+    known = new Set(mics.map(([id]) => id));
     view.mics.replaceChildren(
-      el("option", { value: "", textContent: "Browser default" }),
-      ...mics.map(({ deviceId, label }, i) => el("option", { value: deviceId, textContent: label || `Microphone ${i + 1}` })),
+      ...[["", "Browser default"], ...mics].map(([value, textContent]) => el("option", { value, textContent })),
     );
-    view.mics.value = !defaultMicOnly && known.has(chosenMicrophone()) ? chosenMicrophone() : "";
+    view.mics.value = canPickMic() && known.has(chosenMicrophone()) ? chosenMicrophone() : "";
   }
   function pickMicrophone() {
     store.set(MIC_KEY, view.mics.value);
@@ -776,7 +1251,7 @@
     if (!call) return;
     call.muted = !call.muted;
     if (call.muted && call.listening) {
-      const lost = call.final || call.interim;
+      const lost = call.final || call.interim || call.hearing;
       closeMicrophone();
       if (lost) discardWords("Muted. What you were saying was not sent.");
     }
@@ -796,7 +1271,7 @@
     if (phase === "speaking") {
       call.replies.length = 0;
       speaker.skip();
-    } else if (phase === "listening") {
+    } else if (phase === "listening" || phase === "transcribing") {
       closeMicrophone();
       discardWords("Discarded. Nothing was sent.");
       advance();
@@ -827,6 +1302,7 @@
       end: () => end("Call ended."),
       close,
       microphone: pickMicrophone,
+      engine: () => speech.choose(view.engine.value),
       toggle: () => togglePanel(),
       key(event) {
         if (event.key !== "Escape" || event.isComposing) return;
@@ -837,12 +1313,18 @@
         view.avatar.focus();
       },
     });
+    window.addEventListener("zorro-speech", () => {
+      if (call) end("You chose another kind of speech, so the call ended.");
+      else note("");
+      void refresh();
+    });
     devices?.addEventListener?.("devicechange", () => void listMicrophones());
     document.addEventListener("visibilitychange", () => {
       if (!call) return;
       if (document.hidden && call.listening) {
         if (call.final && !call.interim) return sendHeard();
-        if (call.interim) discardWords("The tab was hidden, so what you were saying was not sent.");
+        if (call.hearing === "text") return; // the microphone is already closed
+        if (call.interim || call.hearing) discardWords("The tab was hidden, so what you were saying was not sent.");
         closeMicrophone();
       }
       advance();
@@ -855,10 +1337,13 @@
     if (view.root.hidden) {
       opener = document.activeElement;
       view.root.hidden = false;
-      if (!call) note(unsupported, !!unsupported);
+      if (!call) {
+        note("");
+        void refresh();
+      }
       void listMicrophones();
     }
     togglePanel(true);
-    (call ? view.end : unsupported ? view.close : view.start).focus();
+    (call ? view.end : view.start.disabled ? view.close : view.start).focus();
   };
 })();
