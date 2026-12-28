@@ -15,11 +15,13 @@ The desk shows feed entries and goal briefings under Feed, and ideas under Ideas
 
 - **Feed brief.** The owner describes what the feed should cover. A nightly review reads the brief when it starts, so a change only affects later reviews. Saving it starts no review and changes no entry. The goal study does not use it.
 - **Hearts and dismissals.** The next nightly review sees which feed entries and ideas were liked or dismissed, and is asked to still try other categories now and then. A dismissed idea stays away. A dismissed feed entry or briefing returns when a review has new text for it.
+- **Discussions.** "Discuss" puts an unsent message in the chat box, with the entry as a quotation and up to three web pages it cites. The quotation keeps the model's words from counting as the owner's in a later review. Opening the chat is no opinion, and neither is having seen an entry. Once an update or idea was opened in the chat, that browser also offers "Worth discussing" on it. Only pressing this tells the next nightly review, and only the time is kept, nothing of the talk. A dismissal outweighs a heart, and a heart outweighs a discussion.
 - **One entry for each subject.** A feed entry or idea whose title has the same words as an earlier one, in another order or with other articles, counts as that one. So a dismissed or finished idea does not return that way. Titles with other words are not recognised.
 - **Remove** is stronger than Dismiss: it also forgets the evidence and every entry based on it.
 - **Reasons and sources.** An entry can say why the owner gets to see it. The reviewer writes that sentence, and the second check compares it with the cited sources. Every source keeps its own time.
 - **Search** finds entries that have all the words, also in earlier versions and in quotes. Dismissed and removed entries, and briefings for a goal that changed since, are not found.
-- **New entries** are marked until the tab was opened once, on any device. The list is always newest first.
+- **New entries** are marked until the tab was opened once, on any device. Zorro does not record which single entries were seen.
+- **Order.** The list is newest first. Each browser can choose "New and waiting first" instead: entries of the last three days that are new, are goal briefings, or are started ideas that need the owner (not sent, answered, stopped or failed). The rest follows, newest first. Ideas stay in their categories, and search results are always newest first. An entry that was only new moves back the next time the tab is opened.
 - **Turning the feed off** stops new updates, also from a review under way. What was there stays. Reflections, skills and ideas go on. So do goal briefings, because Zorro uses them elsewhere: they show up in the feed once it is on again.
 - **Whose words count.** A review reads the main chat only, never a side thread, and leaves out messages the owner deleted, hid from Zorro or took back ("forget that"), as well as Zorro's answers to them.
 - **Removed later.** Entries that rest on a message the owner has deleted or hidden since are neither shown nor given to a model, and neither are earlier versions that do. They stay stored, and return when a hidden message is shown again. An entry that quotes only Zorro's answer goes when that answer is removed as well.
@@ -51,6 +53,7 @@ The runs are kept in `zorro.ideas`. Removing an idea removes its run as well, bu
 | `POST /intelligence/brief` | `{text}`, up to 2000 characters, empty to clear | `{brief}` |
 | `POST /intelligence/heart` | `{id, hearted}` | `{id, hearted}` |
 | `POST /intelligence/dismiss` | `{id, dismissed}` | `{id, dismissed}` |
+| `POST /intelligence/discuss` | `{id, discussed}`, whether a talk about it was worth it | `{id, discussed}` |
 
 These POST routes need the content type `application/json`.
 

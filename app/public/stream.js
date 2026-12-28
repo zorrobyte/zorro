@@ -47,14 +47,17 @@
 .zstream button.zs-open{all:unset;cursor:pointer;overflow-wrap:anywhere}
 .zstream button.zs-open::after{content:"";position:absolute;inset:0;border-radius:14px}
 .zstream button.zs-open:focus-visible::after{outline:2px solid var(--accent);outline-offset:-2px}
-.zstream .zs-side,.zstream .zs-run{position:relative}
+.zstream .zs-side,.zstream .zs-run,.zstream .zs-talk{position:relative}
 .zstream .zs-side{display:flex;flex:none;margin:-4px -6px 0 0}
 .zstream .zs-heart[aria-pressed=true]{color:var(--zs-heart)}
 .zstream .zs-actions,.zstream .zs-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .zstream .zs-actions{margin-top:10px}
 .zstream .zs-filters{margin:4px 0 0}
 .zstream .zs-actions>button:not(.icon),.zstream .zs-filters button,.zstream .zs-gone button{margin:0;min-height:36px;padding:6px 14px;border-radius:999px}
-.zstream .zs-filters button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.zstream .zs-filters button[aria-pressed=true],.zstream .zs-talk button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.zstream .zs-sort{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:0;font-size:13px}
+.zstream .zs-sort select{margin:0;min-height:36px;padding:4px 10px}
+.zstream .zs-why{color:var(--dim);font-size:14px}
 .zstream .zs-from{margin:6px 0 0}
 .zstream .zs-from>summary{font-size:13px}
 .zstream .zs-source{margin:10px 0}
@@ -81,7 +84,7 @@
 .zstream dialog form{margin:0;padding:0;border:0;background:none}
 .zstream dialog .zs-cta{position:sticky;bottom:-24px;margin:20px -24px -24px;padding:14px 24px;border-top:1px solid var(--line);background:var(--paper)}
 @media(max-width:720px){.zstream dialog{padding:18px}.zstream dialog .zs-cta{bottom:-18px;margin:18px -18px -18px;padding:12px 18px}}
-@media(pointer:coarse){.zstream .zs-actions>button:not(.icon),.zstream .zs-filters button,.zstream .zs-gone button,.zstream .zs-start .zs-actions>a{min-height:44px}}
+@media(pointer:coarse){.zstream .zs-actions>button:not(.icon),.zstream .zs-filters button,.zstream .zs-gone button,.zstream .zs-start .zs-actions>a,.zstream .zs-sort select{min-height:44px}}
 ${Object.entries(LOOKS)
   .map(([name, [colour]]) => `.zs-${name}{--zs-look:${colour}}`)
   .join("\n")}`;
@@ -199,15 +202,25 @@ ${Object.entries(LOOKS)
     location.assign("/");
   }
   const CAREFULLY = "Tell me what you would do first, and ask before you change or send anything.";
-  const discussText = ({ title, text }) => `Let's talk about "${title}":\n\n${text}\n\n`;
+  /** A model wrote these paragraphs. As a quotation they do not count as the owner's own words in a later review. */
+  const quoted = (paragraphs) =>
+    paragraphs
+      .join("\n\n")
+      .split("\n")
+      .map((line) => `> ${line}`.trimEnd())
+      .join("\n");
+  /** The pages an entry cites, so that the talk can go back to them. Links to this site mean nothing to Zorro. */
+  const cited = ({ sources }) => {
+    const pages = sources.map(({ href }) => href).filter((href) => href?.startsWith("https://"));
+    return [...new Set(pages)].slice(0, 3).map((href) => `Source: ${href}`);
+  };
+  const discussText = (item) =>
+    `Let's talk about "${item.title}":\n\n${quoted([item.text, ...cited(item)])}\n\n`;
   const doText = ({ title, text }) => `Let's act on "${title}":\n\n${text}\n\n${CAREFULLY}`;
-  const ideaText = ({ title, text, includes }) =>
-    [
-      `I'd like to try this idea: ${title}`,
-      text,
-      ...(includes.length ? [includes.map((entry) => `- ${entry}`).join("\n")] : []),
-      CAREFULLY,
-    ].join("\n\n");
+  const ideaText = ({ title, text, includes }) => {
+    const list = includes.map((entry) => `- ${entry}`).join("\n");
+    return [`I'd like to try this idea: ${title}`, quoted([text, ...(list ? [list] : [])]), CAREFULLY].join("\n\n");
+  };
 
   /** An answer in the chat is Zorro's word. Only the owner can tell whether the work was really done. */
   const progress = {
@@ -243,6 +256,47 @@ ${Object.entries(LOOKS)
     if (failure && item.run.state === "prepared") throw failure;
   }
 
+  /** What only this browser remembers. Without storage it forgets, and everything else works the same. */
+  function recall(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+  function keep(key, value) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      // Storage is blocked.
+    }
+  }
+
+  /** The ids of entries opened in the chat from this browser. It says nothing about whether a message was sent. */
+  const OPENED = "zorro:stream:opened";
+  function openedHere() {
+    try {
+      const ids = JSON.parse(recall(OPENED));
+      return Array.isArray(ids) ? ids : [];
+    } catch {
+      return [];
+    }
+  }
+  const setOpened = (id) => keep(OPENED, JSON.stringify([...new Set([...openedHere(), id])].slice(-50)));
+
+  const SORT = "zorro:stream:sort";
+  const sorts = { newest: "Newest first", attention: "New and waiting first" };
+  const RECENT = 3 * 86_400_000;
+  /** A briefing suggests a next step, and a started idea that Zorro is done with needs the owner's word. */
+  const isWaiting = ({ kind, run }) => kind === "briefing" || (Boolean(run) && !isActive(run));
+  /** The server lists the newest first, and both parts keep that order. */
+  function arrange(items, sort) {
+    if (sort !== "attention") return items;
+    const since = Date.now() - RECENT;
+    const isFirst = (item) => item.at >= since && (item.unread || isWaiting(item));
+    return [...items.filter(isFirst), ...items.filter((item) => !isFirst(item))];
+  }
+
   /** Set once this browser is done with "Getting started": the owner dismissed it, or their feed had an entry. */
   const STARTED = "zorro:feed:started";
   function isStarted() {
@@ -252,13 +306,7 @@ ${Object.entries(LOOKS)
       return true; // A dismissal could not be kept here, and the group would come back every time.
     }
   }
-  function setStarted() {
-    try {
-      localStorage.setItem(STARTED, "1");
-    } catch {
-      // Storage is blocked, so the group is not shown either.
-    }
-  }
+  const setStarted = () => keep(STARTED, "1");
 
   function styles() {
     if (document.getElementById("zorro-stream-style")) return;
@@ -418,6 +466,38 @@ ${Object.entries(LOOKS)
       show();
     }
 
+    /** Where each entry asks whether talking about it was worth it, by id. */
+    const asks = new Map();
+    /** Hands an entry to the chat box, and from then on offers to say how the talk was. */
+    function discuss(item, text) {
+      const block = asks.get(item.id);
+      if (block) {
+        setOpened(item.id);
+        block.hidden = false;
+      }
+      return draft(text);
+    }
+    /** Opening the chat is no opinion, so nothing is stored for reviews before the owner presses this. */
+    function feedback(parent, item) {
+      if (item.kind === "briefing") return; // Reviews learn from updates and ideas only.
+      const block = node(parent, "div", undefined, "zs-actions zs-talk");
+      block.hidden = !item.discussed && !openedHere().includes(item.id);
+      asks.set(item.id, block);
+      const note = node(block, "small");
+      const el = button(block, "Worth discussing", async () => {
+        const wanted = { id: item.id, discussed: !item.discussed };
+        ({ discussed: item.discussed } = await api("/intelligence/discuss", wanted));
+        show();
+      });
+      const show = () => {
+        note.textContent = item.discussed
+          ? "Later reviews take this into account."
+          : "You opened this in the chat. If you talked about it, was it worth it?";
+        el.setAttribute("aria-pressed", String(Boolean(item.discussed)));
+      };
+      show();
+    }
+
     /** Where an update comes from, folded to one line. */
     function provenance(parent, item) {
       const block = node(parent, "details", undefined, "zs-from");
@@ -428,7 +508,6 @@ ${Object.entries(LOOKS)
         node(summary, "span", " · ");
         time(summary, newest);
       }
-      if (item.reason) node(block, "p", `Why you see this: ${item.reason}`);
       sources(block, item);
       versions(block, item);
     }
@@ -612,7 +691,7 @@ ${Object.entries(LOOKS)
         );
       button(actions, "Use this idea", () => {
         dialog.close();
-        return draft(ideaText(item));
+        return discuss(item, ideaText(item));
       });
       button(actions, "Close", () => dialog.close());
       dialog.onclick = (event) => {
@@ -638,12 +717,13 @@ ${Object.entries(LOOKS)
       time(node(parent, "small", `${item.unread ? "New · " : ""}${kinds[item.kind]} · `), item.at);
       node(parent, "h2", item.title);
       prose(parent, item.text);
+      if (item.reason) node(parent, "p", `Why you see this: ${item.reason}`, "zs-why");
       const actions = node(parent, "div", undefined, "zs-actions");
       // A briefing on a goal suggests what to do next, and an update is something to talk about.
       const main =
         item.kind === "briefing"
           ? button(actions, "Let's do it", () => draft(doText(item)), "main")
-          : button(actions, "Discuss", () => draft(discussText(item)), "main");
+          : button(actions, "Discuss", () => discuss(item, discussText(item)), "main");
       if (item.kind !== "briefing") main.setAttribute("aria-label", "Discuss in chat");
       heart(actions, item);
       provenance(parent, item);
@@ -677,10 +757,31 @@ ${Object.entries(LOOKS)
       const mark = () => {
         for (const { key, chip } of chips) chip.setAttribute("aria-pressed", String(key === selected));
       };
+      let sort = "newest";
+      let sorter;
+      // Search results stay newest first.
+      if (items.length > 1 && !found) {
+        if (recall(SORT) === "attention") sort = "attention";
+        sorter = node(body, "label", "Order", "zs-sort");
+        const choice = node(sorter, "select");
+        for (const [value, label] of Object.entries(sorts)) node(choice, "option", label).value = value;
+        choice.value = sort;
+        choice.onchange = () => {
+          sort = choice.value;
+          keep(SORT, sort);
+          // Moved and not drawn again, so that an open part or an undo button stays as it is.
+          for (const item of arrange(items, sort)) {
+            const slot = slots.get(item.id);
+            if (slot) placeOf(item).append(slot.el);
+          }
+        };
+      }
       const list = node(body, "div", undefined, "zs-list");
+      const placeOf = (item) => groups.get(categoryOf(item)) ?? list;
       const refresh = () => {
         if (!slots.size) {
           filters?.remove();
+          sorter?.remove();
           list.replaceChildren();
           empty(list, found);
           return;
@@ -732,7 +833,9 @@ ${Object.entries(LOOKS)
         const menu = node(parent, "details", undefined, "menu");
         node(menu, "summary", "⋯").setAttribute("aria-label", `More for ${item.title}`);
         const choices = node(menu, "div");
-        if (item.kind === "briefing") button(choices, "Discuss in chat", () => draft(discussText(item)));
+        // An update has this as its main button.
+        if (item.kind !== "feed")
+          button(choices, "Discuss in chat", () => discuss(item, discussText(item)));
         const setDismissed = (dismissed) => api("/intelligence/dismiss", { id: item.id, dismissed });
         button(choices, "Dismiss", async () => {
           await setDismissed(true);
@@ -767,6 +870,7 @@ ${Object.entries(LOOKS)
           await setCompleted(true);
           fold(el, item, `Retired “${item.title}”`, () => setCompleted(false));
         });
+        feedback(text, item);
         const side = node(card, "div", undefined, "zs-side");
         if (isIdea) heart(side, item);
         overflow(side, el, item);
@@ -780,8 +884,8 @@ ${Object.entries(LOOKS)
         node(group, "h2", categories[key]);
         groups.set(key, group);
       }
-      for (const item of items) {
-        const el = node(groups.get(categoryOf(item)) ?? list, "div");
+      for (const item of arrange(items, sort)) {
+        const el = node(placeOf(item), "div");
         slots.set(item.id, { el, item });
         fill(el, item);
       }

@@ -1,6 +1,7 @@
 /**
- * What the owner sees of the library as Feed and Ideas, and what they said about it: the feed brief, hearts and
- * dismissals. Opinions refer to entries by id and never copy their text, so removing an entry leaves nothing behind.
+ * What the owner sees of the library as Feed and Ideas, and what they said about it: the feed brief, hearts, dismissals
+ * and what was worth discussing. Opinions refer to entries by id and never copy their text or a conversation, so
+ * removing an entry leaves nothing behind.
  */
 import { defineDoc, type Tx } from "@earendil-works/pi-durable";
 import { readJson, sendJson } from "../../src/http.ts";
@@ -9,7 +10,18 @@ import { hasSecret } from "../memory/screen.ts";
 import { type IdeaDetail, type Item, isItemId, type Kind, type Source } from "./evidence.ts";
 import type { RunView } from "./ideas.ts";
 
-export type Mark = { heartedAt?: number; dismissedAt?: number };
+export type Mark = {
+  heartedAt?: number;
+  dismissedAt?: number;
+  /** When the owner said that talking about it was worth it. Opening it in the chat never sets this. */
+  discussedAt?: number;
+};
+/** What the owner can say about an entry, and where it is kept. */
+const fields = {
+  hearted: "heartedAt",
+  dismissed: "dismissedAt",
+  discussed: "discussedAt",
+} as const satisfies Record<string, keyof Mark>;
 type Marks = Readonly<Record<string, Mark>>;
 type Brief = { text: string; updatedAt: number };
 
@@ -44,14 +56,24 @@ export function isDismissed(item: Pick<Item, "id" | "kind" | "at">, marks: Marks
   return at !== undefined && (item.kind === "idea" || item.at <= at);
 }
 
-/** The owner's latest opinions on feed entries and ideas, for the next review to learn from. */
+/** The strongest thing the owner said about an entry. A dismissal outweighs a heart, and a heart a discussion. */
+function opinionOf({ heartedAt, dismissedAt, discussedAt }: Mark) {
+  if (dismissedAt !== undefined) return { at: dismissedAt, owner: "dismissed" };
+  if (heartedAt !== undefined) return { at: heartedAt, owner: "liked" };
+  return discussedAt === undefined ? undefined : { at: discussedAt, owner: "worth discussing" };
+}
+
+/**
+ * The owner's latest opinions on feed entries and ideas, for the next review to learn from. Only what they said counts:
+ * neither having seen an entry nor having opened it in the chat is an opinion.
+ */
 export function opinions(items: Readonly<Record<string, Item>>, marks: Marks) {
   return Object.entries(marks)
-    .flatMap(([id, { heartedAt, dismissedAt }]) => {
+    .flatMap(([id, mark]) => {
       const item = items[id];
-      const at = dismissedAt ?? heartedAt;
-      if (!item || at === undefined || (item.kind !== "feed" && item.kind !== "idea")) return [];
-      return [{ item, at, owner: dismissedAt === undefined ? "liked" : "dismissed" }];
+      const opinion = opinionOf(mark);
+      if (!item || !opinion || (item.kind !== "feed" && item.kind !== "idea")) return [];
+      return [{ item, ...opinion }];
     })
     .sort((a, b) => b.at - a.at)
     .slice(0, 20)
@@ -72,6 +94,9 @@ type EntryView = {
   /** Why the owner gets to see this, in the reviewer's words. */
   reason?: string;
   hearted: boolean;
+  /** Whether the owner said that talking about it was worth it. */
+  discussed: boolean;
+  /** Newer than the newest entry of this tab when it was last opened. No entry has a record of its own. */
   unread: boolean;
   sources: SourceView[];
   previous: { text: string; at: number }[];
@@ -103,6 +128,7 @@ export function entryView(item: Item, marks: Marks, seen = 0): FeedEntry | IdeaE
     at,
     ...(reason ? { reason } : {}),
     hearted: marks[id]?.heartedAt !== undefined,
+    discussed: marks[id]?.discussedAt !== undefined,
     unread: at > seen,
     sources: item.sources.map(sourceView),
     previous: (item.previous ?? []).map((old) => ({ text: old.text, at: old.at })),
@@ -136,7 +162,7 @@ export const refuse = (error: string, status = 400) => sendJson({ error }, statu
 
 export function streamRoutes(zorro: Zorro, library: LibraryAccess): NonNullable<PluginParts["routes"]> {
   /** Sets or clears one opinion on an entry. The body is `{id, [field]: boolean}`. */
-  const marking = (field: "hearted" | "dismissed") => async (request: Request) => {
+  const marking = (field: keyof typeof fields) => async (request: Request) => {
     const body = await readJson(request, 1000);
     const id = body?.id;
     const on = body?.[field];
@@ -146,7 +172,7 @@ export function streamRoutes(zorro: Zorro, library: LibraryAccess): NonNullable<
       if (!item || !isShown(item)) return false;
       const { marks } = await tx.doc(Stream);
       const mark: Mark = { ...marks[id] };
-      const key = field === "hearted" ? "heartedAt" : "dismissedAt";
+      const key = fields[field];
       if (on) mark[key] = Date.now();
       else delete mark[key];
       if (Object.keys(mark).length) marks[id] = mark;
@@ -215,6 +241,7 @@ export function streamRoutes(zorro: Zorro, library: LibraryAccess): NonNullable<
     },
     "POST /intelligence/heart": marking("hearted"),
     "POST /intelligence/dismiss": marking("dismissed"),
+    "POST /intelligence/discuss": marking("discussed"),
     "POST /intelligence/brief": async (request) => {
       const body = await readJson(request, BRIEF_LIMIT * 8);
       if (typeof body?.text !== "string") return refuse("Invalid request.");

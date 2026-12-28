@@ -16,6 +16,7 @@ import {
   isDismissed,
   Stream,
 } from "../plugins/intelligence/stream.ts";
+import { ownWords } from "../plugins/memory/screen.ts";
 import type { Config } from "../src/config.ts";
 import { openZorro } from "../src/kernel.ts";
 
@@ -370,7 +371,16 @@ type Sent = { path: string; body: unknown };
 async function show(
   tab: string,
   page: Partial<Page<unknown>> | undefined,
-  { chat = true, answers = {} }: { chat?: boolean; answers?: Record<string, unknown> } = {},
+  {
+    chat = true,
+    answers = {},
+    local,
+  }: {
+    chat?: boolean;
+    answers?: Record<string, unknown>;
+    /** What the browser keeps. Without it storage is blocked. */
+    local?: Record<string, string>;
+  } = {},
 ) {
   const root = new Element("section");
   const head = new Element("head");
@@ -400,6 +410,12 @@ async function show(
     sessionStorage: {
       setItem: (key: string, value: string) => {
         stored[key] = value;
+      },
+    },
+    localStorage: local && {
+      getItem: (key: string) => local[key] ?? null,
+      setItem: (key: string, value: string) => {
+        local[key] = value;
       },
     },
     confirm: () => true,
@@ -851,6 +867,134 @@ test("without the chat box on the page, the draft waits for the chat to open", a
   assert.match(stored["zorro:draft"]!, /Entry 1/);
   assert.deepEqual(visited, ["/"]);
   assert.deepEqual(sent, []);
+});
+
+test("the chat gets an entry as a quotation with its pages, so it is not taken for the owner's words", async () => {
+  const sources = [
+    { label: "example.org", href: "https://example.org/a", quote: "a" },
+    { label: "example.org", href: "https://example.org/a", quote: "b" },
+    { label: "You, in chat", href: "/#thread/main/message/4", quote: "c" },
+  ];
+  const text = "First line\n\nSecond line";
+  const feed = await show("feed", { items: [entry("1", { text, sources })] });
+  await feed.press("Discuss in chat");
+  assert.equal(
+    feed.drafts[0],
+    `Let's talk about "Entry 1":\n\n> First line\n>\n> Second line\n>\n> Source: https://example.org/a\n\n`,
+  );
+  const own = ownWords(`${feed.drafts[0]}I agree.`);
+  assert.match(own, /I agree\./);
+  assert.doesNotMatch(own, /First|Second|example/);
+
+  const ideas = await show("ideas", { items: [offer("1", "home")] });
+  await ideas.press("Discuss in chat");
+  await ideas.press("View idea: Entry 1");
+  await ideas.press("Use this idea", ideas.root.all("dialog")[0]);
+  assert.match(ideas.drafts[0]!, /^Let's talk about "Entry 1":\n\n> Text 1\n\n$/);
+  assert.match(ideas.drafts[1]!, /^I'd like to try this idea: Entry 1\n\n> Text 1\n>\n> - A list\n\nTell me/);
+  assert.doesNotMatch(ownWords(ideas.drafts[1]!), /Text 1|A list/);
+  assert.deepEqual([feed.sent, ideas.sent], [[], []]);
+});
+
+test("opening an entry in the chat is no opinion, but lets the owner say that the talk was worth it", async () => {
+  const NAME = "Worth discussing";
+  const local: Record<string, string> = {};
+  const page = { items: [entry("1"), entry("2"), entry("3", { kind: "briefing" })] };
+  const first = await show("feed", page, { local });
+  const offered = ({ root }: typeof first) =>
+    root.all("article").map((article) => article.all("button").some(({ text }) => text === NAME));
+  assert.deepEqual(offered(first), [false, false, false]);
+  const [article, , briefing] = first.root.all("article");
+  await first.press("Discuss in chat", article);
+  await first.press("Discuss in chat", briefing);
+  assert.equal(first.drafts.length, 2);
+  // Nothing reviews could learn from is stored. Reviews do not learn from opinions on briefings.
+  assert.deepEqual(first.sent, []);
+  assert.deepEqual(offered(first), [true, false, false]);
+
+  // This browser still offers it later, and another one does not know.
+  const later = await show("feed", page, { local });
+  assert.deepEqual(offered(later), [true, false, false]);
+  assert.deepEqual(offered(await show("feed", page, { local: {} })), [false, false, false]);
+  assert.match(later.root.all("article")[0]!.textContent, /If you talked about it, was it worth it\?/);
+  const pressed = () => later.find(NAME)["aria-pressed"];
+  assert.equal(pressed(), "false");
+  await later.press(NAME);
+  assert.equal(pressed(), "true");
+  await later.press(NAME);
+  assert.equal(pressed(), "false");
+  assert.deepEqual(later.sent, [
+    { path: "/intelligence/discuss", body: { id: "1", discussed: true } },
+    { path: "/intelligence/discuss", body: { id: "1", discussed: false } },
+  ]);
+
+  // What was said counts on every device, also where storage is blocked.
+  const elsewhere = await show("ideas", { items: [{ ...offer("1", "home"), discussed: true }] });
+  assert.equal(elsewhere.find(NAME)["aria-pressed"], "true");
+});
+
+test("this browser can list what is new or waiting first, for three days, and the rest newest first", async () => {
+  const hour = 3_600_000;
+  const now = Date.now();
+  const items = [
+    entry("1", { at: now - hour }),
+    entry("2", { at: now - 24 * hour, kind: "briefing" }),
+    entry("3", { at: now - 71 * hour, unread: true }),
+    entry("4", { at: now - 73 * hour, unread: true }),
+    entry("5", { at: now - 96 * hour, kind: "briefing" }),
+  ];
+  const plain = ["Entry 1", "Entry 2", "Entry 3", "Entry 4", "Entry 5"];
+  const sorted = ["Entry 2", "Entry 3", "Entry 1", "Entry 4", "Entry 5"];
+  const local: Record<string, string> = {};
+  const choose = ({ root }: Awaited<ReturnType<typeof show>>, value: string) => {
+    const select = root.all("select")[0]!;
+    select.value = value;
+    (select.onchange as () => void)();
+  };
+
+  const first = await show("feed", { items }, { local });
+  assert.equal(first.root.all("select")[0]!.value, "newest");
+  assert.deepEqual(first.headings(), plain);
+  await first.press("Dismiss", first.root.all("article")[1]);
+  choose(first, "attention");
+  assert.deepEqual(first.headings(), ["Entry 3", "Entry 1", "Entry 4", "Entry 5"]);
+  assert.match(first.root.all("article")[0]!.textContent, /Dismissed “Entry 2”/);
+  await first.press("Undo");
+  assert.deepEqual(first.headings(), sorted);
+
+  assert.deepEqual((await show("feed", { items }, { local })).headings(), sorted);
+  assert.deepEqual((await show("feed", { items }, { local: {} })).headings(), plain);
+  const blocked = await show("feed", { items });
+  choose(blocked, "attention");
+  assert.deepEqual(blocked.headings(), sorted);
+  choose(first, "newest");
+  assert.deepEqual(first.headings(), plain);
+  assert.deepEqual((await show("feed", { items }, { local })).headings(), plain);
+
+  // Nothing new and nothing waiting: the order has nothing to go by and stays as it was.
+  const seen = [entry("1", { at: now }), entry("2", { at: now - hour })];
+  const quiet = await show("feed", { items: seen });
+  choose(quiet, "attention");
+  assert.deepEqual(quiet.headings(), ["Entry 1", "Entry 2"]);
+  assert.equal((await show("feed", { items: [entry("1")] })).root.all("select").length, 0);
+});
+
+test("ideas wait for the owner once Zorro is done with them, and stay in their category", async () => {
+  const run = (state: string) => ({ request: "r", state, startedAt: 1, completed: false });
+  const { ideas, headings } = await show(
+    "ideas",
+    {
+      items: [
+        offer("1", "home"),
+        { ...offer("2", "home"), run: run("working") },
+        { ...offer("3", "home"), run: run("answered") },
+        { ...offer("4", "learning"), run: run("failed") },
+      ],
+    },
+    { local: { "zorro:stream:sort": "attention" } },
+  );
+  assert.deepEqual(headings(), ["Learning", "Home"]);
+  assert.deepEqual(ideas(), ["Entry 4", "Entry 3", "Entry 1", "Entry 2"]);
 });
 
 test("a missing plugin and an unknown tab are reported to the desk", async () => {
