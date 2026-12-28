@@ -325,6 +325,76 @@ test("the chat counts all approvals, or only local actions without the inbox", o
   clean();
 });
 
+test("goal execution is opt-in and stays paused when a goal reopens on mobile", options, async (t) => {
+  const title = "Compare solar bids";
+  const step = "List the quotes on file.";
+  const instruction = "Make a comparison of the warranties.";
+  const result = "The two warranties have the same term.";
+  const { clean, context, openChat, origin, page } = await fixture(t, { [instruction]: result });
+  await openChat();
+  await page.goto(`${origin}/desk#goals`);
+  await page.getByLabel("Title", { exact: true }).fill(title);
+  await page.getByLabel("Next step", { exact: true }).fill(step);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("button", { name: title, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: title });
+  const button = (name: string) => dialog.getByRole("button", { name, exact: true });
+  const tasks = async () => {
+    const response = await context.request.get(`${origin}/tasks/data`);
+    assert.equal(response.status(), 200);
+    return (await response.json()).tasks;
+  };
+  await dialog.getByText("Schedule goal execution", { exact: true }).click();
+  const work = dialog.getByLabel("What should Zorro do?");
+  const cadence = dialog.getByRole("combobox", { name: "Schedule", exact: true });
+  assert.equal(await work.inputValue(), step);
+  assert.equal(await cadence.inputValue(), "0 9 * * 1");
+  await work.fill(instruction);
+  // Pick a month well in the future so only Run now can trigger this task during the test.
+  const cron = `0 9 1 ${((new Date().getUTCMonth() + 6) % 12) + 1} *`;
+  await cadence.selectOption("custom");
+  await dialog.getByLabel("Cron expression").fill(cron);
+  assert.deepEqual(await tasks(), []);
+  await button("Enable goal execution").click();
+  const focused = dialog.locator("h3:focus", { hasText: "Goal execution" });
+  await focused.waitFor();
+  await button("Run now").click();
+  await focused.waitFor();
+  await dialog.getByText("Recent execution runs", { exact: true }).click();
+  await page.waitForFunction(
+    async () => {
+      const { tasks } = await (await fetch("/tasks/data")).json();
+      return tasks[0]?.runs[0]?.outcome === "done";
+    },
+    undefined,
+    { polling: 200 },
+  );
+  await button("Refresh runs").click();
+  await dialog.getByText(result, { exact: true }).waitFor();
+  await button("Pause execution").click();
+  await button("Resume execution").waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await dialog.getByText("Edit execution settings", { exact: true }).click();
+  assert.equal(await work.inputValue(), instruction);
+  assert.equal(await dialog.getByLabel("Cron expression").inputValue(), cron);
+  assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  await button("Resume execution").click();
+  await button("Pause execution").waitFor();
+  await button("Complete").click();
+  await button("Reopen").click();
+  await button("Resume execution").waitFor();
+  assert.equal(await button("Run now").count(), 0);
+  const saved = await tasks();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].runs.length, 1);
+  assert.equal(saved[0].runs[0].outcome, "done");
+  assert.equal(saved[0].state, "paused");
+  await page.keyboard.press("Escape");
+  await page.locator("article button.open:focus", { hasText: title }).waitFor();
+  clean();
+});
+
 test("desk tabs load, a new goal and file are kept, and old desk links still work", options, async (t) => {
   const { clean, openChat, origin, page } = await fixture(t);
   await openChat();
