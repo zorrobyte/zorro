@@ -1,14 +1,14 @@
 /** Restores a Zorro Home from a backup made by backup.ts. An existing home is moved aside, never deleted. */
-import { mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { parse } from "yaml";
 import {
   assertCopied,
   checkDatabase,
   contains,
   defaultHome,
   lockHome,
-  PLATFORM,
   placeOf,
   RecoveryError,
   runAsProgram,
@@ -18,6 +18,27 @@ import {
   verifyBackup,
 } from "./backup.ts";
 
+/**
+ * The settings in config.yaml that name a path or a service on the computer they were written for. Only their names:
+ * a value could be private. This is advice, so a file that cannot be read is not an error.
+ */
+async function hostSettings(home: string): Promise<string[]> {
+  const found: string[] = [];
+  const visit = (value: unknown, name: string) => {
+    if (typeof value === "string") {
+      const local = /^https?:\/\/(localhost|127\.[\d.]+|\[::1\])([:/]|$)/i.test(value);
+      if (local || isAbsolute(value) || value.startsWith("~/")) found.push(name);
+    } else if (value !== null && typeof value === "object")
+      for (const [key, item] of Object.entries(value)) visit(item, name ? `${name}.${key}` : key);
+  };
+  try {
+    visit(parse(await readFile(join(home, "config.yaml"), "utf8")), "");
+  } catch {
+    return [];
+  }
+  return found;
+}
+
 export async function restoreBackup(options: {
   from: string;
   home: string;
@@ -25,8 +46,8 @@ export async function restoreBackup(options: {
   digest?: string;
   /** Move an existing home aside and put the backup in its place. */
   replace?: boolean;
-  /** Restore Hindsight's PostgreSQL files on another kind of system, where they may not work. */
-  anyPlatform?: boolean;
+  /** The backup is a portable one, and the operator knows that it is not complete. */
+  portable?: boolean;
 }) {
   const home = await placeOf(options.home);
   const existing = await statOf(home);
@@ -40,23 +61,21 @@ export async function restoreBackup(options: {
   const from = await placeOf(options.from);
   if (contains(from, home) || contains(home, from))
     throw new RecoveryError("The backup and the restored home must not be inside each other.");
-  const checkIdle = async () => (await lockHome(home, { damaged: true })).release();
-  if (occupied) await checkIdle();
 
-  const { root, manifest } = await verifyBackup(from, options.digest);
-  if (
-    manifest.platform !== PLATFORM &&
-    !options.anyPlatform &&
-    manifest.entries.some(({ path }) => path.startsWith("hindsight/"))
-  )
-    throw new RecoveryError(
-      `Hindsight's memory was stored on ${manifest.platform} and this is ${PLATFORM}. PostgreSQL files do not move between the two. See deploy/recovery.md before using --any-platform.`,
-    );
-
-  // Next to the home, so that the last step is a rename on one file system.
-  let stage: string | undefined = await mkdtemp(`${home}.restore-`);
-  let previous: string | undefined;
+  // Held until the new home is in place, so that neither Zorro nor a second restore can get in between.
+  const lock = occupied ? await lockHome(home, { damaged: true }) : undefined;
+  let stage: string | undefined;
   try {
+    const { root, manifest } = await verifyBackup(from, options.digest);
+    if (manifest.portable && !options.portable)
+      throw new RecoveryError(
+        "This is a portable backup. It is not complete: it has no browser profile, service env files or logs. Use --portable to restore it, and see deploy/recovery.md for the rest.",
+      );
+    if (!manifest.portable && options.portable)
+      throw new RecoveryError("This is a complete backup, not a portable one. Restore without --portable.");
+
+    // Next to the home, so that the last step is a rename on one file system.
+    stage = await mkdtemp(`${home}.restore-`);
     for (const entry of manifest.entries) {
       const target = join(stage, entry.path);
       if (entry.kind === "folder") await mkdir(target, { mode: 0o700 });
@@ -69,11 +88,15 @@ export async function restoreBackup(options: {
       if (entry.kind === "folder") await syncFolder(join(stage, entry.path));
     await syncFolder(stage);
 
-    if (occupied) {
-      await checkIdle();
-      previous = `${home}.before-restore-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-      if (await statOf(previous)) throw new RecoveryError(`${previous} already exists.`);
-      await rename(home, previous);
+    let previous: string | undefined;
+    if (lock) {
+      await lock.checkUnused();
+      const aside = `${home}.before-restore-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+      if (await statOf(aside)) throw new RecoveryError(`${aside} already exists.`);
+      // SQLite removes its side files by name when it closes, and soon that name belongs to the new home.
+      lock.unlock();
+      await rename(home, aside);
+      previous = aside;
     }
     try {
       // This replaces an empty folder, and fails if anything has appeared in it.
@@ -87,14 +110,15 @@ export async function restoreBackup(options: {
     }
     stage = undefined;
     await syncFolder(dirname(home));
-    return { home, previous, manifest };
+    return { home, previous, manifest, check: manifest.portable ? await hostSettings(home) : [] };
   } finally {
+    lock?.release();
     if (stage) await rm(stage, { recursive: true, force: true });
   }
 }
 
 const USAGE = `Usage:
-  node scripts/restore.ts --from FOLDER [--home FOLDER] [--digest SHA256] [--replace] [--any-platform]`;
+  node scripts/restore.ts --from FOLDER [--home FOLDER] [--digest SHA256] [--replace] [--portable]`;
 
 await runAsProgram(import.meta.url, async () => {
   const { values } = parseArgs({
@@ -103,18 +127,24 @@ await runAsProgram(import.meta.url, async () => {
       home: { type: "string" },
       digest: { type: "string" },
       replace: { type: "boolean" },
-      "any-platform": { type: "boolean" },
+      portable: { type: "boolean" },
     },
   });
   if (!values.from) throw new RecoveryError(USAGE);
-  const { home, previous, manifest } = await restoreBackup({
+  const { home, previous, manifest, check } = await restoreBackup({
     from: values.from,
     home: values.home ?? defaultHome(),
     digest: values.digest,
     replace: values.replace,
-    anyPlatform: values["any-platform"],
+    portable: values.portable,
   });
   console.log(`Restored the backup of ${manifest.createdAt} to ${home}`);
   if (previous) console.log(`The previous home is at ${previous}`);
-  for (const path of manifest.skipped) console.log(`Not in the backup: ${JSON.stringify(path)}`);
+  for (const path of [...manifest.skipped, ...(manifest.omitted ?? [])])
+    console.log(`Not in the backup: ${JSON.stringify(path)}`);
+  for (const name of check) console.log(`Check for this computer in config.yaml: ${JSON.stringify(name)}`);
+  if (manifest.portable)
+    console.log(
+      "Do not start Zorro yet. Pending tasks, schedules and approvals go on at the first start, so be sure that you checked them on the old host. Write secrets.env again first, see deploy/recovery.md.",
+    );
 });

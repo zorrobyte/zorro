@@ -2,7 +2,9 @@
 
 Run the backend and the app as two services on one always-on Linux or macOS machine, under your ordinary user account. First follow [First start](../README.md#first-start), so that `~/.zorro/config.yaml` and `~/.zorro/secrets.env` exist and Zorro has worked once in a terminal. Stop that copy before you go on.
 
-These instructions assume the project is in `~/zorro`. Install what it needs to run:
+To bring only the program to a Linux host, as one checked archive, follow [linux.md](linux.md) and come back here for the services.
+
+These instructions assume the project is in `~/zorro`, which can also be a link to a release. Install what it needs to run:
 
 ```sh
 cd ~/zorro
@@ -23,7 +25,7 @@ If you change `port` in `config.yaml`, set `ZORRO_BACKEND_PORT` in `app.env` to 
 
 ## Linux (systemd)
 
-The units look for `node` and `uvx` in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. If yours are elsewhere, for example with nvm, set a full `PATH=` line in both `backend.env` and `app.env`.
+The units look for `node` in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. If yours is elsewhere, for example with nvm, set a full `PATH=` line in both `backend.env` and `app.env`.
 
 ```sh
 mkdir -p ~/.config/systemd/user
@@ -44,7 +46,7 @@ The last command keeps the services running after you log out and starts them at
 
 ## macOS (launchd)
 
-These commands write two launch agents. The shell fills in your home folder. The `PATH` covers Homebrew and `~/.local/bin`. Change it if `node` or `uvx` is elsewhere.
+These commands write two launch agents. The shell fills in your home folder. The `PATH` covers Homebrew and `~/.local/bin`. Change it if `node` is elsewhere.
 
 ```sh
 mkdir -p ~/Library/LaunchAgents
@@ -131,10 +133,16 @@ Use `zorro.app` in place of `zorro.backend` for the app.
 curl -fsS http://127.0.0.1:7800/health
 ```
 
-The answer `{"ok":true}` shows only that the backend is up. Then check the rest:
+The answer `{"ok":true}` shows only that the backend is up. Then let the [doctor](doctor.md) check the installation, in `~/zorro`:
+
+```sh
+node scripts/doctor.ts --check-model
+```
+
+`/status` in the app shows how the running parts are, and can ask the model server again. Then try the rest. Connected apps, channels and actions are off until you turn them on, see [What stays off](linux.md#what-stays-off-until-you-turn-it-on).
 
 1. Open the app and send a message. An answer shows that the model server works.
-2. Open `/knowledge`. If memory is offline, read `~/.zorro/hindsight.err.log`. The first start can take a while because it downloads Hindsight.
+2. Open `/knowledge`. Memory is part of the backend, so if it reports a problem, read the backend's log.
 3. If you use Composio, open `/connections` and `/channels`. Both show the last problem.
 4. If you turned on `mail`, open the Inbox tab of Zorro's panel. It reads Gmail each time and says what is missing.
 5. From another device, sign in, send a message and try the microphone. Browsers allow the microphone only on HTTPS or on the machine itself.
@@ -144,7 +152,6 @@ The automated tests use stand-ins for all outside services, so they do not repla
 | Symptom | Likely cause |
 | --- | --- |
 | "Zorro backend unavailable" | The backend is down, or `ZORRO_BACKEND_PORT` does not match `port` |
-| `Hindsight could not start: spawn uvx ENOENT` in the log | `uvx` is not in the service's `PATH` |
 | "Expected a configured model in provider/model format" | `model` names something that is not under `providers` |
 | 403 with an empty page | The address you opened is not `ZORRO_ORIGIN`, or the proxy changes the `Host` header. In remote mode localhost does not work either |
 | "Invalid origin" | The proxy or a script leaves out the `Origin` header |
@@ -163,13 +170,15 @@ The app must be behind a proxy that provides HTTPS and keeps the `Host` header. 
    ```
 
    The origin is the exact HTTPS address without a slash at the end. The key needs at least 32 characters.
-3. Set up the proxy to pass requests to `127.0.0.1:7802`. [Caddyfile.example](Caddyfile.example) does this for Caddy, streams answers without delay and allows large uploads. With another proxy, turn off response buffering and raise the upload limits in the same way.
+3. Set up the proxy to pass requests to `127.0.0.1:7802`. [Caddyfile.example](Caddyfile.example) does this for Caddy, streams answers without delay and allows large uploads. With another proxy, turn off response buffering and raise the upload limits in the same way. Everything that is not an upload can be up to 8 MiB, which is the backend's own limit.
 4. If Zorro's own browser is on, put the same `ZORRO_ORIGIN` line in `~/.zorro/backend.env`, so that the browser cannot reach the app.
 5. Restart the app, and the backend if you changed its file.
 
 A sign-in lasts seven days. Sessions are kept in memory, so restarting the app signs everyone out. To shut out all devices, change the key and restart the app. There is no limit on sign-in attempts, so use a random key and not a password.
 
-Only the app may be behind the proxy. The backend on 7800 and Hindsight on 7801 have no sign-in.
+Only the app may be behind the proxy. The backend on 7800 has no sign-in.
+
+Webhooks from outside do not get through the app: it wants a sign-in and drops their signature. Zorro polls its channels and needs none. If you want the optional Composio triggers, give them a proxy site of their own, as in [triggers.md](triggers.md#the-proxy).
 
 ### Browser, desktop and phone
 
@@ -182,26 +191,29 @@ The web client is hosted once, by the app, and every device opens the same addre
 
 ## Backups
 
-Stop both services first. A copy made while Zorro runs can be incomplete. `npm run backup` makes a checked backup and refuses while Zorro is running. See [Backup and restore](../README.md#backup-and-restore). A plain archive also works:
+Stop both services first. A copy made while Zorro runs can be incomplete. `npm run backup` makes a checked backup and refuses while Zorro is running. See [Backup and restore](../README.md#backup-and-restore). To move from a Mac to Linux, use a [portable backup](linux.md#bring-your-data-from-a-mac) instead. A plain archive also works:
 
 ```sh
 (umask 077 && tar -C ~ -czf ~/zorro-backup-$(date +%F).tgz .zorro)
 ```
 
-Start the services again afterwards. The archive holds your chats, files, facts and keys, so keep it private. If you use another `ZORRO_HOME`, archive that folder as well.
+Start the services again afterwards. The archive holds your chats, files, memory and keys, so keep it private. If you use another `ZORRO_HOME`, archive that folder as well.
 
 | In `~/.zorro` | Contents |
 | --- | --- |
-| `zorro.sqlite` and files beginning with that name | Chats, tasks, goals, approvals and records of files |
-| `media/`, `library/`, `workspace/`, `spaces/` | Files. They belong with the database, so restore them together |
-| `hindsight/` | Facts |
+| `zorro.sqlite` and files beginning with that name | Chats, tasks, deadlines, goals, approvals and records of files |
+| `memory/`, `MEMORY.md`, `USER.md` | Memory, as Markdown: a file of notes for each day, and two short summaries |
+| `media/`, `library/`, `workspace/`, `spaces/` | Files. They belong with the database, as memory does, so restore them together |
 | `computer/` | The browser's logins and downloads |
 | `config.yaml`, `persona.md`, `preferences.json`, `*.env` | Settings and keys |
 | `action-relay.sqlite` | Only on a Mac that runs the relay |
+| A folder with a file named `PG_VERSION` in it | The memory database of an earlier version. No longer used, see [recovery.md](recovery.md#an-old-memory-database) |
 
-To restore such an archive, stop the services, move the present `~/.zorro` aside and unpack the archive in your home folder. `hindsight/` works only on the same operating system and processor type. See [recovery.md](recovery.md#between-different-kinds-of-system).
+To restore such an archive, stop the services, move the present `~/.zorro` aside and unpack the archive in your home folder.
 
 ## Upgrades
+
+With releases, see [Change to a newer release](linux.md#change-to-a-newer-release) and [Go back](linux.md#go-back). Otherwise:
 
 1. Stop both services and make a backup.
 2. Update the project folder to the new version.
@@ -216,6 +228,7 @@ There is no downgrade step. To go back, restore the old project version and the 
 Notes for older installations:
 
 - Specialist jobs moved into `zorro.sqlite`. An old `specialists.sqlite` is read once and then no longer used. Keep it until the log says that its jobs were taken over.
-- `intelligence.memoryMinutes` is ignored. Facts now come from Hindsight only. Older intelligence notes about people and facts stay in the database but are not used.
+- Memory used to be a server of its own with a database. It is now part of the backend and kept in Markdown files. Stop the old version completely before you upgrade. Its database folder stays where it is and is not read, see [An old memory database](recovery.md#an-old-memory-database).
+- `plugins.memory` needs no settings: `memory: {}` turns it on and `memory: false` turns it off. The old `port` and `external` are ignored, and the [doctor](doctor.md#memory) names them until you remove them.
+- `intelligence.memoryMinutes` is ignored. Older intelligence notes about people and facts stay in the database but are not used.
 - `proactive.everyMinutes` still works and adds an interval to the review times. Remove it if you want the review times only.
-- The Hindsight version is fixed in the code. An upgrade that changes it downloads the new one at the next start.

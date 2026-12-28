@@ -21,21 +21,25 @@ For each message of yours, Zorro looks up matching facts in the log and gives th
 
 ## Settings
 
-Memory is on by default. The only settings are for optional [local embeddings](../deploy/embeddings.md), which also find facts said in other words. This is all there is, in `~/.zorro/config.yaml`:
+Memory is on by default and needs no settings: `memory: {}` is enough. There are two optional ones, in `config.yaml` in Zorro Home:
 
 ```yaml
 plugins:
   memory:
+    captureFromNow: true # only for a home with older chats, see below
     embeddings:
       enabled: true
-      python: /Users/you/.zorro-embeddings/bin/python
-      model: /Users/you/models/bge-small-en-v1.5 # optional
+      python: /absolute/path/to/venv/bin/python
+      model: /absolute/path/to/bge-small-en-v1.5 # optional
       startSeconds: 90 # these three are the defaults
       answerSeconds: 30
       idleSeconds: 600
 ```
 
-Without embeddings, `memory: {}` is enough. If you already have a `plugins` section, put `memory` into it. Changes need a restart of the backend.
+- `captureFromNow` keeps Zorro from [learning from your older chats](#upgrade-a-home-with-older-chats). It is off unless set to `true`.
+- `embeddings` also finds facts said in other words. See [local embeddings](../deploy/embeddings.md).
+
+Leave out what you do not need. If you already have a `plugins` section, put `memory` into it. Changes need a restart of the backend.
 
 ## What Zorro learns
 
@@ -52,7 +56,17 @@ These are left out:
 
 This goes by patterns, mostly English ones. They can miss a secret, or leave out something harmless.
 
-On its first start, memory learns from the main chat from the beginning, but from existing threads only what you write from then on. If Zorro has learned from your chats before, it goes on from there. Facts that an earlier version kept in a database are not carried over.
+### Upgrade a home with older chats
+
+Without `captureFromNow`, memory goes on from where an earlier version had got to. If there is no such place, it reads the main chat from its beginning, which sends those messages to the model. From threads that exist by then, it learns only what you write afterwards. Facts that an earlier version kept in a database are not carried over either way.
+
+To leave the older messages out, set `captureFromNow: true` **before the first start** of the new version. That start skips everything in all chats so far, including messages that were still waiting to be learned from.
+
+- It happens once per home. Later starts go on from where learning got to, also when you keep the setting, remove it or set it again.
+- It cannot be undone. Removing the setting does not bring the skipped messages back.
+- If you set it later, it still skips once: whatever has not been learned from by that start. Facts learned before stay, and you can forget them.
+- It does not change what you paused, and it deletes no messages.
+- That it happened is noted in `zorro.sqlite`. If you restore a backup from before, and the setting is still there, it happens again.
 
 ### Pause it, or switch it off
 
@@ -65,7 +79,7 @@ On its first start, memory learns from the main chat from the beginning, but fro
 
 If Zorro should not catch up later, pause learning before you switch memory off. A pause survives restarts.
 
-Pausing does not call back messages that the model is already reading. Zorro also goes on updating the two short files from the facts it has, which sends those facts to the model.
+If you pause while the model is reading messages, Zorro checks again when the answer comes and keeps nothing from them, even if you have resumed by then. It cannot take back what was already sent to the model, and facts stored before the pause stay. Zorro also goes on updating the two short files from the facts it has, which sends those facts to the model.
 
 ## See and change facts
 
@@ -171,9 +185,9 @@ Problems are reported by their kind only, because the details could quote you. N
 Both kinds of backup include the log, the short files and `zorro.sqlite`. [Backup, restore and moving](../deploy/recovery.md) has the steps. Stop Zorro first, then:
 
 ```sh
-npm run backup -- --output ~/zorro-backup-1
-npm run backup -- --verify ~/zorro-backup-1 --digest DIGEST
-ls ~/zorro-backup-1/data ~/zorro-backup-1/data/memory
+npm run backup -- --output /absolute/path/to/backup
+npm run backup -- --verify /absolute/path/to/backup --digest DIGEST
+ls /absolute/path/to/backup/data /absolute/path/to/backup/data/memory
 ```
 
 The last command should show `USER.md`, `MEMORY.md` and the daily files, as far as you have them. Verifying compares every file with the backup's own list. It does not check that the facts can be read, so after a restore, run the checks above and look for a few facts.

@@ -1,3 +1,5 @@
+# Only for the app, which asks for a sign-in. Composio's webhooks cannot pass it. They are optional and need a site of
+# their own, see triggers.md. Never point this site at the backend on 7800.
 zorro.example.com {
   # Chat attachments. Keep this a little above plugins.chat.media.maxFileMiB, which is 200 unless you set it.
   @attachments path /media/upload
@@ -9,9 +11,10 @@ zorro.example.com {
   request_body @files {
     max_size 101MiB
   }
+  # The backend's own limit for everything else, such as saving a large artifact or Space.
   @other not path /media/upload /library/upload /workspace/upload
   request_body @other {
-    max_size 5MB
+    max_size 8MiB
   }
   reverse_proxy 127.0.0.1:7802 {
     flush_interval -1

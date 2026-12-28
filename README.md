@@ -1,17 +1,26 @@
 # Zorro
 
-A self-hosted personal assistant for one owner, built on Pi Durable. It runs as ordinary Node processes on Linux or macOS, without containers. You supply the model through an OpenAI-compatible server.
+A self-hosted personal assistant for one owner. It runs as ordinary Node processes on Linux or macOS, without containers. You supply the model through an OpenAI-compatible server.
+
+Chats, tasks, schedules, goals and approvals are kept by Pi Durable in one SQLite database, so work goes on after a restart. What Zorro remembers about you is in Markdown files next to it. See [Memory](#memory).
 
 | Process | Command | Port | Role |
 | --- | --- | --- | --- |
-| Backend | `npm run backend` | 7800 | Owns the database, chat, jobs and plugins. API only |
+| Backend | `npm run backend` | 7800 | Owns the database, memory, chat, jobs and plugins. API only |
 | App | `npm run app` | 7802 | Serves the web client, handles remote sign-in, passes requests to the backend. Never opens the database |
 | Combined | `npm start` | 7800 | Backend and web client in one process, for use on one machine |
-| Hindsight | started by the backend | 7801 | Long-term facts |
 
 All of them listen on 127.0.0.1 only. The app and the backend must run on the same machine.
 
-For services that start by themselves, remote access and upgrades, see [deploy/README.md](deploy/README.md). For backups and moving to another host, see [Backup and restore](#backup-and-restore). For what works, what does not and what has only been tested with stand-ins, see [docs/coverage.md](docs/coverage.md).
+| For | See |
+| --- | --- |
+| Services that start by themselves, remote access, upgrades | [deploy/README.md](deploy/README.md) |
+| Bringing the program to a Linux host as one checked archive | [deploy/linux.md](deploy/linux.md) |
+| Checking an installation | [deploy/doctor.md](deploy/doctor.md) |
+| Backups and moving to another host | [Backup and restore](#backup-and-restore) |
+| What works, what does not, and what has only been tested with stand-ins | `docs/coverage.md` |
+
+A release archive leaves out the folders `docs`, `desktop`, `mobile` and `tests`. Guides in those folders are named here without a link. You find them in the project's source.
 
 ### Clients
 
@@ -20,20 +29,22 @@ There is one web interface, hosted by the app or by the combined service. A brow
 | Client | Built with | Connects to | Guide |
 | --- | --- | --- | --- |
 | Browser | Nothing to install | http://localhost:7800 or http://localhost:7802 on the same machine, your HTTPS address from elsewhere | [First start](#first-start) |
-| Desktop | Electron | The same addresses. Default `http://127.0.0.1:7802` | [desktop/README.md](desktop/README.md) |
-| iOS and Android | Expo | An HTTPS address only, so Zorro must run in [remote mode](deploy/README.md#access-from-other-devices) | [mobile/README.md](mobile/README.md) |
+| Desktop | Electron | The same addresses. Default `http://127.0.0.1:7802` | `desktop/README.md` |
+| iOS and Android | Expo | An HTTPS address only, so Zorro must run in [remote mode](deploy/README.md#access-from-other-devices) | `mobile/README.md` |
 
 Each wrapper is an npm project of its own, with its own packages. `npm ci` in the main folder does not install them. See [Install the desktop and mobile apps](#install-the-desktop-and-mobile-apps).
 
 ## Requirements
 
-- Node 24 or later. It runs the TypeScript files directly, so there is no build step.
+- Node 24 or 26. It runs the TypeScript files directly, so there is no build step.
 - An OpenAI-compatible model server. It is separate from Zorro.
-- `uvx` (part of [uv](https://docs.astral.sh/uv/)) on the backend's `PATH`, unless you turn memory off. The first start downloads Hindsight.
+- On Linux, `flock`, which is part of util-linux and on nearly every distribution.
+
+Memory needs no other program, database or port. Connected apps, speech, images and [local embeddings](deploy/embeddings.md) are optional and have their own setup.
 
 ## First start
 
-Write the configuration before you start. Without a `config.yaml`, Zorro creates one with the original author's name and private model address, which will not work for you.
+Write the configuration before you start. Without a `config.yaml`, Zorro creates one with a placeholder model, which cannot answer.
 
 ```sh
 npm ci
@@ -60,8 +71,7 @@ providers:
       - { id: your-model-id, context: 131072, images: false }
 
 plugins:
-  memory:
-    port: 7801
+  memory: {}                 # on. "memory: false" turns it off
 ```
 
 `~/.zorro/secrets.env`:
@@ -70,13 +80,31 @@ plugins:
 ZORRO_MODEL_KEY=replace-me
 ```
 
+Check the setup, and correct every `FAIL`. That the backend is not running yet is only a warning:
+
+```sh
+npm run doctor -- --check-model
+```
+
 Then run `npm start` and open http://localhost:7800. To run the two parts separately, use `npm run backend` and `npm run app` in two terminals and open http://localhost:7802.
 
 Never run the combined service and a backend on the same home at the same time. Each database needs a single writer.
 
+### Check an installation
+
+The doctor looks at Node, packages, permissions, settings, ports and services. It changes nothing, and its report holds no keys. It works before `npm ci` too.
+
+| Command | Effect |
+| --- | --- |
+| `npm run doctor` | Checks this machine only |
+| `npm run doctor -- --check-model` | Also asks the model server for its list of models |
+| `npm run doctor -- --smoke-model` | Has the model answer one fixed sentence, which can cost money |
+
+While Zorro runs, `/status` shows how its parts are. See [deploy/doctor.md](deploy/doctor.md) for every check.
+
 ## Install the desktop and mobile apps
 
-Both are optional and run from source. There is no installer or store version. Start Zorro first, and run each block from the main project folder.
+Both are optional and built from the project's source, not from a release. There is no store version. Start Zorro first, and run each block from the main project folder.
 
 **Desktop**, with Node 24 or later:
 
@@ -92,6 +120,19 @@ This opens `http://127.0.0.1:7802`, where `npm run app` listens. For another add
 npm start -- --origin=http://127.0.0.1:7800        # the combined service
 npm start -- --origin=https://zorro.example.com    # remote mode, exactly your ZORRO_ORIGIN
 ```
+
+On a Mac you can also make an app of it that opens without a terminal:
+
+```sh
+cd desktop
+npm ci
+node node_modules/electron/install.js
+npm run package:mac        # makes dist/mac/Zorro.app and checks it
+```
+
+The script does not install the app. `desktop/README.md` has the steps to copy it to Applications, update it and go back. The app is signed ad hoc and not notarized, so it is meant for the Mac that made it. Opened from the Finder, it takes its address from its own `settings.json`.
+
+Notifications and the microphone are off in the desktop app until you allow them in its Options menu.
 
 **Mobile**, with Node 24, and Xcode for iOS or Android Studio for Android:
 
@@ -130,25 +171,31 @@ The app does not read `config.yaml` or `secrets.env`. Its variables come from it
 | Plugin | Default | Details |
 | --- | --- | --- |
 | `chat` | On. Transcription and video frames need setup | [README](plugins/chat/README.md) |
-| `memory` | On, needs `uvx` | [README](plugins/memory/README.md) |
+| `memory` | On. Search by meaning needs setup | [Memory](#memory), [README](plugins/memory/README.md) |
 | `importer` | On. Needs `memory` to check and save facts | [Import from another assistant](#import-from-another-assistant) |
 | `intelligence` | On. Nightly review at 03:00, goal study every 6 hours | [README](plugins/intelligence/README.md) |
 | `proactive` | On. At most 2 messages a day, quiet from 21:00 to 08:00 | [README](plugins/proactive/README.md), options below |
 | `preferences` | On | Below |
-| `goals`, `watches` | On. Watches need `proactive` | Managed in chat and in the desk |
+| `goals` | On | Managed in chat and in the desk |
+| `watches` | On. Needs `proactive` | [README](plugins/watches/README.md) |
 | `spaces` | On | [README](plugins/spaces/README.md) |
 | `gallery` | On. Shows files from `library`, `workspace` and `spaces` | [The interface](#the-interface) |
 | `network` | On. Makes no network requests | [README](plugins/network/README.md) |
 | `mail` | Off. The Inbox needs `enabled: true` and Gmail connected through `connections` | [Inbox](#inbox) |
 | `specialists` | On. 3 at once, 20 an hour, 10 minutes each | Below |
 | `web` | On. Uses DuckDuckGo unless you set `searxng` | Below |
-| `schedule` | On | [README](plugins/schedule/README.md) |
+| `schedule` | On | [Scheduled tasks](#scheduled-tasks), [README](plugins/schedule/README.md) |
 | `library` | On | [README](plugins/library/README.md) |
 | `workspace` | On. Shell commands are off | [README](plugins/workspace/README.md) |
 | `actions` | Every kind of action is off until you list it | [README](plugins/actions/README.md) |
+| `approvals`, `activity` | On. They show what other plugins recorded | [approvals](plugins/approvals/README.md), [activity](plugins/activity/README.md) |
+| `status`, `usage` | On | [status](plugins/status/README.md), [usage](plugins/usage/README.md) |
 | `connections` | Needs a Composio key and user id | [README](plugins/connections/README.md) |
 | `channels` | Every channel is off | [README](plugins/channels/README.md) |
-| `notify` | Needs an ntfy topic | [README](plugins/notify/README.md) |
+| `triggers` | Off. Lets Composio wake the Gmail and Calendar channels sooner | [deploy/triggers.md](deploy/triggers.md) |
+| `notify` | Needs an ntfy topic | [Notifications](#notifications), [README](plugins/notify/README.md) |
+| `speech` | Needs your own speech service | [Voice and images](#voice-and-images), [README](plugins/speech/README.md) |
+| `render` | Off. Needs an image service on the same machine | [Voice and images](#voice-and-images), [README](plugins/render/README.md) |
 | `computer` | Off | [README](plugins/computer/README.md) |
 
 Options that have no README of their own:
@@ -194,7 +241,12 @@ curl -fsS http://127.0.0.1:7800/api/initiative/events \
 | `/` | Main chat, side chats, search, attachments, dictation, live voice and calls |
 | Zorro's panel, from the avatar in the chat | Activity, schedule, approvals, identity and memory, inbox. It only reads |
 | `/desk` | Feed, ideas, goals, actions, permissions, watches, reflections, activity, settings |
-| `/tasks` | Reminders, scheduled work, running work, activity and usage |
+| `/approvals` | Everything that waits for your decision, in one list |
+| `/tasks` | Reminders, scheduled work and its app permissions, running work, activity and usage |
+| `/activity` | What Zorro did and what came of it |
+| `/watches` | Pages that Zorro checks for you, and what each check found |
+| `/status` | Whether the parts of Zorro work |
+| `/devices` | Signed-in devices, in remote mode. Served by the app only |
 | `/gallery` | Documents, images, videos, audio, Spaces and workspace files |
 | `/files`, `/workspace` | Finished documents, and the shared working folder |
 | `/spaces` | Small interactive pages with saved data |
@@ -208,7 +260,7 @@ A page whose plugin is off is left out of the menus.
 
 ### Preferences
 
-At `/preferences`, or under General in the settings window, you set the assistant's name, persona, model and thinking level. Changes apply at once and also cover specialists, browser tasks and background reviews. Work that is already running keeps the model it started with, and Hindsight changes model only after a restart of the backend.
+At `/preferences`, or under General in the settings window, you set the assistant's name, persona, model and thinking level. Changes apply at once and also cover specialists, browser tasks and background reviews. Work that is already running keeps the model it started with. Memory uses the new one from its next request.
 
 They are saved in `~/.zorro/preferences.json`. Zorro never writes to `config.yaml` or `secrets.env` for this, so only models listed under `providers` can be chosen. "Use defaults" returns to `config.yaml` and `persona.md`.
 
@@ -229,14 +281,46 @@ Older versions kept them in a separate `specialists.sqlite`. The first start aft
 
 ## Memory
 
-Hindsight stores facts about the owner: people, plans, preferences and the like. That is its only job. Chat history, goals, tasks and files are in Zorro's own database and folders.
+Zorro remembers facts about you: people, plans, preferences and the like. They are ordinary Markdown files in Zorro Home, and memory is part of the backend:
 
-- The backend starts Hindsight 1.4.1 through `uvx` and restarts it if it stops. Do not start it yourself.
-- It uses the model that is selected when the backend starts, with the same address and key, so chat text goes to that server for fact extraction.
-- Messages that look like they hold passwords, codes or card numbers are not sent to it. This goes by patterns and can miss some. See the [memory README](plugins/memory/README.md#what-is-never-sent-to-hindsight).
-- Its data is a PostgreSQL database in `~/.zorro/hindsight`, which works only on the same operating system and processor type. Its logs, `hindsight.log` and `hindsight.err.log`, start over each time it starts.
-- See, add, correct and forget facts at `/knowledge`.
-- Chat works while Hindsight is offline, and learning catches up later. With `memory: false`, nothing collects facts instead.
+| File | What is in it |
+| --- | --- |
+| `memory/YYYY-MM-DD.md` | The facts, by day, each with your own words and where they came from. These files are the only source |
+| `USER.md`, `MEMORY.md` | Two short summaries that Zorro always has at hand. The model keeps them up to date |
+
+- **Learning.** Zorro learns from what you write in the main chat and your side chats, usually about two minutes after a chat goes quiet. The model you chose for the main chat picks out the facts, so your words go to that server. What Zorro and other people wrote does not count as a fact about you.
+- **Secrets.** Messages that look like they hold passwords, codes or card numbers, or that ask not to be remembered, are left out. This goes by patterns and can miss some.
+- **Recall.** Matching facts come along with your message before each reply. Search goes by words. With [local embeddings](deploy/embeddings.md) it also finds other words for the same thing.
+- **Control.** At `/knowledge` you see, add, correct and forget facts, edit the two summaries, and pause learning for one chat or all of them. What you write while it is paused is never learned.
+- **Trouble.** Chat goes on without memory if the files cannot be opened or the model fails, and learning is tried again later.
+
+`memory: {}` is memory with the defaults. With `memory: false` nothing learns or recalls, `/knowledge` does not exist, and the files stay as they are. There are two optional settings, `captureFromNow` for [an upgrade](#upgrade-from-an-earlier-memory) and `embeddings`:
+
+```yaml
+plugins:
+  memory:
+    embeddings:              # set up Python and the model first, see deploy/embeddings.md
+      enabled: true
+      python: /Users/you/.zorro-embeddings/bin/python
+```
+
+### Upgrade from an earlier memory
+
+Earlier versions kept facts in a separate server with a database. Zorro no longer uses either.
+
+1. Stop the old version completely, and make a backup.
+2. In `config.yaml`, remove `port` and `external` under `plugins.memory`. They are ignored, and the doctor names them.
+3. If Zorro should not learn from chats that are already there, set this before the first start of the new version:
+
+   ```yaml
+   plugins:
+     memory:
+       captureFromNow: true
+   ```
+
+   That start skips everything written until then, for good. It happens once in the life of a home, so it is safe to leave the setting in or to remove it later. Without it, learning goes on from where it had got to. In a home where memory was never on, that is the beginning of the main chat.
+
+The old facts are not converted. Their database folder stays where it is, see [An old memory database](deploy/recovery.md#an-old-memory-database). You can add what matters at `/knowledge` or paste a list at `/import-memory`.
 
 ### Import from another assistant
 
@@ -244,9 +328,9 @@ Open `/import-memory`, or Data controls in the settings window.
 
 1. Copy the message on the page and send it to your other assistant.
 2. Paste its answer. Zorro lists the facts it finds, up to 300 at a time.
-3. Edit or untick facts, and confirm. Only the ones you chose are saved, one by one, in Hindsight.
+3. Edit or untick facts, and confirm. Only the ones you chose are saved, one by one, in the words you see.
 
-Before you confirm, each fact is compared with what Zorro already knows, so Hindsight must be running. Facts that look like passwords, codes or account numbers, or that ask not to be remembered, cannot be imported as they are. This goes by patterns and can miss some. Hindsight may reword a fact or record nothing from it.
+Before you confirm, each fact is compared with what Zorro already knows, so memory must be on and ready. Facts that look like passwords, codes or account numbers, or that ask not to be remembered, cannot be imported as they are. This goes by patterns and can miss some.
 
 Only facts are imported, not chats or files. Zorro does not connect to the other assistant.
 
@@ -269,7 +353,7 @@ Only facts are imported, not chats or files. Zorro does not connect to the other
 
 Telegram joins the same conversation as the web chat, and answers only your account in its private chat with the bot. Zorro polls it, so no public address is needed, but the bot must not have a webhook. The Gmail and Calendar channels only read, and pass changes to the proactive plugin.
 
-When Zorro uses a connected app from chat, calls that Composio marks as read-only run at once. Every other call waits for your approval at `/connections`.
+By default, calls that only read run at once, and every change waits for your approval. At `/connections` you can make this stricter for each app or tool, also for work in the background. There is no setting that lets changes run without asking. The one exception is the Telegram channel, which may send replies to your own chat while it is on.
 
 ### Inbox
 
@@ -281,7 +365,12 @@ plugins:
     enabled: true
 ```
 
-It reads Gmail each time you open or refresh it. It stores nothing and does not pass the mail to the model. It cannot send, archive or delete. Reply and Forward put an unsent draft in the chat. The draft names the sender, subject and message id, so sending it does give those to the model. The Gmail channel at `/channels` is separate: it stores short previews and can show changes to the model.
+It reads Gmail each time you open or refresh it. It keeps no copy of the inbox and does not pass the mail to the model. It cannot archive or delete.
+
+- **Reply** and **Forward** open a form. When you submit it, the exact email becomes a request at `/connections`, and it is sent only after you approve it there. The request is kept with the other app requests, and the model does not see it.
+- **Reply in chat** and **Forward in chat** put an unsent message in the chat box. It names the sender, subject and message id, so sending it does give those to the model.
+
+The Gmail channel at `/channels` is separate: it stores short previews and can show changes to the model.
 
 ## Actions and approvals
 
@@ -295,7 +384,60 @@ plugins:
 
 A listed action asks you first, unless you allow it under Permissions in the desk. Sending email always asks. See the [actions README](plugins/actions/README.md) for all kinds, permissions and the Mac relay.
 
-Actions in the desk is the shared list of waiting requests. It shows local actions, which you decide there, and calls to connected apps, with a link to `/connections` where you decide those. Both count in the number of waiting requests and in phone alerts. Workspace commands and steps of Zorro's own browser are not in this list. You approve them at `/workspace` and `/computer`.
+`/approvals` lists everything that waits for you: local actions, calls to connected apps, workspace commands and steps of Zorro's own browser. You can decide there, on the page each request belongs to, or on the cards below the chat. An approval is not a result. `/activity` shows what came of it.
+
+Phone alerts cover local actions and connected apps, but not workspace commands or browser steps.
+
+### Scheduled tasks
+
+Ask in the chat for a reminder or a recurring task. A due task is sent to the main chat, where Zorro does it and answers. At `/tasks` you can edit, pause, resume, run, stop and delete tasks, and see how each run ended.
+
+- A failed run is tried again, 8 times by default. An attempt that may already have changed something is not repeated. It ends as `uncertain`, and you check what happened.
+- If Zorro was off, one late run stands for all the times it missed.
+- A repeating task that goes wrong 3 times in a row waits for you.
+
+### Permissions for scheduled work
+
+Nobody is there to answer when a task runs at night, so it has rules of its own:
+
+- **Local actions.** Permissions in the desk has a separate rule for unattended work, which is never looser than the one for your own requests. A standing permission covers such work only if you said so.
+- **Connected apps.** App permissions at `/tasks` puts rules for one task on top of those at `/connections`: ask, deny, or read for a limited time. What you denied at `/connections` stays denied.
+- **Changes in connected apps** are never allowed as a kind. You can let a repeating task make one exact request again, for a number of runs and days.
+
+See the [actions](plugins/actions/README.md#rules-and-unattended-work) and [connections](plugins/connections/README.md#permissions-of-one-scheduled-task) guides.
+
+## Notifications
+
+Both kinds are off until you switch them on under Notifications in the settings window.
+
+| Where | What it needs |
+| --- | --- |
+| In the browser or desktop app | A chat that is open in the background. In the desktop app, allow notifications in its menu first |
+| On the phone, through [ntfy](https://ntfy.sh) | A topic in `config.yaml`. Alerts for messages and for approvals have a switch each |
+
+```yaml
+plugins:
+  notify:
+    url: https://ntfy.example.com/your-private-topic
+```
+
+Phone alerts have a fixed text without any content. They wait in a stored queue and are tried again when the server cannot be reached. "Sent" means that the ntfy server took the alert, not that your phone showed it. See the [notify README](plugins/notify/README.md).
+
+## Voice and images
+
+Dictation, live mode and calls work with the browser's own speech, which may send audio to its maker. With `speech`, they use a speech service of your own instead, and Zorro can record a text as a podcast:
+
+```yaml
+plugins:
+  speech:
+    url: http://127.0.0.1:7740
+    tokenEnv: ZORRO_SPEECH_TOKEN     # a variable in secrets.env
+  render:                            # makes and edits images
+    enabled: true
+    tokenEnv: FRIDAY_INTERNAL_TOKEN  # a variable in secrets.env
+```
+
+Both are optional and need a Friday service that you install and run yourself. Zorro contains neither. Read the [speech](plugins/speech/README.md) and [render](plugins/render/README.md) guides before you turn them on: the image service needs an instance of its own and access to Zorro Home. Without `render`, Zorro can still draw simple pictures from SVG.
 
 ## Backup and restore
 
@@ -310,33 +452,45 @@ npm run restore -- --from ~/zorro-backup-1 --digest DIGEST      # into a new or 
 - The backup prints a digest. Keep it somewhere else, to prove later that the backup was not changed.
 - **A backup is not encrypted.** It holds your chats, files, facts, browser logins and `secrets.env`.
 - To restore over an existing home, add `--replace`. The present home is renamed, not deleted.
+- To move from a Mac to Linux, add `--portable` to the backup and the restore. This leaves out keys, browser logins and what only works on the old host, so it is not a complete backup.
 
-Read [deploy/recovery.md](deploy/recovery.md) before you move to another host, and if Hindsight keeps running after you stop Zorro.
+Read [deploy/recovery.md](deploy/recovery.md) before you move to another host.
+
+## Make a release
+
+```sh
+npm run release -- --output ~/zorro-release-1    # a new folder outside the project
+npm run release -- --verify .                    # in an unpacked release: checks it, changes nothing
+```
+
+This packs the backend, the app and their guides into one archive for another host. It holds no settings, keys or chats, and leaves out `docs`, `desktop`, `mobile` and `tests`. The build does not run the tests. Follow [deploy/linux.md](deploy/linux.md) to install it.
 
 ## Access and safety
 
-- **On one machine** there is no sign-in. Any program on that machine can use the API. Never put port 7800, 7801 or a local-mode 7802 behind a tunnel or public proxy.
+- **On one machine** there is no sign-in. Any program on that machine can use the API. Never put port 7800 or a local-mode 7802 behind a tunnel or public proxy. The one exception is the single address for [Composio triggers](deploy/triggers.md#the-proxy).
 - **From other devices**, use the app in remote mode behind an HTTPS proxy. It asks for an access key. See [deploy/README.md](deploy/README.md#access-from-other-devices). `npm start` has no remote mode.
+- `/devices` lists the open sign-ins and can end them. After 10 wrong keys in a minute, sign-in is closed to everyone until that minute is over. See [app/README.md](app/README.md).
 - Approvals are enforced in code, not by the model. If an outcome is "uncertain", check the app concerned before you ask again.
-- An approved workspace command is not sandboxed. It can read everything your user can, including `secrets.env`.
+- Workspace commands are off by default. **Without `isolation: bubblewrap`, an approved command is not sandboxed** and can read everything your user can, including `secrets.env`. The sandbox needs Linux. See the [workspace README](plugins/workspace/README.md#commands-off-by-default).
 
 ## Limitations
 
-[docs/coverage.md](docs/coverage.md) has the full picture. The main limits:
+`docs/coverage.md` has the full picture. The main limits:
 
-- One owner. There are no accounts or roles.
-- No image, video or podcast generation. The gallery's New and Edit buttons only write a request for the chat. Zorro can draw simple pictures from SVG and make documents.
+- One owner. There are no accounts or roles, and nothing is shared between people except what you pass on by hand in Network.
+- Images and podcasts need your own services, see [Voice and images](#voice-and-images). Videos cannot be made: the gallery only writes a request for the chat.
 - No wallet, payments or saved passwords. You enter those yourself in Zorro's browser.
 - Zorro cannot see or control your desktop. It can only run the action kinds you list, and use a browser of its own.
-- `/health` says that the API answers. It does not check the model, Hindsight or Composio.
+- `/health` says only that the API answers. `/status` and the doctor also look at memory and, when asked, the model server. Neither contacts Composio.
 - Telegram handles text and captions only. It delivers answers to your Telegram messages, not reminders or messages that Zorro starts. Approvals are given in the web app.
-- Phone alerts through ntfy have a fixed text and are not retried.
+- An ntfy alert whose request broke off is not sent again by itself, because it may have arrived.
 - Calendar, Reminders and Mail actions without Composio need macOS. Desktop Linux can only open web pages. A headless Linux host can use the [Mac relay](plugins/actions/README.md#https-relay).
 - The setup guide for Zorro's own browser covers Linux only.
 - Web tools reach public sites over IPv4 only.
-- Voice and calls use the browser's own speech features, which may send audio to its maker. They take turns, need HTTPS or the machine itself, and do not work in every browser.
-- The desktop app refuses the microphone, so dictation and voice do not work in it. The mobile app has no notifications of its own and cannot save the chat export from the settings. Their READMEs list the other limits.
+- Voice and calls take turns, so you cannot talk over Zorro. They need HTTPS or the machine itself, and do not work in every browser.
+- In the desktop app, dictation and calls need your own speech service, because Electron has no speech recognition. The mobile app has no notifications of its own and cannot save the chat export from the settings. Their READMEs list the other limits.
 - Watches and channels poll, so something that changes and changes back between checks can be missed.
+- Memory depends on the model to pick out facts, so it can miss or misread some. The optional embeddings are made for English.
 - Forgetting a fact or deleting a file does not remove it from old chat records or backups.
 
 ## Tests
@@ -349,7 +503,7 @@ npm test
 
 `npm run check` covers types and lint. It needs the development tools, so do not install with `--omit=dev` here.
 
-The tests use temporary folders and stand-ins for the model, Hindsight, Composio and the browser. They need no accounts or keys, and do not touch `~/.zorro`. They do not prove that your own model server, Hindsight or connected apps work. For that, follow the [checks after a start](deploy/README.md#check-that-it-works).
+The tests are in the project's source, not in a release. They use temporary folders and stand-ins for the model, the embeddings, Composio, ntfy, the speech and image services, and Zorro's browser. They need no accounts or keys, and do not touch `~/.zorro`. They do not prove that your own model server, services or connected apps work. For that, follow the [checks after a start](deploy/README.md#check-that-it-works).
 
 ### Desktop and mobile apps
 
@@ -369,7 +523,7 @@ npm run typecheck
 npm test
 ```
 
-The desktop tests use stand-ins for Electron and open no window. The mobile tests cover the rules for addresses and links, not the native parts. After an update, check the desktop tray, dialogs and keys by hand, and follow [Check on a phone](mobile/README.md#check-on-a-phone).
+The desktop tests use stand-ins for Electron and Apple's tools. They open no window and make no real app. The mobile tests cover the rules for addresses and links, not the native parts. After an update, check the desktop tray, dialogs, keys, microphone and `npm run package:mac` by hand, and follow "Check on a phone" in `mobile/README.md`.
 
 ### Smoke test with a real Chrome
 

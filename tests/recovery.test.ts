@@ -21,10 +21,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type TestContext, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createBackup, type Manifest, PLATFORM, RecoveryError, verifyBackup } from "../scripts/backup.ts";
 import { restoreBackup } from "../scripts/restore.ts";
+import { acquireLease } from "../src/lease.ts";
 
 const scripts = join(import.meta.dirname, "../scripts");
 const mode = (path: string) => statSync(path).mode & 0o777;
@@ -165,11 +167,22 @@ test("another process with an idle database that has no log is found", async (t)
   await createBackup({ home, output });
 });
 
-test("a PostgreSQL that did not shut down cleanly is refused", async (t) => {
-  const { home, output } = fixture(t);
-  mkdirSync(join(home, "hindsight"));
-  writeFileSync(join(home, "hindsight", "postmaster.pid"), "1\n");
-  await assert.rejects(createBackup({ home, output }), refusal(/not shut down cleanly/));
+test("a complete backup keeps the unused database of an earlier version, whatever state and system it is from", async (t) => {
+  const { root, home, output } = fixture(t);
+  const old = { PG_VERSION: "18\n", "base/1": "facts", "postmaster.pid": "1\n" };
+  for (const folder of ["base", "pg_notify"]) mkdirSync(join(home, "old-facts", folder), { recursive: true });
+  for (const [path, content] of Object.entries(old)) writeFileSync(join(home, "old-facts", path), content);
+  await createBackup({ home, output });
+  // Nothing reads it any more, so it does not matter that it cannot run there.
+  forge(output, (manifest) => {
+    assert.equal(manifest.platform, PLATFORM);
+    manifest.platform = "elsewhere-x64";
+  });
+  const target = join(root, "restored");
+  await restoreBackup({ from: output, home: target });
+  for (const [path, content] of Object.entries(old))
+    assert.equal(readFileSync(join(target, "old-facts", path), "utf8"), content);
+  assert.ok(statSync(join(target, "old-facts", "pg_notify")).isDirectory());
 });
 
 test("links in the home are refused, or left out and listed if the operator says so", async (t) => {
@@ -349,18 +362,157 @@ test("a restore refuses links, unrelated folders and overlapping places", async 
   );
 });
 
-test("Hindsight's files go to another kind of system only on request", async (t) => {
-  const { root, home, output } = fixture(t);
-  mkdirSync(join(home, "hindsight", "pg_notify"), { recursive: true });
+test("a Zorro that has not opened a database yet is noticed too", async (t) => {
+  const { home, output, leftovers } = fixture(t);
   await createBackup({ home, output });
-  forge(output, (manifest) => {
-    assert.equal(manifest.platform, PLATFORM);
-    manifest.platform = "elsewhere-x64";
-  });
+  database(join(home, "zorro.sqlite"), "second").close();
+  const release = acquireLease(home);
+  try {
+    await assert.rejects(createBackup({ home, output: `${output}-2` }), refusal(/already running/));
+    await assert.rejects(restoreBackup({ from: output, home, replace: true }), refusal(/already running/));
+  } finally {
+    release();
+  }
+  assert.ok(!existsSync(`${output}-2`));
+  assert.deepEqual(notes(join(home, "zorro.sqlite")), ["first", "second"]);
+  assert.deepEqual(leftovers(), []);
+
+  const { manifest } = await createBackup({ home, output: `${output}-2` });
+  assert.ok(!manifest.entries.some(({ path }) => path === "zorro.lock"));
+  // Both the backup and the refusals gave the lease back.
+  acquireLease(home)();
+});
+
+test("a backup from before the lease was left out still restores", async (t) => {
+  const { root, home, output } = fixture(t);
+  await createBackup({ home, output });
+  writeFileSync(join(output, "data", "zorro.lock"), "1\n");
+  forge(output, ({ entries }) =>
+    entries.push({
+      path: "zorro.lock",
+      kind: "file",
+      mode: 0o600,
+      size: 2,
+      sha256: createHash("sha256").update("1\n").digest("hex"),
+    }),
+  );
   const target = join(root, "restored");
-  await assert.rejects(restoreBackup({ from: output, home: target }), refusal(/elsewhere-x64/));
-  await restoreBackup({ from: output, home: target, anyPlatform: true });
-  assert.ok(statSync(join(target, "hindsight", "pg_notify")).isDirectory());
+  await restoreBackup({ from: output, home: target });
+  acquireLease(target)();
+});
+
+/**
+ * Restores over the home in a process of its own, where something happens at the given moves: 1 puts the old home aside,
+ * 2 puts the new one in its place, 3 undoes the first. Only the moment is staged. The files and signals are real.
+ */
+function restoreWith(
+  options: { from: string; home: string },
+  events: Record<number, "kill" | "fail" | "start">,
+) {
+  const source = `
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    const { options, events, restore, lease } = JSON.parse(process.env.RESTORE_TEST);
+    const { acquireLease } = await import(lease);
+    const rename = fs.rename;
+    let moves = 0;
+    fs.rename = async (from, to) => {
+      const event = events[++moves];
+      if (event === "kill") {
+        process.kill(process.pid, "SIGKILL");
+        await new Promise(() => {});
+      }
+      if (event === "fail") throw new Error("the disk went away");
+      if (event === "start")
+        try {
+          acquireLease(options.home);
+          console.log("Zorro started");
+        } catch (error) {
+          console.log(error.message);
+        }
+      return rename(from, to);
+    };
+    syncBuiltinESMExports();
+    const { restoreBackup } = await import(restore);
+    await restoreBackup({ ...options, replace: true });
+    console.log("moves: " + moves);`;
+  const url = (path: string) => pathToFileURL(join(scripts, path)).href;
+  return spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      RESTORE_TEST: JSON.stringify({
+        options,
+        events,
+        restore: url("restore.ts"),
+        lease: url("../src/lease.ts"),
+      }),
+    },
+  });
+}
+
+/** A backup of "first" and a home that has moved on to "second". */
+async function occupied(t: TestContext) {
+  const made = fixture(t);
+  const { root, home, output } = made;
+  await createBackup({ home, output });
+  database(join(home, "zorro.sqlite"), "second").close();
+  const aside = () => readdirSync(root).filter((name) => name.includes(".before-restore-"));
+  return { ...made, aside };
+}
+
+test("Zorro cannot start on a home that is being replaced", async (t) => {
+  const { root, home, output, leftovers, aside } = await occupied(t);
+  const { status, stdout, stderr } = restoreWith({ from: output, home }, { 1: "start" });
+  assert.equal(status, 0, stderr);
+  assert.match(stdout, /already running/);
+  assert.doesNotMatch(stdout, /Zorro started/);
+  assert.match(stdout, /^moves: 2$/m);
+  assert.deepEqual(notes(join(home, "zorro.sqlite")), ["first"]);
+  assert.equal(aside().length, 1);
+  assert.deepEqual(notes(join(root, aside()[0]!, "zorro.sqlite")), ["first", "second"]);
+  assert.deepEqual(leftovers(), []);
+});
+
+test("a restore that is killed before the exchange leaves the home as it was", async (t) => {
+  const { home, output, leftovers, aside } = await occupied(t);
+  assert.equal(restoreWith({ from: output, home }, { 1: "kill" }).signal, "SIGKILL");
+  assert.deepEqual(notes(join(home, "zorro.sqlite")), ["first", "second"]);
+  assert.deepEqual(aside(), []);
+  assert.equal(leftovers().length, 1);
+
+  // The lease went with the process, and what is left over is not in the way.
+  await restoreBackup({ from: output, home, replace: true });
+  assert.deepEqual(notes(join(home, "zorro.sqlite")), ["first"]);
+});
+
+test("a restore that is killed during the exchange leaves the previous home whole", async (t) => {
+  const { root, home, output, aside } = await occupied(t);
+  assert.equal(restoreWith({ from: output, home }, { 2: "kill" }).signal, "SIGKILL");
+  assert.ok(!existsSync(home));
+  assert.equal(aside().length, 1);
+  renameSync(join(root, aside()[0]!), home);
+  assert.deepEqual(notes(join(home, "zorro.sqlite")), ["first", "second"]);
+  assert.equal(readFileSync(join(home, "secrets.env"), "utf8"), "EXAMPLE_KEY=not-a-real-key\n");
+});
+
+test("a failed exchange is undone, or says where the previous home is", async (t) => {
+  const { root, home, output, leftovers, aside } = await occupied(t);
+  const undone = restoreWith({ from: output, home }, { 2: "fail" });
+  assert.equal(undone.status, 1);
+  assert.match(undone.stderr, /the disk went away/);
+  assert.deepEqual(notes(join(home, "zorro.sqlite")), ["first", "second"]);
+  assert.deepEqual(aside(), []);
+  assert.deepEqual(leftovers(), []);
+
+  const stuck = restoreWith({ from: output, home }, { 2: "fail", 3: "fail" });
+  assert.equal(stuck.status, 1);
+  assert.equal(aside().length, 1);
+  assert.match(stuck.stderr, /Your previous home is safe at/);
+  assert.ok(stuck.stderr.includes(aside()[0]!));
+  assert.ok(!existsSync(home));
+  assert.deepEqual(notes(join(root, aside()[0]!, "zorro.sqlite")), ["first", "second"]);
+  assert.deepEqual(leftovers(), []);
 });
 
 test("the commands back up, verify and restore", (t) => {

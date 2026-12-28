@@ -13,7 +13,9 @@
     "app": "node app/main.ts",
     "action-relay": "node plugins/actions/relay-server.ts",
     "backup": "node scripts/backup.ts",
-    "restore": "node scripts/restore.ts"
+    "restore": "node scripts/restore.ts",
+    "doctor": "node scripts/doctor.ts",
+    "release": "node scripts/release.ts"
   },
   "dependencies": {
     "@composio/core": "0.36.0",

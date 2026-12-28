@@ -3,6 +3,10 @@
  *
  * A backup is a private folder: `data/` holds the files, `manifest.json` lists every one with its SHA-256, and
  * `manifest.sha256` covers the manifest. Nothing is followed, guessed or left out silently.
+ *
+ * A backup is complete unless the operator asks for a portable one, which is for a move to another kind of system. That
+ * one leaves out what only works on this host, the service env files and logs, and says so in its manifest. It removes no
+ * secrets from what it copies, so it is as sensitive as a complete one. Memory is plain files and goes into both.
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -26,6 +30,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import { acquireLease } from "../src/lease.ts";
 
 export type Entry =
   | { path: string; kind: "folder" }
@@ -35,11 +40,15 @@ export interface Manifest {
   format: "zorro-home-backup";
   version: 1;
   createdAt: string;
-  /** Hindsight's PostgreSQL files only work on the kind of system that wrote them. */
+  /** The kind of system it was made on. */
   platform: string;
   entries: Entry[];
   /** Links and special files that were left out because the operator chose to. */
   skipped: string[];
+  /** Set when this is not a complete backup, but one for another kind of system. */
+  portable?: true;
+  /** What a portable backup left out. A folder stands for everything in it. */
+  omitted?: string[];
 }
 
 /** A refusal or a finding to show to the operator as it is. */
@@ -56,6 +65,36 @@ const isDatabase = (path: string) => /^[^/]+\.sqlite$/.test(path);
 const isTransient = (path: string) =>
   /^[^/]+\.sqlite-(wal|shm|journal)$/.test(path) ||
   /^computer\/profile\/Singleton(Lock|Cookie|Socket)$/.test(path);
+/** The lease of whoever uses the home, here this program. Older backups have it, so it is still accepted in one. */
+const LEASE = "zorro.lock";
+
+/** What stays behind in a move. macOS ignores case in names, so this does too. */
+const NOT_PORTABLE = [
+  // The browser's logins, caches and locks. A name that is not known here counts as one of them.
+  /^computer\/(?!(downloads|shots)(\/|$))/i,
+  // What the relay did on this Mac. The relay stays there, with its record.
+  /^action-relay\.sqlite$/i,
+  // The env files of Zorro's services, also copies such as "secrets.env.bak". Only here: deeper ones are the owner's.
+  /^[^/]*\.env([^a-z0-9/][^/]*)?$/i,
+  // Logs, which can quote facts.
+  /^[^/]+\.log([.-][^/]*)?$/i,
+  // Unfinished files. Zorro deletes them or makes them again.
+  /^render$/i,
+  /^workspace\/\.zorro\/tmp$/i,
+  /^media\/tmp-[^/]*$/i,
+  /^preferences\.json\.[^/]+\.tmp$/i,
+  /^specialists-import-[a-z0-9]{6}$/i,
+];
+/** The folders that Zorro uses now. What the owner keeps in them moves, whatever it is called. */
+const IN_USE = /^(computer|library|media|memory|spaces|workspace)(\/|$)/i;
+/**
+ * Whether a folder with these names in it is a PostgreSQL data folder that an earlier version left behind. Its files are
+ * tied to the system and processor, and nothing reads them any more. PostgreSQL puts PG_VERSION in each one.
+ */
+const isOldDatabase = (folder: string, names: string[]) =>
+  names.includes("PG_VERSION") && !IN_USE.test(folder);
+const isPortable = (path: string, names: string[] = []) =>
+  !NOT_PORTABLE.some((pattern) => pattern.test(path)) && !isOldDatabase(path, names);
 
 export async function statOf(path: string): Promise<Stats | undefined> {
   try {
@@ -79,24 +118,33 @@ export async function placeOf(path: string): Promise<string> {
 export const contains = (folder: string, path: string) =>
   path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
 
-/** Everything below a folder, parents first. Links are reported and never followed. */
-async function walk(root: string) {
+/**
+ * Everything below a folder, parents first. Links are reported and never followed. `omit` leaves out an item with all
+ * that is in it. It is asked by path first, and for a folder once more with the names in it.
+ */
+async function walk(root: string, omit: (path: string, names?: string[]) => boolean = () => false) {
   const found: { path: string; stats: Stats }[] = [];
-  const visit = async (folder: string) => {
-    const names = (await readdir(join(root, folder), { encoding: "buffer" })).map((raw) => {
-      const name = raw.toString("utf8");
-      if (!Buffer.from(name).equals(raw))
-        throw new RecoveryError(`A name in ${join(root, folder)} is not valid UTF-8. Rename it first.`);
-      return name;
-    });
-    for (const name of names.sort()) {
+  const namesIn = async (folder: string) =>
+    (await readdir(join(root, folder), { encoding: "buffer" }))
+      .map((raw) => {
+        const name = raw.toString("utf8");
+        if (!Buffer.from(name).equals(raw))
+          throw new RecoveryError(`A name in ${join(root, folder)} is not valid UTF-8. Rename it first.`);
+        return name;
+      })
+      .sort();
+  const visit = async (folder: string, names: string[]) => {
+    for (const name of names) {
       const path = folder ? `${folder}/${name}` : name;
+      if (omit(path)) continue;
       const stats = await lstat(join(root, path));
+      const inside = stats.isDirectory() ? await namesIn(path) : undefined;
+      if (inside && omit(path, inside)) continue;
       found.push({ path, stats });
-      if (stats.isDirectory()) await visit(path);
+      if (inside) await visit(path, inside);
     }
   };
-  await visit("");
+  await visit("", await namesIn(""));
   return found;
 }
 
@@ -190,10 +238,12 @@ async function processesUsing(folder: string): Promise<number[]> {
 }
 
 /**
- * Proves that nothing uses the home, and keeps Zorro from opening its databases until `release`.
+ * Proves that nothing uses the home, and keeps Zorro from starting on it until `release`.
  *
- * While the locks are held this process must not open the database files in any other way: closing such a handle
- * would drop SQLite's POSIX locks. `damaged` lets a home that is about to be replaced have broken databases.
+ * The lease stops Zorro, and the locks on the databases stop everything else that opens them. `unlock` gives up only
+ * the locks, for a home that is about to be moved. While they are held this process must not open the database files in
+ * any other way: closing such a handle would drop SQLite's POSIX locks. `damaged` lets a home that is about to be
+ * replaced have broken databases.
  */
 export async function lockHome(home: string, { damaged = false } = {}) {
   const stats = await statOf(home);
@@ -204,10 +254,31 @@ export async function lockHome(home: string, { damaged = false } = {}) {
   if (!names.includes("config.yaml") && !names.some(isDatabase))
     throw new RecoveryError(`${home} does not look like a Zorro Home.`);
 
+  let lease: () => void;
+  try {
+    lease = acquireLease(home);
+  } catch (error) {
+    throw new RecoveryError((error as Error).message);
+  }
   const databases = new Map<string, DatabaseSync>();
-  const release = () => {
+  const unlock = () => {
     for (const database of databases.values()) database.close();
     databases.clear();
+  };
+  const release = () => {
+    try {
+      unlock();
+    } finally {
+      lease();
+    }
+  };
+  /** Finds what SQLite's locks do not: Chromium, an idle database without a WAL, and what an old version left running. */
+  const checkUnused = async () => {
+    const users = await processesUsing(home);
+    if (users.length)
+      throw new RecoveryError(
+        `${home} is in use by process ${users.join(", ")}. Stop Zorro and the action relay first. If that does not help, see deploy/recovery.md.`,
+      );
   };
   try {
     for (const name of names.filter(isDatabase)) {
@@ -222,24 +293,26 @@ export async function lockHome(home: string, { damaged = false } = {}) {
       } catch (error) {
         const code = ((error as { errcode?: number }).errcode ?? 0) & 0xff;
         if (code === 5 || code === 6)
-          throw new RecoveryError(`${path} is in use. Stop Zorro, Hindsight and the action relay first.`);
+          throw new RecoveryError(`${path} is in use. Stop Zorro and the action relay first.`);
         if (!damaged) throw new RecoveryError(`${path} cannot be read: ${(error as Error).message}`);
       }
     }
-    // Finds what SQLite's locks do not: PostgreSQL, Chromium, and an idle database without a WAL.
-    const users = await processesUsing(home);
-    if (users.length)
-      throw new RecoveryError(
-        `${home} is in use by process ${users.join(", ")}. Stop Zorro, Hindsight and the action relay first.`,
-      );
-    return { databases, release };
+    await checkUnused();
+    return { databases, checkUnused, unlock, release };
   } catch (error) {
     release();
     throw error;
   }
 }
 
-export async function createBackup(options: { home: string; output: string; skipLinks?: boolean }) {
+export async function createBackup(options: {
+  home: string;
+  output: string;
+  skipLinks?: boolean;
+  /** For a move to another kind of system. Not complete: the manifest lists what was left out. */
+  portable?: boolean;
+}) {
+  const { portable = false } = options;
   const home = await realpath(options.home).catch(() => {
     throw new RecoveryError(`${options.home} does not exist.`);
   });
@@ -250,9 +323,15 @@ export async function createBackup(options: { home: string; output: string; skip
   const { databases, release } = await lockHome(home);
   let stage: string | undefined;
   try {
-    const found = (await walk(home)).filter(({ path }) => !isTransient(path));
-    if (found.some(({ path }) => /^hindsight\/(.*\/)?postmaster\.pid$/.test(path)))
-      throw new RecoveryError("Hindsight's PostgreSQL was not shut down cleanly. See deploy/recovery.md.");
+    const omitted = new Set<string>();
+    const omit = (path: string, names?: string[]) => {
+      if (!portable || isPortable(path, names)) return false;
+      omitted.add(path);
+      return true;
+    };
+    const look = async () =>
+      (await walk(home, omit)).filter(({ path }) => !isTransient(path) && path !== LEASE);
+    const found = await look();
     const skipped = found
       .filter(({ stats }) => !stats.isFile() && !stats.isDirectory())
       .map(({ path }) => path);
@@ -287,10 +366,10 @@ export async function createBackup(options: { home: string; output: string; skip
 
     const state = (items: typeof found) =>
       items
-        .filter(({ path }) => !databases.has(path) && !isTransient(path))
+        .filter(({ path }) => !databases.has(path))
         .map(({ path, stats }) => `${path}\0${stats.ino} ${stats.size} ${stats.mtimeMs} ${stats.ctimeMs}`)
         .join("\0");
-    if (state(found) !== state(await walk(home)))
+    if (state(found) !== state(await look()))
       throw new RecoveryError(
         "Zorro Home changed during the backup. Stop everything that uses it and retry.",
       );
@@ -302,6 +381,7 @@ export async function createBackup(options: { home: string; output: string; skip
       platform: PLATFORM,
       entries,
       skipped,
+      ...(portable ? { portable, omitted: [...omitted].sort() } : {}),
     };
     await writeFile(join(stage, "manifest.json"), `${JSON.stringify(manifest, null, 1)}\n`, {
       flag: "wx",
@@ -337,7 +417,13 @@ function parseManifest(text: string): Manifest {
     throw bad("it is not JSON");
   }
   if (value?.format !== "zorro-home-backup" || value.version !== 1) throw bad("unknown format or version");
-  const { entries, skipped, createdAt, platform } = value;
+  const { entries, skipped, createdAt, platform, portable, omitted } = value;
+  if (
+    portable === undefined
+      ? omitted !== undefined
+      : portable !== true || !Array.isArray(omitted) || !omitted.every((path) => typeof path === "string")
+  )
+    throw bad("it does not say clearly whether it is portable");
   if (
     !Array.isArray(entries) ||
     !Array.isArray(skipped) ||
@@ -358,9 +444,11 @@ function parseManifest(text: string): Manifest {
       isTransient(path)
     )
       throw bad(`unsafe path ${JSON.stringify(path)}`);
+    const folder = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+    if (portable && (!isPortable(path) || isOldDatabase(folder, [basename(path)])))
+      throw bad(`a portable backup must not have ${JSON.stringify(path)}`);
     if (kinds.has(path)) throw bad(`${JSON.stringify(path)} is listed twice`);
-    if (kinds.get(path.slice(0, Math.max(0, path.lastIndexOf("/")))) !== "folder")
-      throw bad(`${JSON.stringify(path)} has no folder`);
+    if (kinds.get(folder) !== "folder") throw bad(`${JSON.stringify(path)} has no folder`);
     if (
       entry.kind !== "folder" &&
       (entry.kind !== "file" ||
@@ -443,7 +531,7 @@ export async function runAsProgram(url: string, main: () => Promise<void>) {
 }
 
 const USAGE = `Usage:
-  node scripts/backup.ts --output FOLDER [--home FOLDER] [--skip-links]
+  node scripts/backup.ts --output FOLDER [--home FOLDER] [--skip-links] [--portable]
   node scripts/backup.ts --verify FOLDER [--digest SHA256]`;
 
 await runAsProgram(import.meta.url, async () => {
@@ -452,23 +540,31 @@ await runAsProgram(import.meta.url, async () => {
       output: { type: "string" },
       home: { type: "string" },
       "skip-links": { type: "boolean" },
+      portable: { type: "boolean" },
       verify: { type: "string" },
       digest: { type: "string" },
     },
   });
-  if (values.verify && !values.output) {
+  if (values.verify && !values.output && !values.portable) {
     const { manifest, digest } = await verifyBackup(values.verify, values.digest);
-    console.log(`The backup of ${manifest.createdAt} is intact: ${manifest.entries.length} items.`);
+    const kind = manifest.portable ? "portable backup" : "backup";
+    console.log(`The ${kind} of ${manifest.createdAt} is intact: ${manifest.entries.length} items.`);
     console.log(`Digest: ${digest}`);
   } else if (values.output && !values.verify) {
     const { output, manifest, digest } = await createBackup({
       home: values.home ?? defaultHome(),
       output: values.output,
       skipLinks: values["skip-links"],
+      portable: values.portable,
     });
     console.log(`Backed up and verified ${manifest.entries.length} items in ${output}`);
-    for (const path of manifest.skipped) console.log(`Left out: ${JSON.stringify(path)}`);
+    for (const path of [...manifest.skipped, ...(manifest.omitted ?? [])])
+      console.log(`Left out: ${JSON.stringify(path)}`);
     console.log(`Digest: ${digest}`);
-    console.log("Keep the digest somewhere else. The backup is not encrypted and contains your secrets.");
+    console.log(
+      manifest.portable
+        ? "Keep the digest somewhere else. The backup is not encrypted and still contains secrets, such as Network keys and any in your files or config.yaml. Protect it like a complete backup. It is not a complete backup: keep the old home, and see deploy/recovery.md for what was left out."
+        : "Keep the digest somewhere else. The backup is not encrypted and contains your secrets.",
+    );
   } else throw new RecoveryError(USAGE);
 });

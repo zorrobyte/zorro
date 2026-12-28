@@ -49,9 +49,11 @@ The example is shortened. A `claim` also has its kind, salience, confidence, quo
 ## Learning
 
 - Each chat has its own position. One that fails holds up no other.
+- `plugins.memory.captureFromNow: true` moves every position past what is in the chats, once per home. The mark `startedFromNow` is stored in the same commit, so later starts ignore the option. Batches under way are dropped, and pauses stay. Only `true` counts. See [the guide](../../docs/memory.md#upgrade-a-home-with-older-chats).
 - A batch is due after two quiet minutes, after 15 minutes at most, or at once when the chat's context was summarised.
 - Only the owner's own words are evidence. A reply under 120 characters comes with the question of Zorro's before it, unless tools or other input were involved.
-- The model extracts claims, a second request reviews them, and at most one repair follows. Code then drops claims without an owner message that is still there, and claims with a secret.
+- The model extracts claims, a second request reviews them, and at most one repair follows. Code then drops claims without an owner message that may still be used, and claims with a secret.
+- Permission is checked before the request and again after the answer (`stillThere`). A message no longer counts if it was deleted or hidden, its chat was deleted, or learning was paused there or everywhere, also when it was resumed since. The batch is then done and does not come again.
 - A failure keeps the batch and pauses background work for 30 seconds, doubling up to 30 minutes. Chat, search and the owner's own changes go on.
 
 ## Standing files
