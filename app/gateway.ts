@@ -1,13 +1,20 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
-import { setTimeout } from "node:timers";
+import { timingSafeEqual } from "node:crypto";
 import { clientPages } from "../src/server.ts";
 import { clientRoutes } from "./assets.ts";
+import {
+  deviceRoutes,
+  devicesPage,
+  LIFETIME,
+  readSmall,
+  sessionStore,
+  signInThrottle,
+  type Work,
+} from "./sessions.ts";
 
 const login = `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sign in · Zorro</title><style>body{font:17px system-ui;margin:14vh auto;padding:24px;max-width:390px;background:#faf8f4;color:#27221f}input,button{display:block;box-sizing:border-box;width:100%;padding:12px;border:1px solid #ccc;border-radius:12px;font:inherit;margin:12px 0}button{background:#a3381c;color:white}</style>
 <h1>Zorro</h1><form action="/session" method="post"><label>Access key<input type="password" required autocomplete="current-password" name="key"></label><button>Sign in</button></form></html>`;
 
-const LIFETIME = 7 * 86400000;
 const MAX_LOGIN = 4096;
 /** How long a page waits to hear which links work. */
 const MENU_TIMEOUT = 1000;
@@ -35,18 +42,86 @@ const PRIVATE_RESPONSE_HEADERS = [
 ];
 
 /** The access key from a sign-in form. Anyone can post one, so an oversized body is not read to its end. */
-async function submittedKey(request: Request) {
-  const reader = request.body?.getReader();
-  const decoder = new TextDecoder();
-  let size = 0;
-  let body = "";
-  while (reader && size <= MAX_LOGIN) {
-    const { done, value } = await reader.read();
-    if (done) return new URLSearchParams(body).get("key") ?? "";
-    size += value.byteLength;
-    body += decoder.decode(value, { stream: true });
+const submittedKey = async (request: Request) =>
+  new URLSearchParams(await readSmall(request, MAX_LOGIN)).get("key") ?? "";
+
+/**
+ * Sends a request on and passes the answer back, until it is over, the client leaves or `work` is stopped. Until then
+ * `work` holds the request and both ends of the answer. Nothing else does once the headers are through, and a request
+ * that is garbage collected no longer tells when its client leaves.
+ */
+async function forward(
+  request: Request,
+  work: Work,
+  target: string,
+  init: RequestInit,
+  pass: (headers: Headers) => Headers,
+): Promise<Response> {
+  const cut = new AbortController();
+  const stopped = Promise.withResolvers<never>();
+  let source: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let output: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const release = () => {
+    work.delete(stop);
+    request.signal.removeEventListener("abort", stop);
+  };
+  const stop = () => {
+    release();
+    cut.abort();
+    const { reason } = cut.signal;
+    stopped.reject(reason);
+    output?.error(reason);
+    // Not left to the signal alone: fetch can lose track of it too. This closes the connection to the backend.
+    source?.cancel(reason).catch(() => {});
+  };
+  work.add(stop);
+  request.signal.addEventListener("abort", stop);
+  if (request.signal.aborted) stop();
+  try {
+    const answer = fetch(target, { ...init, signal: cut.signal }).then((response) => {
+      const reader = response.body?.getReader();
+      source = reader;
+      // An answer that comes after all is not wanted any more.
+      if (cut.signal.aborted) reader?.cancel(cut.signal.reason).catch(() => {});
+      return { response, reader };
+    });
+    const { response, reader } = await Promise.race([answer, stopped.promise]);
+    cut.signal.throwIfAborted();
+    const head = { status: response.status, headers: pass(response.headers) };
+    if (!reader) {
+      release();
+      return new Response(null, head);
+    }
+    const body = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          output = controller;
+        },
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (cut.signal.aborted) return;
+            if (!done) return controller.enqueue(value);
+            release();
+            controller.close();
+          } catch (error) {
+            release();
+            throw error;
+          }
+        },
+        cancel(reason) {
+          release();
+          return reader.cancel(reason);
+        },
+      },
+      // Reads only what the client asks for.
+      { highWaterMark: 0 },
+    );
+    return new Response(body, head);
+  } catch (error) {
+    stop();
+    throw error;
   }
-  return "";
 }
 
 export function gateway(port: number, origin?: string, key?: string) {
@@ -69,29 +144,26 @@ export function gateway(port: number, origin?: string, key?: string) {
       return true;
     }
   };
-  const client = clientPages(clientRoutes(), exists);
-  const sessions = new Map<string, { expires: number; ended: AbortController }>();
-  /** Also cuts off the session's open streams and downloads. */
-  const end = (id: string) => {
-    sessions.get(id)?.ended.abort();
-    sessions.delete(id);
-  };
+  const client = clientPages({ ...clientRoutes(), "GET /devices": devicesPage }, exists);
+  const sessions = sessionStore();
+  const throttle = signInThrottle();
+  /** In local mode there are no sessions to hold what is under way. */
+  const local: Work = new Set();
   const cookie = "__Host-zorro";
   // Lax rather than Strict, so a sign-in survives the way back from a service's OAuth page.
   // Every request that can change something still needs the exact Origin.
-  const setCookie = (id: string, seconds: number) =>
-    `${cookie}=${id}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${seconds}`;
+  const setCookie = (token: string, seconds: number) =>
+    `${cookie}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${seconds}`;
   return async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
-    let signal = request.signal;
+    let work = local;
+    let current = "";
     if (origin) {
       // Browsers send no Origin with a GET or HEAD of their own page, and neither changes anything.
       const reads = request.method === "GET" || request.method === "HEAD";
       if (url.origin !== origin || (!reads && request.headers.get("origin") !== origin))
         return new Response("Invalid origin", { status: 403 });
-      const now = Date.now();
-      for (const [id, { expires }] of sessions) if (expires <= now) end(id);
-      const current =
+      current =
         request.headers
           .get("cookie")
           ?.split(/;\s*/)
@@ -100,25 +172,33 @@ export function gateway(port: number, origin?: string, key?: string) {
       if (request.method === "POST" && url.pathname === "/session") {
         const supplied = Buffer.from(await submittedKey(request));
         const expected = Buffer.from(key!);
-        if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected))
+        // Only once the key is here, so that requests which arrive together can't all slip past. The right key waits
+        // too: an answer to it would tell a guesser as much as signing in.
+        const wait = throttle.wait();
+        if (wait)
+          return new Response(`Too many wrong access keys. Try again in ${wait} seconds.`, {
+            status: 429,
+            headers: { "retry-after": String(wait) },
+          });
+        if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+          throttle.failed();
           return new Response("Invalid access key", { status: 401 });
-        const id = randomBytes(32).toString("hex");
-        end(current);
-        sessions.set(id, { expires: now + LIFETIME, ended: new AbortController() });
-        setTimeout(end, LIFETIME, id).unref();
+        }
+        sessions.end(current);
+        const token = sessions.open(request.headers.get("user-agent"));
         return new Response(null, {
           status: 303,
-          headers: { location: "/", "set-cookie": setCookie(id, LIFETIME / 1000) },
+          headers: { location: "/", "set-cookie": setCookie(token, LIFETIME / 1000) },
         });
       }
       if (request.method === "POST" && url.pathname === "/logout") {
-        end(current);
+        sessions.end(current);
         return new Response(null, {
           status: 303,
           headers: { location: "/", "set-cookie": setCookie("", 0) },
         });
       }
-      const session = sessions.get(current);
+      const session = sessions.use(current);
       if (!session) {
         const isPage = ["/", "/desk"].includes(url.pathname);
         // Signing in always leads to "/", so a link can't choose where it goes.
@@ -129,10 +209,16 @@ export function gateway(port: number, origin?: string, key?: string) {
             })
           : new Response("Sign in again", { status: 401 });
       }
-      signal = AbortSignal.any([signal, session.ended.signal]);
+      work = session.work;
     }
+    const signedOut = () => !!origin && !sessions.has(current);
     const page = client(request);
     if (page) return page;
+    const devices = await deviceRoutes(request, current, origin ? sessions : undefined);
+    if (devices) {
+      if (signedOut()) devices.headers.set("set-cookie", setCookie("", 0));
+      return devices;
+    }
     if (!["GET", "HEAD", "POST"].includes(request.method)) return new Response(null, { status: 405 });
     // Uncompressed, so byte ranges and lengths mean the same on both sides.
     const headers = new Headers({ "accept-encoding": "identity" });
@@ -141,16 +227,9 @@ export function gateway(port: number, origin?: string, key?: string) {
       const value = request.headers.get(name);
       if (value) headers.set(name, value);
     }
-    try {
-      const target = `${backend}${url.pathname}${url.search}`;
-      const response = await fetch(target, {
-        method: request.method,
-        headers,
-        redirect: "manual",
-        signal,
-        ...(request.body ? { body: request.body, duplex: "half" as const } : {}),
-      });
-      const safe = new Headers(response.headers);
+    const target = `${backend}${url.pathname}${url.search}`;
+    const pass = (received: Headers) => {
+      const safe = new Headers(received);
       for (const name of PRIVATE_RESPONSE_HEADERS) safe.delete(name);
       // If the backend compressed anyway, fetch has decoded the body and its length no longer applies.
       if (safe.has("content-encoding"))
@@ -162,12 +241,21 @@ export function gateway(port: number, origin?: string, key?: string) {
         if (next.origin === backend)
           safe.set("location", `${url.origin}${next.pathname}${next.search}${next.hash}`);
       }
-      // The pipe applies the signal to the body itself, however long the stream stays open.
-      const body = response.body?.pipeThrough(new TransformStream(), { signal }) ?? null;
-      return new Response(body, { status: response.status, headers: safe });
+      return safe;
+    };
+    const init = {
+      method: request.method,
+      headers,
+      redirect: "manual" as const,
+      ...(request.body ? { body: request.body, duplex: "half" as const } : {}),
+    };
+    // The session can have ended since it was looked up, and then nothing would stop this request.
+    if (signedOut()) return new Response("Sign in again", { status: 401 });
+    try {
+      return await forward(request, work, target, init, pass);
     } catch {
       // An upload that was under way when its session ended says so, instead of blaming the backend.
-      if (signal.aborted && !request.signal.aborted) return new Response("Sign in again", { status: 401 });
+      if (signedOut()) return new Response("Sign in again", { status: 401 });
       return new Response("Zorro backend unavailable", { status: 503 });
     }
   };
