@@ -1,5 +1,6 @@
 /** The side panel: agent.js runs here on a small stand-in for the browser, with canned answers from the server. */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -98,7 +99,7 @@ type Options = { saved?: Record<string, string>; draft?: boolean; shell?: boolea
 
 /**
  * A chat page with the script, and with shell.js after it when asked for. A path without an answer is served by no
- * plugin; an Error is a lost connection.
+ * plugin; an Error is a lost connection; a function is given what was posted.
  */
 function load(answers: Record<string, unknown>, { saved = {}, draft = true, shell = false }: Options = {}) {
   const page = {} as Page;
@@ -111,7 +112,7 @@ function load(answers: Record<string, unknown>, { saved = {}, draft = true, shel
   body.append(bar);
   page.activeElement = body;
 
-  const requests: { path: string; method: string }[] = [];
+  const requests: { path: string; method: string; body?: unknown }[] = [];
   const drafts: string[] = [];
   const visited: string[] = [];
   const stored = new Map(Object.entries(saved));
@@ -137,14 +138,18 @@ function load(answers: Record<string, unknown>, { saved = {}, draft = true, shel
     },
     navigator: { platform: "MacIntel" },
     location: { assign: (to: string) => visited.push(to) },
+    crypto: { randomUUID },
     sessionStorage: {
       getItem: (key: string) => stored.get(key) ?? null,
       setItem: (key: string, value: string) => void stored.set(key, value),
     },
     fetch: async (path: string, init?: RequestInit) => {
-      requests.push({ path, method: init?.method ?? "GET" });
+      const body: unknown = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      requests.push({ path, method: init?.method ?? "GET", ...(body !== undefined && { body }) });
       const found = answers[path] ?? answers[path.split("?")[0]!];
-      const answer = await (typeof found === "function" ? (found as () => unknown)() : found);
+      const answer = await (typeof found === "function"
+        ? (found as (body: unknown) => unknown)(body)
+        : found);
       if (answer instanceof Error) throw answer;
       if (answer instanceof Response) return answer;
       return answer === undefined ? new Response("Not found", { status: 404 }) : Response.json(answer);
@@ -796,7 +801,9 @@ test("the panel only reads, from addresses that a plugin serves", async () => {
     app.requests.filter(({ method }) => method !== "GET"),
     [],
   );
-  assert.doesNotMatch(script, /method:|innerHTML|insertAdjacentHTML/);
+  assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML/);
+  // Everything it asks goes through the fetch that these tests watch. The tests below say when that may be a POST.
+  assert.doesNotMatch(script, /sendBeacon|XMLHttpRequest|WebSocket/);
 
   const folder = join(ROOT, "plugins");
   const sources = readdirSync(folder, { recursive: true, encoding: "utf8" })
@@ -811,4 +818,213 @@ test("the panel only reads, from addresses that a plugin serves", async () => {
     [...asked].filter((path) => !served.has(path)),
     [],
   );
+});
+
+const MAIL_DRAFTS = "zorro:mail-drafts";
+const REQUEST = "/connections#request-r1";
+
+/** An inbox that can submit mail. Its review accepts every draft as it is, unless `answers` says otherwise. */
+function composer(answers: Record<string, unknown> = {}, saved: Record<string, string> = {}) {
+  const app = load(
+    {
+      "/mail/inbox": { account: "ca_1", messages: [mail("m1"), mail("m2")] },
+      "/mail/review": (draft: unknown) => ({ draft }),
+      "/mail/submit": { status: "pending", href: REQUEST },
+      ...answers,
+    },
+    { saved },
+  );
+  const field = (name: string) => {
+    const found = app
+      .shown()
+      .all()
+      .find(({ dataset }) => dataset.key === `compose:${name}`);
+    assert.ok(found, `There is no field ${name} in: ${app.text()}`);
+    return found;
+  };
+  const type = (name: string, value: string) => {
+    const input = field(name);
+    input.value = value;
+    (input.oninput as () => void)();
+  };
+  return {
+    ...app,
+    field,
+    type,
+    has: (key: string) =>
+      app
+        .shown()
+        .all()
+        .some(({ dataset }) => dataset.key === key),
+    kept: () => JSON.parse(app.stored.get(MAIL_DRAFTS) ?? "[]") as Record<string, unknown>[],
+    /** Everything that was not only read, in order. */
+    posts: () =>
+      app.requests.filter(({ method }) => method !== "GET").map(({ path, body }) => ({ path, body })),
+    write: async () => {
+      await app.open("inbox");
+      await app.press("mail:m1");
+      await app.press("compose:reply");
+      type("to", "ada@example.com, bob@example.com");
+      type("body", "Noon works.");
+    },
+    review: async () => {
+      const form = app
+        .shown()
+        .all()
+        .find(({ tag }) => tag === "form");
+      assert.ok(form, `There is no form in: ${app.text()}`);
+      (form.onsubmit as (event: object) => void)({ preventDefault() {} });
+      await app.settle();
+    },
+  };
+}
+type Composer = ReturnType<typeof composer>;
+const paths = (app: Composer) => app.posts().map(({ path }) => path);
+
+test("looking at mail, writing a draft and following a request only read", async () => {
+  const pending = {
+    key: "k2",
+    kind: "reply",
+    messageId: "m2",
+    account: "ca_1",
+    about: "Subject m2",
+    to: "ada@example.com",
+    cc: "",
+    bcc: "",
+    body: "Hello",
+    asked: true,
+    status: "pending",
+    href: REQUEST,
+  };
+  const app = composer(
+    { "/mail/submission": { status: "pending", href: REQUEST } },
+    { [MAIL_DRAFTS]: JSON.stringify([pending]) },
+  );
+  await app.write();
+  assert.equal(app.field("to").value, "ada@example.com, bob@example.com");
+  await app.press("mail:m2");
+  assert.match(app.text(), /Waiting for your approval/);
+  await app.press("compose:check");
+  await app.open("schedule");
+  await app.open("inbox");
+  await app.press("mail:m1");
+  assert.equal(app.field("body").value, "Noon works.");
+  await app.press("mail:back");
+
+  const looked = app.requests.filter(({ path }) => path === "/mail/submission?key=k2");
+  assert.equal(looked.length, 3, "on each opening of the inbox, and when asked");
+  assert.deepEqual(app.posts(), []);
+});
+
+test("a review only checks the draft", async () => {
+  const app = composer();
+  await app.write();
+  await app.review();
+  const [draft] = app.kept();
+  const checked = {
+    key: draft!.key,
+    kind: "reply",
+    messageId: "m1",
+    account: "ca_1",
+    to: ["ada@example.com", "bob@example.com"],
+    cc: [],
+    bcc: [],
+    body: "Noon works.",
+  };
+  assert.deepEqual(app.posts(), [{ path: "/mail/review", body: checked }]);
+  assert.match(app.text(), /Is this reply right\?/);
+  assert.match(app.text(), /Nothing is sent yet/);
+  assert.equal(app.page.activeElement, app.control("compose:edit"), "a second Enter must not submit");
+  await app.press("mail:m2");
+  await app.open("inbox");
+  assert.deepEqual(paths(app), ["/mail/review"]);
+
+  const refused = composer({
+    "/mail/review": () => Response.json({ error: "“bob” is not a plain email address." }, { status: 400 }),
+  });
+  await refused.write();
+  await refused.review();
+  assert.match(refused.text(), /“bob” is not a plain email address/);
+  assert.equal(refused.has("compose:submit"), false);
+  assert.deepEqual(paths(refused), ["/mail/review"]);
+});
+
+test("pressing the button submits exactly what was shown, once", async () => {
+  const app = composer({
+    "/mail/review": (draft: unknown) => ({ draft: { ...(draft as object), body: "As it was checked." } }),
+  });
+  await app.write();
+  await app.review();
+  assert.match(app.text(), /ada@example\.com\nbob@example\.com/);
+  assert.match(app.text(), /As it was checked\./);
+  // Twice before the panel has an answer.
+  const send = app.control("compose:submit");
+  (send.onclick as () => void)();
+  (send.onclick as () => void)();
+  await app.settle();
+  const [review, submit, ...more] = app.posts();
+  assert.deepEqual(submit, {
+    path: "/mail/submit",
+    body: { ...(review!.body as object), body: "As it was checked." },
+  });
+  assert.deepEqual(more, []);
+  assert.match(app.text(), /Waiting for your approval\. Nothing has been sent\./);
+  assert.deepEqual(app.links(), [REQUEST]);
+  assert.equal(app.has("compose:submit"), false);
+});
+
+test("a cancelled draft is never submitted", async () => {
+  const app = composer();
+  await app.write();
+  await app.review();
+  await app.press("compose:edit");
+  assert.equal(app.field("body").value, "Noon works.");
+  await app.press("compose:discard");
+  await app.press("compose:keep");
+  assert.equal(app.field("body").value, "Noon works.");
+  await app.press("compose:discard");
+  assert.equal(app.kept().length, 1, "it asks first");
+  await app.press("compose:gone");
+  assert.deepEqual(app.kept(), []);
+  await app.press("compose:reply");
+  for (const name of ["to", "cc", "bcc", "body"]) assert.equal(app.field(name).value, "", name);
+  assert.deepEqual(paths(app), ["/mail/review"]);
+});
+
+test("a lost answer is shown as unknown and is not submitted again", async () => {
+  // The connection breaks, or the page is reloaded while it still waits.
+  for (const lost of [new Error("offline"), () => new Promise(() => {})]) {
+    const app = composer({ "/mail/submit": lost, "/mail/submission": new Error("offline") });
+    await app.write();
+    await app.review();
+    await app.press("compose:submit");
+    assert.match(app.text(), /It is not known whether your request arrived/);
+    for (const key of ["compose:submit", "compose:review", "compose:again", "compose:dismiss"])
+      assert.equal(app.has(key), false, key);
+    assert.deepEqual(paths(app), ["/mail/review", "/mail/submit"]);
+
+    const reloaded = composer(
+      { "/mail/submission": { status: "pending", href: REQUEST } },
+      Object.fromEntries(app.stored),
+    );
+    await reloaded.open("inbox");
+    await reloaded.press("mail:m1");
+    assert.match(reloaded.text(), /Waiting for your approval/);
+    await reloaded.press("compose:check");
+    assert.deepEqual(reloaded.posts(), []);
+  }
+});
+
+test("a request that never arrived can be submitted again under the same key", async () => {
+  const app = composer({ "/mail/submit": new Error("offline"), "/mail/submission": { status: "none" } });
+  await app.write();
+  await app.review();
+  await app.press("compose:submit");
+  assert.match(app.text(), /The request was not made\. You can review it again\./);
+  assert.deepEqual(paths(app), ["/mail/review", "/mail/submit"], "it does not try again by itself");
+  await app.review();
+  await app.press("compose:submit");
+  const submitted = app.posts().filter(({ path }) => path === "/mail/submit");
+  assert.equal(submitted.length, 2);
+  assert.deepEqual(submitted[1], submitted[0]);
 });

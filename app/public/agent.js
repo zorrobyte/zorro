@@ -2,8 +2,9 @@
  * Zorro's side panel: what it did, what is scheduled, what was approved, who it is, and the inbox.
  *
  * `window.zorroPanel(tab)` opens it at "activity", "schedule", "approvals", "identity" or "inbox"; without a tab it opens
- * where it was left. The panel only reads. Decisions, edits and sending happen on their own pages or in the chat, so
- * every request here is a GET, and all text from the server is shown as text, never as markup.
+ * where it was left. The panel reads, with one exception: the inbox can check a draft and ask for it to be sent, each
+ * only when the owner presses a button. Decisions, approvals included, happen on their own pages or in the chat. All
+ * text from the server is shown as text, never as markup.
  */
 (() => {
   "use strict";
@@ -16,6 +17,7 @@
     retrying: "Retrying", unfinished: "No result", proposed: "Awaiting review", pending: "Awaiting review",
     approved: "Approved", uncertain: "Unconfirmed", denied: "Declined", expired: "Expired", blocked: "Refused by your rules",
     waiting: "Waiting", scheduled: "Scheduled", paused: "Paused",
+    draft: "Draft", accepted: "Approved", sent: "Sent", withdrawn: "Withdrawn", unknown: "Not known",
   };
   const FIELDS = { to: "To", subject: "Subject", body: "Message", calendar: "Calendar", list: "List", title: "Title",
     start: "Starts", end: "Ends", due: "Due", notes: "Notes", url: "Address", app: "App" };
@@ -67,10 +69,13 @@
   }
 
   const problem = (message, status) => Object.assign(new Error(message), { status });
-  async function api(path) {
+  /** With a `body` it is a POST, which only the inbox uses. */
+  async function api(path, body) {
     let response;
     try {
-      response = await fetch(path, { cache: "no-store" });
+      response = await fetch(path, { cache: "no-store", ...(body && {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+      }) });
     } catch {
       throw problem("Couldn’t reach Zorro. Check the connection and try again.");
     }
@@ -479,14 +484,16 @@
   // Inbox
 
   async function loadInbox() {
-    const { messages } = await api("/mail/inbox");
+    for (const draft of mailDrafts.values()) if (draft.asked && stateOf(draft).open) void check(draft);
+    const { messages, account } = await api("/mail/inbox");
     if (!Array.isArray(messages)) throw problem("The inbox sent an answer that could not be read. Try again.");
     const seen = new Set();
-    return messages.filter((mail) => {
+    // Without an account nothing can be submitted, so no draft is offered.
+    return { account: typeof account === "string" ? account : "", messages: messages.filter((mail) => {
       if (!mail?.id || seen.has(String(mail.id))) return false;
       seen.add(String(mail.id));
       return true;
-    });
+    }) };
   }
   function mailTime(date) {
     const at = typeof date === "number" || /^\d{12,}$/.test(date ?? "") ? Number(date) : Date.parse(date);
@@ -505,35 +512,257 @@
     else go("inbox", { failed: "This browser did not keep the draft. Write to Zorro in the chat instead." });
   }
   function choose(id) {
-    go("inbox", { mail: id, failed: "" });
+    go("inbox", { mail: id, failed: "", discarding: "" });
     // On a narrow panel the list gives way to the message, and would take the focus with it.
     const { section } = views.inbox;
     if (find(section, `mail:${id}`)?.offsetParent === null) find(section, "mail:back")?.focus();
+  }
+
+  // Drafts of replies and forwards. Each belongs to one message of one account, and stays in this browser tab until it
+  // is submitted or discarded. Its key makes one request at most, however often it is submitted.
+
+  const MAIL_DRAFTS = "zorro:mail-drafts";
+  const MAIL_FIELDS = { to: "To", cc: "Cc", bcc: "Bcc", body: "Message" };
+  /** What each state of a submitted draft means. `open` may still change; after `again` it can be edited anew. */
+  const SUBMITTED = {
+    unknown: { text: "It is not known whether your request arrived. Nothing is sent without your approval.", open: true },
+    pending: { text: "Waiting for your approval. Nothing has been sent.", open: true },
+    accepted: { text: "You approved it. Gmail has not confirmed yet that it was sent.", open: true },
+    uncertain: { text: "It may have been sent. Look in Sent in Gmail before you write again. Zorro does not try again.",
+      open: true, again: "It was not sent, edit again" },
+    sent: { text: "Gmail confirmed that it was sent." },
+    denied: { text: "You declined it. Nothing was sent.", again: "Edit again" },
+    expired: { text: "It was not approved in time. Nothing was sent.", again: "Edit again" },
+    withdrawn: { text: "It was withdrawn because you changed the permissions. Nothing was sent.", again: "Edit again" },
+    failed: { text: "Gmail or Composio reported a failure. See the details in Connections.", again: "Edit again" },
+  };
+  const known = (state) => (Object.hasOwn(SUBMITTED, state ?? "") ? state : "uncertain");
+  const stateOf = (draft) => SUBMITTED[known(draft.status)];
+
+  /** By message id. What was kept may come from an older version, so anything odd is left out. */
+  const mailDrafts = new Map((() => {
+    try {
+      return JSON.parse(session.read(MAIL_DRAFTS) ?? "[]").filter((draft) => ["reply", "forward"].includes(draft?.kind)
+        && ["key", "messageId", "account", "about", ...Object.keys(MAIL_FIELDS)].every((name) => typeof draft[name] === "string"));
+    } catch {
+      return [];
+    }
+  })().map((draft) => [draft.messageId, draft]));
+  const editors = new Map();
+  /** Keys of the drafts that wait for an answer. */
+  const busy = new Set();
+  function keepDrafts() {
+    views.inbox.unkept = !session.write(MAIL_DRAFTS, JSON.stringify([...mailDrafts.values()]));
+  }
+  function compose(mail, kind) {
+    const messageId = String(mail.id);
+    mailDrafts.set(messageId, { key: crypto.randomUUID(), kind, messageId, account: views.inbox.source.data.account,
+      about: line(mail.subject), to: "", cc: "", bcc: "", body: "" });
+    keepDrafts();
+    go("inbox", { failed: "" }, "compose:to");
+  }
+  function discard(draft) {
+    mailDrafts.delete(draft.messageId);
+    editors.delete(draft.key);
+    keepDrafts();
+    go("inbox", { discarding: "" }, `mail:${draft.messageId}`);
+  }
+  /** Redraws, and moves the focus only if the owner is still at this draft. */
+  function settleAt(draft, focus) {
+    const { section, mail } = views.inbox;
+    go("inbox", {}, !section.hidden && !panel.hidden && mail === draft.messageId ? focus : undefined);
+  }
+
+  const addresses = (text) => text.split(/[\s,;]+/).filter(Boolean);
+  const contents = ({ key, kind, messageId, account, to, cc, bcc, body }) =>
+    ({ key, kind, messageId, account, to: addresses(to), cc: addresses(cc), bcc: addresses(bcc), body });
+
+  /** The server checks the draft. What it answers is shown, and exactly that can then be submitted. */
+  async function review(draft) {
+    if (busy.has(draft.key)) return;
+    busy.add(draft.key);
+    draft.error = "";
+    paint("inbox");
+    try {
+      const { draft: checked } = await api("/mail/review", contents(draft));
+      if (checked?.key !== draft.key) throw problem("Zorro sent an answer that could not be read. Try again.");
+      views.inbox.reviewed = checked;
+    } catch (error) {
+      draft.error = error.message;
+    }
+    busy.delete(draft.key);
+    keepDrafts();
+    // Not the button that submits: a second press of Enter must not confirm.
+    settleAt(draft, draft.error ? "compose:review" : "compose:edit");
+  }
+  async function submit(draft, checked) {
+    if (busy.has(draft.key)) return;
+    busy.add(draft.key);
+    // Kept before it is asked, so that a reload in between does not make it look unsubmitted.
+    Object.assign(draft, { asked: true, status: "unknown", href: "", error: "" });
+    views.inbox.reviewed = undefined;
+    keepDrafts();
+    paint("inbox");
+    try {
+      settle(draft, await api("/mail/submit", checked));
+    } catch (error) {
+      // Only these two say for certain that this submission was refused.
+      if (error.status === 400 || error.status === 409) Object.assign(draft, { asked: false, status: "", error: error.message });
+      else await lookUp(draft, error.message);
+    }
+    busy.delete(draft.key);
+    keepDrafts();
+    settleAt(draft, draft.asked ? "compose:check" : "compose:review");
+  }
+  const settle = (draft, { status: state, href }) =>
+    Object.assign(draft, { status: known(state), href: typeof href === "string" ? href : "", error: "" });
+  async function check(draft) {
+    // One thing at a time for each draft: a look-up during a submission would find nothing yet.
+    if (busy.has(draft.key)) return;
+    busy.add(draft.key);
+    paint("inbox");
+    await lookUp(draft);
+    busy.delete(draft.key);
+    keepDrafts();
+    paint("inbox");
+  }
+  async function lookUp(draft, reason = "") {
+    try {
+      const answer = await api(`/mail/submission?key=${encodeURIComponent(draft.key)}`);
+      if (answer.status !== "none") settle(draft, answer);
+      else if (draft.status === "unknown")
+        Object.assign(draft, { asked: false, status: "", error: `${reason} The request was not made. You can review it again.`.trim() });
+      // It was there before, so it is not safe to submit it again.
+      else settle(draft, { status: "uncertain" });
+    } catch (error) {
+      draft.error = error.message;
+    }
+  }
+  /** A new key, because the old one stays with the request it made. */
+  function editAgain(draft) {
+    editors.delete(draft.key);
+    Object.assign(draft, { key: crypto.randomUUID(), account: views.inbox.source.data.account, asked: false, status: "", href: "", error: "" });
+    keepDrafts();
+    go("inbox", {}, "compose:to");
+  }
+
+  /** Made once for each draft, so that drawing the view again does not disturb what is being typed. */
+  function editor(draft) {
+    let made = editors.get(draft.key);
+    if (!made) {
+      const field = (name, props = {}) => {
+        const input = el(name === "body" ? "textarea" : "input", { key: `compose:${name}`, value: draft[name], ...props });
+        input.oninput = () => {
+          draft[name] = input.value;
+          keepDrafts();
+        };
+        return el("label", {}, name === "body" && draft.kind === "forward" ? "Note (optional)" : MAIL_FIELDS[name], input);
+      };
+      const address = { type: "text", inputMode: "email", autocomplete: "off", autocapitalize: "none", spellcheck: false, maxLength: 5000 };
+      const fields = el("fieldset", { "aria-label": draft.kind === "forward" ? "Forward" : "Reply" }, field("to", address),
+        draft.kind === "reply" && [field("cc", address), field("bcc", address)], field("body", { rows: 8, maxLength: 10_000 }),
+        el("div", { className: "agent-actions" }, el("button", { type: "submit", key: "compose:review" }, "Review"),
+          button("compose:discard", "Discard", () => go("inbox", { discarding: draft.key }, "compose:keep"))));
+      const form = el("form", { className: "agent-compose" }, fields);
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        void review(draft);
+      };
+      made = { form, fields };
+      editors.set(draft.key, made);
+    }
+    made.fields.disabled = busy.has(draft.key);
+    return made.form;
+  }
+  const recipients = ({ to, cc, bcc }) => [["To", to], ["Cc", cc], ["Bcc", bcc]];
+  function draftView(draft, mail, view) {
+    const { account } = view.source.data;
+    const kind = draft.kind === "forward" ? "Forward" : "Reply";
+    const error = draft.error && el("p", { className: "agent-note", role: "alert" }, draft.error);
+    const unkept = view.unkept && dim("This browser does not keep drafts. It is lost when you leave this page.");
+    if (draft.asked) {
+      const { text, open, again } = stateOf(draft);
+      const waits = busy.has(draft.key);
+      return el("section", { className: "agent-card", "aria-label": kind, "aria-live": "polite" },
+        el("div", { className: "agent-top" }, el("h4", {}, kind), tag(known(draft.status))),
+        el("p", {}, text), error, facts(recipients(draft)), pre(draft.body),
+        link(draft.href, draft.status === "pending" ? "Review and decide →" : "See the request →"),
+        el("div", { className: "agent-actions" },
+          open && button("compose:check", "Check again", () => void check(draft), { disabled: waits }),
+          again && account && button("compose:again", again, () => editAgain(draft)),
+          draft.status !== "unknown" && button("compose:dismiss", "Dismiss", () => discard(draft))));
+    }
+    if (view.discarding === draft.key)
+      return el("section", { className: "agent-card", "aria-label": kind }, el("p", {}, "Discard this draft? It cannot be brought back."),
+        el("div", { className: "agent-actions" }, button("compose:keep", "Keep it", () => go("inbox", { discarding: "" }, "compose:discard")),
+          button("compose:gone", "Discard draft", () => discard(draft))));
+    if (draft.account !== account)
+      return el("section", { className: "agent-card", "aria-label": kind }, el("h4", {}, kind),
+        el("p", { className: "agent-note", role: "alert" }, account
+          ? "Gmail is now connected with another account than the one this draft was written for. It cannot be submitted."
+          : "Zorro cannot submit mail at the moment. The draft is kept."),
+        facts(recipients(draft)), pre(draft.body),
+        el("div", { className: "agent-actions" }, button("compose:discard", "Discard", () => go("inbox", { discarding: draft.key }, "compose:keep"))));
+    const checked = view.reviewed?.key === draft.key ? view.reviewed : undefined;
+    if (checked)
+      return el("section", { className: "agent-card", "aria-label": `Confirm this ${kind.toLowerCase()}` },
+        el("h4", {}, `Is this ${kind.toLowerCase()} right?`),
+        facts([...recipients(checked).map(([name, list]) => [name, list.join("\n")]), ["About", draft.about], ["Gmail account", checked.account]]),
+        pre(checked.body), draft.kind === "forward" && dim("Gmail adds the original message."),
+        dim("Nothing is sent yet. You approve this exact request in Connections next."),
+        el("div", { className: "agent-actions" },
+          button("compose:edit", "← Edit", () => go("inbox", { reviewed: undefined }, "compose:review")),
+          button("compose:submit", "Ask to send", () => void submit(draft, checked), { className: "main" })));
+    return el("section", { className: "agent-card", "aria-label": kind }, el("h4", {}, kind),
+      dim("Enter plain addresses yourself, with commas between them.",
+        mail && ` This message says it is from ${line(mail.from) || "nobody"}. Anyone can write that, so it is not filled in.`),
+      error, unkept, editor(draft));
+  }
+  function mailActions(mail, account) {
+    return [
+      account && el("div", { className: "agent-actions" }, button("compose:reply", "Reply", () => compose(mail, "reply"), { className: "main" }),
+        button("compose:forward", "Forward", () => compose(mail, "forward"))),
+      el("div", { className: "agent-actions" },
+        button("mail:reply", "Reply in chat", () => draft(mail, false), account ? {} : { className: "main" }),
+        button("mail:forward", "Forward in chat", () => draft(mail, true))),
+      dim("In chat, this writes a draft there. Nothing is sent."),
+    ];
   }
   define("inbox", "Inbox", loadInbox, (view) => {
     const { data } = view.source;
     const notes = status(view.source, "inbox", "The inbox is not available. Connect your mail in Connections first.");
     if (!data) return [notes, view.source.error && dim(link("/connections", "Open Connections →"))];
-    if (!data.length) return [notes, dim("The inbox is empty.")];
-    const mail = data.find(({ id }) => String(id) === view.mail);
+    const { messages, account } = data;
+    // A draft stays within reach when its message has left the inbox.
+    const apart = [...mailDrafts.values()].filter(({ messageId }) => !messages.some(({ id }) => String(id) === messageId));
+    if (!messages.length && !apart.length) return [notes, dim("The inbox is empty.")];
+    const mail = messages.find(({ id }) => String(id) === view.mail);
+    const written = mailDrafts.get(view.mail);
+    const mark = (id) => {
+      const found = mailDrafts.get(id);
+      return found && tag(found.asked ? known(found.status) : "draft");
+    };
+    const row = (id, title, about, more) => el("li", {}, button(`mail:${id}`, [
+      el("span", { className: "agent-top" }, el("strong", {}, title), mark(id)),
+      el("span", { className: "agent-about" }, about || "(no subject)"),
+      more && el("small", {}, more),
+    ], () => choose(id), { className: "agent-row", "aria-current": id === view.mail ? "true" : undefined }));
     return [
       notes,
-      el("div", { className: `agent-mail${mail ? " reading" : ""}` },
-        el("ul", { "aria-label": "Messages", scroll: "list" }, data.map((item) => el("li", {},
-          button(`mail:${item.id}`, [
-            el("strong", {}, line(item.from) || "Unknown sender"),
-            el("span", { className: "agent-about" }, line(item.subject) || "(no subject)"),
-            el("small", {}, `${mailTime(item.date)}${item.snippet ? ` · ${line(item.snippet)}` : ""}`),
-          ], () => choose(String(item.id)), { className: "agent-row", "aria-current": item === mail ? "true" : undefined })))),
-        el("article", { scroll: `mail:${view.mail}`, "aria-label": "Message" }, mail ? [
-          button("mail:back", "← Messages", () => go("inbox", { mail: undefined }, `mail:${mail.id}`), { className: "agent-back" }),
-          el("h3", {}, line(mail.subject) || "(no subject)"),
-          facts([["From", mail.from], ["To", mail.to], ["Date", mailTime(mail.date)]]),
-          pre(mail.body || mail.snippet) ?? dim("This message has no text."),
+      el("div", { className: `agent-mail${mail || written ? " reading" : ""}` },
+        el("ul", { "aria-label": "Messages", scroll: "list" },
+          apart.map(({ messageId, kind, about }) => row(messageId, kind === "forward" ? "Your forward" : "Your reply", about)),
+          messages.map((item) => row(String(item.id), line(item.from) || "Unknown sender", line(item.subject),
+            `${mailTime(item.date)}${item.snippet ? ` · ${line(item.snippet)}` : ""}`))),
+        el("article", { scroll: `mail:${view.mail}`, "aria-label": "Message" }, mail || written ? [
+          button("mail:back", "← Messages", () => go("inbox", { mail: undefined }, `mail:${view.mail}`), { className: "agent-back" }),
+          el("h3", {}, line(mail ? mail.subject : written.about) || "(no subject)"),
+          mail ? [
+            facts([["From", mail.from], ["To", mail.to], ["Date", mailTime(mail.date)]]),
+            pre(mail.body || mail.snippet) ?? dim("This message has no text."),
+          ] : dim("This message is no longer in the inbox."),
           view.failed && el("p", { className: "agent-note", role: "alert" }, view.failed),
-          el("div", { className: "agent-actions" }, button("mail:reply", "Reply in chat", () => draft(mail, false), { className: "main" }),
-            button("mail:forward", "Forward in chat", () => draft(mail, true))),
-          dim("This writes a draft in the chat. Nothing is sent."),
+          written ? draftView(written, mail, view) : mailActions(mail, account),
         ] : dim("Choose a message to read it."))),
     ];
   });
@@ -678,6 +907,11 @@
     #agent-panel .agent-search input { flex: 1; width: auto; min-width: 0; min-height: 42px; margin: 0; padding: 0 14px; font: 16px system-ui, sans-serif;
       color: inherit; background: var(--a-card); border: 1px solid var(--a-line); border-radius: 12px; }
     #agent-panel .agent-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    #agent-panel form.agent-compose { display: block; max-width: none; margin: 0; padding: 0; background: none; border: 0; }
+    #agent-panel fieldset { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+    #agent-panel fieldset label { display: grid; gap: 4px; margin: 0; font-size: 14px; color: var(--a-dim); }
+    #agent-panel fieldset :is(input, textarea) { width: 100%; min-height: 42px; margin: 0; padding: 9px 12px; font: 16px/1.4 system-ui, sans-serif;
+      color: var(--a-fg); background: var(--a-bg); border: 1px solid var(--a-line); border-radius: 12px; resize: vertical; }
     #agent-panel #agent-inbox { overflow: hidden; }
     #agent-panel .agent-mail { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(200px, 2fr) 3fr; gap: 16px; }
     #agent-panel .agent-mail > ul { align-content: start; overflow-y: auto; padding: 2px; }

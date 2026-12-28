@@ -120,18 +120,32 @@ function parseMessage(mail: Json): MailMessage | undefined {
   };
 }
 
-/** The messages in a tool result, which Composio may wrap in `data` or `response_data`. An unreadable one throws. */
-export function parseInbox(result: unknown): MailMessage[] {
-  let list: unknown[] | undefined;
+/** What `pick` finds in a tool result, which Composio may wrap in `data` or `response_data`. */
+function unwrap<T>(result: unknown, pick: (level: Json) => T | undefined): T {
   for (let level = result; isObject(level); level = level.data ?? level.response_data) {
     // Its own text is left out: it may quote a credential or mail.
     if (level.successful === false) throw new Error("Gmail reported an error.");
-    if (Array.isArray(level.messages)) {
-      list = level.messages;
-      break;
-    }
+    const found = pick(level);
+    if (found !== undefined) return found;
   }
-  if (!list) throw new Error("Gmail returned an unexpected result.");
+  throw new Error("Gmail returned an unexpected result.");
+}
+
+/** Which message a tool result is about, and the thread Gmail keeps it in. An unreadable one throws. */
+export const parseSource = (result: unknown): { id: string; threadId: string } =>
+  unwrap(result, (level) => {
+    const id = level.messageId ?? level.id;
+    const threadId = level.threadId ?? level.thread_id;
+    return typeof id === "string" && typeof threadId === "string" && id && threadId
+      ? { id, threadId }
+      : undefined;
+  });
+
+/** The messages in a tool result. An unreadable one throws. */
+export function parseInbox(result: unknown): MailMessage[] {
+  const list = unwrap(result, ({ messages }) =>
+    Array.isArray(messages) ? (messages as unknown[]) : undefined,
+  );
   const messages = list
     .slice(0, MAX_MESSAGES)
     .filter(isObject)
