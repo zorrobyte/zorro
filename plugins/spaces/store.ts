@@ -22,7 +22,22 @@ export type Snapshot = {
   state?: FileRef;
   at: number;
 };
-type SpaceRecord = { versions: Record<string, Version>; state?: FileRef; snapshot?: Snapshot };
+/** A page anyone can see. The finished document is a blob of its own, exactly as the owner approved it. */
+export type PublicLink = {
+  token: string;
+  title: string;
+  version: number;
+  /** Of what the owner approved. */
+  digest: string;
+  page: FileRef;
+  at: number;
+};
+type SpaceRecord = {
+  versions: Record<string, Version>;
+  state?: FileRef;
+  snapshot?: Snapshot;
+  publicLink?: PublicLink;
+};
 
 /** The latest facts about a Space, without its files. */
 export type Item = {
@@ -39,6 +54,9 @@ export type Item = {
   updatedAt: number;
   deletedAt?: number;
   published?: Pick<Snapshot, "token" | "title" | "icon" | "version" | "stateRevision" | "at">;
+  publicLink?: Omit<PublicLink, "page">;
+  /** Counts the public links that ended, so that an approval from before cannot bring one back. */
+  publicEnded?: number;
   /** Lets the owner's page retry a create without making a second Space. */
   requestId?: string;
 };
@@ -64,6 +82,7 @@ const DAY = 24 * 60 * 60 * 1000;
 const DEFAULT_ICON = "✨";
 const ID = /^[0-9a-f]{12}$/;
 const TOKEN = /^[0-9a-f]{60}$/;
+const PUBLIC_QUERY = /^\?token=([0-9a-f]{64})$/;
 
 export const Index = defineDoc<{ items: Record<string, Item> }>({
   kind: "zorro.spaces",
@@ -88,7 +107,7 @@ export const shardOf = (id: string) => Shards[Number.parseInt(id.slice(0, 2), 16
 export const fail = (error: string, status = 400): Failure => ({ error, status });
 export const missing = fail("There is no such Space.", 404);
 const noVersion = fail("That version is no longer kept.", 404);
-const changed = fail("This Space was changed somewhere else in the meantime. Reload it first.", 409);
+export const outdated = fail("This Space was changed somewhere else in the meantime. Reload it first.", 409);
 const full = fail(`There are already ${MAX_SPACES} Spaces. Delete some first.`, 409);
 
 /** A copy that shares nothing with the document it comes from. */
@@ -107,12 +126,13 @@ const countLive = (items: Record<string, Item>) =>
 const refsIn = (files: Files): FileRef[] => FILE_NAMES.flatMap((name) => files[name] ?? []);
 const blobsIn = (files: Files) => refsIn(files).map((file) => file.blob);
 export function blobsOf(record: Readonly<SpaceRecord>): string[] {
-  const { versions, state, snapshot } = record;
+  const { versions, state, snapshot, publicLink } = record;
   return [
     ...Object.values(versions).flatMap((version) => blobsIn(version.files)),
     ...(state ? [state.blob] : []),
     ...(snapshot ? blobsIn(snapshot.files) : []),
     ...(snapshot?.state ? [snapshot.state.blob] : []),
+    ...(publicLink ? [publicLink.page.blob] : []),
   ];
 }
 /** The candidates that the record does not name. Versions and the snapshot share the blobs they have in common. */
@@ -162,7 +182,7 @@ export async function save(tx: Tx, draft: Draft, by: Author, at: number): Promis
 
   const same = !!existing && FILE_NAMES.every((name) => files[name]?.sha === previous[name]?.sha);
   // A save that was stored but whose answer got lost is repeated with the old base, and is no conflict.
-  if (existing && !same && draft.base !== undefined && draft.base !== existing.item.version) return changed;
+  if (existing && !same && draft.base !== undefined && draft.base !== existing.item.version) return outdated;
 
   let id = existing?.item.id ?? newId();
   while (!existing && Object.hasOwn(items, id)) id = newId();
@@ -224,7 +244,7 @@ export async function saveState(
   if (!found) return missing;
   const { item, record } = found;
   if (record.state?.sha === state.sha) return { item, drop: unused(record, [state.blob]) };
-  if (base !== undefined && base !== item.stateRevision) return changed;
+  if (base !== undefined && base !== item.stateRevision) return outdated;
   const candidates = record.state ? [record.state.blob] : [];
   record.state = state;
   item.stateRevision++;
@@ -238,7 +258,7 @@ export async function publish(tx: Tx, id: string, at: number, base?: number): Pr
   const found = await take(tx, id);
   if (!found) return missing;
   const { item, record } = found;
-  if (base !== undefined && base !== item.version) return changed;
+  if (base !== undefined && base !== item.version) return outdated;
   const latest = record.versions[String(item.version)];
   if (!latest) return noVersion;
   const before = record.snapshot;
@@ -258,21 +278,78 @@ export async function publish(tx: Tx, id: string, at: number, base?: number): Pr
   return { item, drop: unused(record, old) };
 }
 
-/** Ends the link for good: publishing later makes a new one. */
-export async function revoke(tx: Tx, id: string): Promise<Change | Failure> {
+/** What the owner approved, with the finished page that belongs to it. */
+export type Approved = Pick<PublicLink, "title" | "version" | "digest" | "page"> & { ended: number };
+
+/**
+ * Makes the approved page public, or lets the public link show it from now on. The version's files never change, so
+ * the draft is still the approved one if these facts are. Repeating an approval that is in effect changes nothing.
+ */
+export async function publishPublic(
+  tx: Tx,
+  id: string,
+  { ended, ...approved }: Approved,
+  at: number,
+): Promise<Change | Failure> {
+  const found = await take(tx, id);
+  if (!found) return missing;
+  const { item, record } = found;
+  const { version, title, publicEnded = 0 } = item;
+  if (version !== approved.version || title !== approved.title || publicEnded !== ended) return outdated;
+  const before = record.publicLink;
+  if (before?.digest === approved.digest) return { item, drop: unused(record, [approved.page.blob]) };
+  setPublic(item, record, { ...approved, token: before?.token ?? newPublicToken(), at });
+  await put(tx, item, record);
+  return { item, drop: before ? unused(record, [before.page.blob]) : [] };
+}
+
+/** Replaces the public link that has this token. When it was replaced already, there is nothing left to do. */
+export async function rotatePublic(tx: Tx, id: string, token: string): Promise<Change | Failure> {
+  const found = await take(tx, id);
+  if (!found) return missing;
+  const { item, record } = found;
+  const { publicLink } = record;
+  if (!publicLink) return fail("This Space has no public link.", 404);
+  if (publicLink.token === token) {
+    setPublic(item, record, { ...publicLink, token: newPublicToken() });
+    await put(tx, item, record);
+  }
+  return { item, drop: [] };
+}
+
+/** Unlike the other tokens this one contains no id, because strangers get to see it. */
+const newPublicToken = () => randomBytes(32).toString("hex");
+function setPublic(item: Item, record: SpaceRecord, link: PublicLink) {
+  const { page: _, ...facts } = link;
+  record.publicLink = link;
+  item.publicLink = facts;
+}
+
+type LinkKind = "private" | "public";
+/** Ends links for good: publishing later makes a new one. */
+async function end(tx: Tx, id: string, kinds: readonly LinkKind[]): Promise<Change | Failure> {
   const found = await take(tx, id);
   if (!found) return missing;
   const { item, record } = found;
   const before = blobsOf(record);
-  delete record.snapshot;
-  delete item.published;
+  if (kinds.includes("private")) {
+    delete record.snapshot;
+    delete item.published;
+  }
+  if (kinds.includes("public") && record.publicLink) {
+    delete record.publicLink;
+    delete item.publicLink;
+    item.publicEnded = (item.publicEnded ?? 0) + 1;
+  }
   await put(tx, item, record);
   return { item, drop: unused(record, before) };
 }
+export const revoke = (tx: Tx, id: string) => end(tx, id, ["private"]);
+export const revokePublic = (tx: Tx, id: string) => end(tx, id, ["public"]);
 
-/** Moves a Space to the trash, which also ends its link. */
+/** Moves a Space to the trash, which also ends its links. */
 export async function discard(tx: Tx, id: string, at: number): Promise<Change | Failure> {
-  const revoked = await revoke(tx, id);
+  const revoked = await end(tx, id, ["private", "public"]);
   if ("error" in revoked) return revoked;
   const item = { ...revoked.item, deletedAt: at };
   (await tx.doc(Index)).items[id] = plain(item);
@@ -313,5 +390,7 @@ export async function purge(
 
 /** The Space a link belongs to, judged by its form alone. */
 export const idOfToken = (token: string) => (TOKEN.test(token) ? token.slice(0, 12) : undefined);
+/** The token of a public address. There is one way to write it: nothing more, nothing encoded, nothing twice. */
+export const publicTokenOf = (query: string) => PUBLIC_QUERY.exec(query)?.[1];
 export const sameToken = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));

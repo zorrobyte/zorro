@@ -4,11 +4,12 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, section, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
-import { type Plugin, say } from "../../src/plugin.ts";
+import { type Plugin, type PluginParts, say } from "../../src/plugin.ts";
 import { readJson, sendJson } from "../actions/json.ts";
 import { openFiles } from "../library/files.ts";
 import { fileName } from "../library/formats.ts";
 import { PAGE_POLICY, pageHtml, SHARED_POLICY, sharedHtml } from "./page.ts";
+import { NOT_PUBLIC, PREVIEW_POLICY, PUBLIC_POLICY, publicOriginOf, staticPage } from "./static.ts";
 import {
   blobsOf,
   type Change,
@@ -30,11 +31,16 @@ import {
   MAX_STATE,
   MAX_VERSIONS,
   missing,
+  outdated,
+  publicTokenOf,
   publish,
+  publishPublic,
   purge,
   recover,
   restore,
   revoke,
+  revokePublic,
+  rotatePublic,
   Shards,
   sameToken,
   save,
@@ -145,6 +151,12 @@ const PRIVATE = {
   "cross-origin-resource-policy": "same-origin",
   "x-dns-prefetch-control": "off",
 };
+/** For strangers: the address holds the token, so it is told to nobody. */
+const PUBLIC = {
+  "referrer-policy": "no-referrer",
+  "x-frame-options": "DENY",
+  "x-robots-tag": "noindex, nofollow, noarchive",
+};
 const page = (html: string, policy: string, headers: Record<string, string> = {}, status = 200) =>
   new Response(html, {
     status,
@@ -168,19 +180,32 @@ function attachment(title: string) {
 }
 
 const sharedUrl = (token: string) => `/spaces/shared?token=${token}`;
-/** An item as the owner's page gets it. */
-function view({ requestId: _, published, ...item }: Item) {
-  if (!published) return item;
-  const { token, ...shown } = published;
-  const current = (["title", "icon", "version", "stateRevision"] as const).every(
-    (key) => shown[key] === item[key],
-  );
-  return { ...item, published: { ...shown, url: sharedUrl(token), current } };
+/** An item as the owner's page gets it. Without a public origin its public link leads nowhere and has no address. */
+function view(stored: Item, publicOrigin: string | undefined) {
+  const { requestId: _, publicEnded: _ended, published, publicLink, ...item } = stored;
+  const same = (shown: Partial<Item>, keys: (keyof Item)[]) =>
+    keys.every((key) => shown[key] === stored[key]);
+  const links: Record<string, object> = {};
+  if (published) {
+    const { token, ...shown } = published;
+    const current = same(published, ["title", "icon", "version", "stateRevision"]);
+    links.published = { ...shown, url: sharedUrl(token), current };
+  }
+  if (publicLink) {
+    const { title, version, at, token } = publicLink;
+    const url = publicOrigin && `${publicOrigin}/published/space?token=${token}`;
+    links.publicLink = { title, version, at, url, current: same(publicLink, ["title", "version"]) };
+  }
+  return { ...item, ...links };
 }
 const line = ({ id, title, icon }: Item) => `- ${id}: ${icon} ${JSON.stringify(title)}`;
 
-const plugin: Plugin = (zorro) => {
+const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
+
+const plugin: Plugin = (zorro, options) => {
   const { owner } = zorro.config;
+  const publicOrigin = publicOriginOf(options);
+  const shown = (item: Item) => view(item, publicOrigin);
   const files = openFiles(join(zorro.home, "spaces"));
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -237,12 +262,36 @@ const plugin: Plugin = (zorro) => {
       return { snapshot, content: await contentOf(snapshot.files), state };
     });
 
+  /** The draft as a public page, with the digest that an approval of exactly this page has to name. */
+  const publicDraft = (id: string) =>
+    settled(async () => {
+      const found = await find(id);
+      if (!found?.chosen) return missing;
+      const { title, version, publicEnded: ended = 0 } = found.item;
+      const document = staticPage(await contentOf(found.chosen.files), title);
+      if (typeof document !== "string") return document;
+      const digest = sha256(JSON.stringify([id, version, title, ended, document]));
+      return { title, version, ended, digest, document };
+    });
+  const loadPublic = (query: string) =>
+    settled(async () => {
+      const token = publicTokenOf(query);
+      if (!token) return undefined;
+      const item = (await all()).find(({ publicLink }) => publicLink && sameToken(publicLink.token, token));
+      const link = item && (await find(item.id))?.record.publicLink;
+      // The link can have been replaced since the first look.
+      if (!link || !sameToken(link.token, token)) return undefined;
+      const bytes = await files.read(link.page.blob);
+      if (sha256(bytes) === link.page.sha) return bytes.toString("utf8");
+      zorro.log("spaces", `The public page of Space ${item.id} is damaged and is not shown.`);
+      return undefined;
+    });
+
   // ---- Changing ----
 
   const write = async (content: string): Promise<FileRef> => {
     const bytes = Buffer.from(content);
-    const sha = createHash("sha256").update(bytes).digest("hex");
-    return { blob: await files.write(bytes), size: bytes.length, sha };
+    return { blob: await files.write(bytes), size: bytes.length, sha: sha256(bytes) };
   };
   /**
    * Files first and their record second, so no record ever names a missing file. If the commit throws, whether it
@@ -316,7 +365,45 @@ const plugin: Plugin = (zorro) => {
   };
   const changed = async (change: Promise<Change | Failure>, written?: string[]): Promise<Answer> => {
     const result = await settle(change, written);
-    return "error" in result ? result : { item: view(result.item) };
+    return "error" in result ? result : { item: shown(result.item) };
+  };
+
+  /** Only with a public origin. Like publishing, none of this is a tool. */
+  const publicRoutes: NonNullable<PluginParts["routes"]> = {
+    /** What the owner is about to approve. */
+    "GET /spaces/public/draft": async (request) => {
+      const draft = await publicDraft(queryOf(request).id);
+      if ("error" in draft) return refuse(draft);
+      const { title, version, digest } = draft;
+      return sendJson({ title, version, digest });
+    },
+    /** Shows only the page with this digest, so what the owner looks at is what the approval names. */
+    "GET /spaces/public/preview": async (request) => {
+      const draft = await publicDraft(queryOf(request).id);
+      if ("error" in draft) return refuse(draft);
+      const digest = new URL(request.url).searchParams.get("digest");
+      return digest === draft.digest ? page(draft.document, PREVIEW_POLICY) : refuse(outdated);
+    },
+    "POST /spaces/public/publish": post(async ({ approve, version, digest }, id) => {
+      if (approve !== true) return fail("A public page needs your approval of exactly this version.");
+      const draft = await publicDraft(id);
+      if ("error" in draft) return draft;
+      if (version !== draft.version || digest !== draft.digest) return outdated;
+      const { document, ...facts } = draft;
+      const written = await write(document);
+      const approved = { ...facts, page: written };
+      const published = commit((tx) => publishPublic(tx, id, approved, Date.now()));
+      return changed(published, [written.blob]);
+    }),
+    "POST /spaces/public/rotate": post(async ({ token }, id) => {
+      if (typeof token !== "string") return fail("Name the public link to replace.");
+      return changed(commit((tx) => rotatePublic(tx, id, token)));
+    }),
+    /** The only route meant for strangers. It uses nothing of the request but the token. */
+    "GET /published/space": async (request) => {
+      const html = await loadPublic(new URL(request.url).search);
+      return page(html ?? NOT_PUBLIC, PUBLIC_POLICY, PUBLIC, html === undefined ? 404 : 200);
+    },
   };
 
   return {
@@ -506,7 +593,7 @@ Make it work on a phone and look good on a dark background.`,
           spaces: (await list()).map(({ id, title, icon, updatedAt }) => ({ id, title, icon, updatedAt })),
         }),
       "GET /spaces/items": async () =>
-        sendJson({ items: (await list()).map(view), trash: (await trashed()).map(view) }),
+        sendJson({ items: (await list()).map(shown), trash: (await trashed()).map(shown) }),
 
       "GET /spaces/item": async (request) => {
         const found = await find(queryOf(request).id);
@@ -514,7 +601,7 @@ Make it work on a phone and look good on a dark background.`,
         const versions = Object.values(found.record.versions)
           .map(({ version, at, size, by }) => ({ version, at, size, by }))
           .sort((a, b) => b.version - a.version);
-        return sendJson({ item: view(found.item), versions });
+        return sendJson({ item: shown(found.item), versions, publicLinks: publicOrigin !== undefined });
       },
       "GET /spaces/source": async (request) => {
         const { id, version } = queryOf(request);
@@ -604,6 +691,10 @@ Make it work on a phone and look good on a dark background.`,
         const locked = "This is a published snapshot, so changes are not saved.";
         return sendJson(openSpace(content, { title: snapshot.title, ...(state ? { state } : {}), locked }));
       },
+
+      ...(publicOrigin ? publicRoutes : {}),
+      // Always there, so that a link can be ended for good after the option was removed.
+      "POST /spaces/public/revoke": post((_, id) => changed(commit((tx) => revokePublic(tx, id)))),
     },
   };
 };

@@ -45,8 +45,8 @@ const STYLE = `${BASE_STYLE}
   #detail, #editor { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 16px; margin: 0;
     overflow-y: auto; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .row select { width: auto; max-width: 100%; }
-  #publishing { border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; background: var(--panel); }
-  #publishing p { margin: 0; flex: 1 1 220px; }
+  .links { border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; background: var(--panel); }
+  .links p { margin: 0; flex: 1 1 220px; }
   #names { display: grid; grid-template-columns: 84px 1fr; gap: 8px; } #iconField { text-align: center; }
   #editor textarea { flex: 1; min-height: 240px; resize: none; font: 14px/1.5 ui-monospace, monospace; tab-size: 2; }
   #hint { margin: 0; }
@@ -55,6 +55,7 @@ const STYLE = `${BASE_STYLE}
   dialog { width: min(420px, calc(100vw - 32px)); color: var(--fg); background: var(--panel);
     border: 1px solid var(--line); border-radius: 18px; padding: 20px; } dialog::backdrop { background: rgb(0 0 0 / .6); }
   dialog p { margin: 0 0 16px; overflow-wrap: anywhere; } dialog .row { justify-content: flex-end; margin-top: 16px; }
+  #review { width: min(960px, calc(100vw - 32px)); }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #back { display: none; }
   @media (max-width: 760px) {
@@ -78,6 +79,7 @@ const SCRIPT = `${PLAYER}
   };
   const FILES = Object.keys(HINTS);
   let items, trash = [], current, versions = [], opened, editing, dirty = false, ticket = 0, inTrash = false;
+  let publicLinks = false;
 
   const when = (at) => new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   const who = (by) => by === "zorro" ? "Zorro" : "you";
@@ -144,7 +146,8 @@ const SCRIPT = `${PLAYER}
   const facts = (item, about) => el("span", {},
     el("strong", { textContent: item.title }), el("span", { className: "dim", textContent: about }));
   function openRow(item) {
-    const about = [item.pinned ? "Pinned" : "", item.published ? "Published" : "", when(item.updatedAt)];
+    const about = [item.pinned ? "Pinned" : "", item.published ? "Published" : "",
+      item.publicLink?.url ? "Public" : "", when(item.updatedAt)];
     const button = el("button", { type: "button", className: "open",
       onclick: run(async () => { if (await leave()) await show(item.id); }) },
       el("span", { className: "icon", textContent: item.icon }), facts(item, about.filter(Boolean).join(" · ")));
@@ -222,6 +225,21 @@ const SCRIPT = `${PLAYER}
     $("publish").hidden = !!published?.current;
     for (const id of ["visit", "copy", "revoke"]) $(id).hidden = !published;
     if (published) $("visit").href = published.url;
+    drawPublic(old);
+  }
+  function drawPublic(old) {
+    const shared = current.publicLink;
+    $("public").hidden = old || !(publicLinks || shared);
+    $("publicNote").textContent = !shared
+      ? "There is no public page. One shows a fixed copy to anyone who has its link, without scripts or saved data."
+      : !shared.url ? "Public links are switched off. This one would work again if they were switched on."
+      : shared.current ? "Public: anyone with the link sees this version, approved " + when(shared.at) + "."
+      : "Public: anyone with the link sees version " + shared.version + ", without your later changes.";
+    $("publicReview").textContent = shared ? "Review update" : "Make a public page";
+    $("publicReview").hidden = !publicLinks || !!shared?.current;
+    for (const id of ["publicVisit", "publicCopy", "publicRotate"]) $(id).hidden = !shared?.url;
+    $("publicRevoke").hidden = !shared;
+    if (shared?.url) $("publicVisit").href = shared.url;
   }
   async function show(id, version) {
     const mine = ++ticket;
@@ -233,7 +251,7 @@ const SCRIPT = `${PLAYER}
       throw error;
     }
     if (mine !== ticket) return;
-    [current, versions, opened] = [detail.item, detail.versions, space];
+    [current, versions, opened, publicLinks] = [detail.item, detail.versions, space, detail.publicLinks];
     history.replaceState(null, "", "/spaces?id=" + encodeURIComponent(id));
     note("");
     $("reload").hidden = true;
@@ -300,22 +318,59 @@ const SCRIPT = `${PLAYER}
       again ? "Update" : "Publish"))) return;
     await change("/spaces/publish", { base: current.version }, again ? "Snapshot updated." : "Snapshot published.");
   });
-  $("copy").onclick = run(async () => {
-    const url = new URL(current.published.url, location.origin).href;
+  async function copyLink(url) {
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(new URL(url, location.origin).href);
     } catch {
-      throw new Error("This browser doesn’t allow copying here. Open the snapshot and copy its address.");
+      throw new Error("This browser doesn’t allow copying here. Open the link and copy its address.");
     }
     note("Link copied.");
-  });
+  }
+  $("copy").onclick = run(() => copyLink(current.published.url));
   $("revoke").onclick = run(async () => {
     if (!(await ask("Revoke the link? It stops working for good. Publishing again makes a new one.", "Revoke"))) return;
     await change("/spaces/revoke", {}, "Link revoked.");
   });
+
+  // ---- The public page ----
+
+  // Resolves to whether the owner approved what the frame shows. The server shows nothing but the page with this digest.
+  function review(id, digest) {
+    const box = $("review"), frame = el("iframe", { title: "Preview of the public page" });
+    frame.setAttribute("sandbox", "");
+    frame.src = link("public/preview", id) + "&digest=" + digest;
+    $("reviewStage").replaceChildren(frame);
+    box.returnValue = "";
+    return new Promise((done) => {
+      box.onclose = () => {
+        $("reviewStage").replaceChildren();
+        done(box.returnValue === "ok");
+      };
+      box.showModal();
+    });
+  }
+  $("reviewOk").onclick = () => $("review").close("ok");
+  $("reviewCancel").onclick = () => $("review").close("");
+  $("publicReview").onclick = run(async () => {
+    const { id } = current;
+    const { title, version, digest } = await call(link("public/draft", id));
+    $("reviewTitle").textContent = "Make version " + version + " of “" + title + "” public?";
+    if (!(await review(id, digest)) || current?.id !== id) return;
+    await change("/spaces/public/publish", { approve: true, version, digest }, "The public page shows this version.");
+  });
+  $("publicCopy").onclick = run(() => copyLink(current.publicLink.url));
+  $("publicRotate").onclick = run(async () => {
+    const token = new URL(current.publicLink.url).searchParams.get("token");
+    if (!(await ask("Replace the public link? The old one stops working for good. The page stays the same.", "Replace"))) return;
+    await change("/spaces/public/rotate", { token }, "The public page has a new link.");
+  });
+  $("publicRevoke").onclick = run(async () => {
+    if (!(await ask("End the public page? Its link stops working for good. Copies that people made remain.", "End"))) return;
+    await change("/spaces/public/revoke", {}, "The public page has ended.");
+  });
   $("delete").onclick = run(async () => {
     const { id, title } = current;
-    if (!(await ask("Move “" + title + "” to the trash? Its published link stops working. You can restore the Space for 30 days.", "Move to trash"))) return;
+    if (!(await ask("Move “" + title + "” to the trash? Its links stop working. You can restore the Space for 30 days.", "Move to trash"))) return;
     await call("/spaces/delete", { id }).catch((error) => { if (error.code !== 404) throw error; });
     close();
     await refresh();
@@ -429,12 +484,20 @@ export const pageHtml = (maxTitle: number) => `<!doctype html>
         <label><span class="sr">Version history</span><select id="versions"></select></label>
         <button id="revert" type="button" class="main" hidden>Restore this version</button>
       </div>
-      <div id="publishing" class="row">
+      <div id="publishing" class="row links">
         <p id="published" class="dim"></p>
         <button id="publish" type="button"></button>
         <a id="visit" class="button" target="_blank" rel="noopener" hidden>Open snapshot</a>
         <button id="copy" type="button" hidden>Copy link</button>
         <button id="revoke" type="button" class="bad" hidden>Revoke</button>
+      </div>
+      <div id="public" class="row links" hidden>
+        <p id="publicNote" class="dim"></p>
+        <button id="publicReview" type="button"></button>
+        <a id="publicVisit" class="button" target="_blank" rel="noopener noreferrer" hidden>Open public page</a>
+        <button id="publicCopy" type="button" hidden>Copy public link</button>
+        <button id="publicRotate" type="button" hidden>Replace link</button>
+        <button id="publicRevoke" type="button" class="bad" hidden>End public page</button>
       </div>
     </article>
     <form id="editor" hidden>
@@ -469,6 +532,16 @@ export const pageHtml = (maxTitle: number) => `<!doctype html>
       <button id="askOk" class="main"></button>
     </div>
   </form>
+</dialog>
+<dialog id="review" aria-labelledby="reviewTitle" aria-describedby="reviewCaution">
+  <h2 id="reviewTitle"></h2>
+  <p id="reviewCaution">Anyone who gets the link can see and copy this page without signing in, also text that styles
+    hide. Check it for names, addresses and anything else that is private. Later changes stay out until you approve them.</p>
+  <div id="reviewStage" class="stage"></div>
+  <div class="row">
+    <button id="reviewCancel" type="button" autofocus>Cancel</button>
+    <button id="reviewOk" type="button" class="main">Make this version public</button>
+  </div>
 </dialog>
 <script>${SCRIPT}</script>
 </html>`;
