@@ -7,6 +7,9 @@ import { type TestContext, test } from "node:test";
 import type { Page } from "playwright-core";
 import { createPageFiles } from "../plugins/computer/files.ts";
 import { options } from "./browser-fixture.ts";
+import { browserTests } from "./chrome.ts";
+
+const { launch } = await browserTests();
 
 const HOME = "https://forms.example.com/apply";
 const FIELD = '<label>Your CV <input id="cv" type="file" accept=".pdf"></label>';
@@ -14,12 +17,7 @@ const file = { name: "cv.txt", type: "text/plain", data: Buffer.from("Grüße").
 const yes = () => true;
 
 async function fixture(t: TestContext) {
-  const { chromium } = await import("playwright-core");
-  const browser = await chromium.launch({
-    channel: "chrome",
-    headless: true,
-    args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND"],
-  });
+  const browser = await launch();
   t.after(() => browser.close());
   const context = await browser.newContext();
   let html = "";
