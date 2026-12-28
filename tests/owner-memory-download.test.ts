@@ -258,9 +258,11 @@ test("the owner is told what the file holds, and then gets exactly that", async 
     assert.match(page.asked[0]!, told);
   assert.equal(page.status(), REQUESTED.en);
   assert.equal(page.failed(), false);
-  assert.equal(page.blobs.length, 1);
-  assert.equal(page.blobs[0]!.type, "application/json");
-  assert.deepEqual(JSON.parse(await page.blobs[0]!.text()), MEMORY);
+  assert.equal(page.blobs.length, 0, "the phone needs the authenticated file route");
+  assert.deepEqual(
+    page.saved.map(({ href }) => href),
+    [ROUTE],
+  );
 });
 
 test("the download stays in this browser, and no address carries what is in it", async () => {
@@ -270,14 +272,9 @@ test("the download stays in this browser, and no address carries what is in it",
   assert.deepEqual(page.requests, [`HEAD ${ROUTE}`, `GET ${ROUTE}`]);
   assert.deepEqual([page.bodies, page.visited], [[], []]);
   assert.equal(page.saved.length, 1);
-  assert.equal(page.saved[0]!.href, "blob:1");
-  assert.match(String(page.saved[0]!.download), /^zorro-memory-\d{4}-\d\d-\d\d\.json$/);
-
-  // The address of the file ends, but not before the browser has read it.
-  assert.deepEqual(page.revoked, []);
-  assert.equal(page.timers.length, 1);
-  page.timers[0]!();
-  assert.deepEqual(page.revoked, ["blob:1"]);
+  assert.equal(page.saved[0]!.href, ROUTE);
+  assert.equal(page.saved[0]!.download, "", "the server supplies the filename");
+  assert.deepEqual([page.blobs, page.revoked, page.timers], [[], [], []]);
 });
 
 test("nothing that the question did not name gets into the file", async () => {
@@ -285,7 +282,12 @@ test("nothing that the question did not name gets into the file", async () => {
   const page = start({ reply: () => Response.json({ ...MEMORY, files, key: "secret" }) });
   await page.show();
   await page.download();
-  assert.deepEqual(JSON.parse(await page.blobs[0]!.text()), MEMORY);
+  assert.deepEqual(page.saved, [], "the server would include additional fields");
+  assert.equal(page.failed(), true);
+  page.options.reply = () => Response.json({ ...MEMORY, files });
+  await page.download();
+  assert.equal(page.failed(), true);
+  assert.deepEqual(page.saved, [], "an extra field on one file is enough to refuse it");
 });
 
 test("an owner who says no gets no file, and nothing is read", async () => {
@@ -487,8 +489,10 @@ test("a chat download that fails shows the server's reason, requests no file and
   await page.download("Download chats");
   assert.equal(page.status(), REQUESTED.en);
   assert.equal(page.failed(), false);
-  assert.match(String(page.saved[0]!.download), /^zorro-chats-\d{4}-\d\d-\d\d\.json$/);
-  assert.deepEqual(page.asked, [], "the chats need no extra question");
+  assert.equal(page.saved[0]!.href, "/threads/export");
+  assert.equal(page.saved[0]!.download, "");
+  assert.equal(page.asked.length, 3, "the owner confirms each attempt");
+  for (const prompt of page.asked) assert.match(prompt, /archived[\s\S]*no attachments[\s\S]*not encrypted/);
 });
 
 test("the English in settings.js is the English of language.js", async () => {

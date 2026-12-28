@@ -3,6 +3,7 @@ import { type ChatItem, toItem } from "../../src/history.ts";
 import type { Plugin } from "../../src/plugin.ts";
 import { readSource } from "./branch.ts";
 import { channelLink } from "./channel.ts";
+import { exportRoutes } from "./export.ts";
 import { mediaInput, mediaRoutes } from "./media.ts";
 import { ChatError, createThreads, entryId, Marks, marksView, Threads } from "./threads.ts";
 import { createTranscripts } from "./transcripts.ts";
@@ -168,6 +169,7 @@ const plugin: Plugin = (zorro) => {
 
     routes: {
       ...mediaRoutes(zorro),
+      ...exportRoutes(threads),
 
       "GET /health": () => Response.json({ ok: true }),
 

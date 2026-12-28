@@ -7,8 +7,11 @@ const EXTERNAL = new Set(["https:", "http:", "mailto:", "tel:"]);
 const EMPTY = new Set(["about:blank", "about:srcdoc"]);
 /** Local content that a page may preview in a frame. */
 const FRAME_ONLY = new Set(["blob:", "data:"]);
-/** Addresses that only answer a form post, so they cannot be opened again. */
-const POST_ONLY = new Set(["/session", "/logout"]);
+/**
+ * Addresses that are no page to return to. The first two only answer a form post. The others are the owner's private
+ * downloads, which a retry must not start again without the question that the settings ask.
+ */
+const NOT_PAGES = new Set(["/session", "/logout", "/threads/export", "/knowledge/export"]);
 
 export const homeUrl = (origin: string) => `${origin}/`;
 
@@ -36,7 +39,7 @@ export function decideNavigation(value: string, origin: string, topFrame = true)
 /** Where to continue after a failure: the same page if it can be opened again, otherwise the start page. */
 export function resumeUrl(value: string | undefined, origin: string): string {
   const url = value === undefined ? undefined : ownUrl(value, origin);
-  return url && !POST_ONLY.has(url.pathname) ? url.href : homeUrl(origin);
+  return url && !NOT_PAGES.has(url.pathname) ? url.href : homeUrl(origin);
 }
 
 /** Script that opens one of the server's own pages in the current view and keeps its history. */

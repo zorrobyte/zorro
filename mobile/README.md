@@ -51,8 +51,10 @@ The decisions are in `src/policy`, which has no React Native code, and `tests` c
 ## Limits
 
 - **Connected apps**: sign-in to a service opens in the phone's browser, because services such as Google refuse web views. Return to the app afterwards.
-- **Downloads on iOS**: files open in the browser, which may ask you to sign in and then shows Zorro's start page. Open the download again from there. Android saves files itself.
-- **Chat export**: the export in the settings creates its file inside the page, which the app cannot save. Use the browser.
+- **Downloads on iOS**: the app cannot save files. It asks, then opens the file's address in the phone's browser. The browser has a sign-in of its own, because the app does not share its session and puts no key in the address. If you are not signed in there, enter the access key. Zorro's start page follows, not the file, so start the download again from there.
+- **Downloads on Android**: the phone's download manager saves files, with the session of the app. The app is not told whether that worked, so check the phone's downloads.
+- **Chat and memory downloads** (Settings, Data controls): the same private addresses as on a computer, `/threads/export` and `/knowledge/export`. They work as above, after you confirm. The files are not encrypted, and other apps on the phone may be able to read its downloads. Each has a limit of 64 MiB, above which the server refuses the whole file.
+- **Files made inside a page**: a page that builds a file itself, without an address on the server, cannot save it in the app. Use the browser.
 - **Calls**: iOS stops the microphone when the app is in the background.
 - **Extra sign-in in front of Zorro**: a proxy that sends you to a sign-in page on another address does not work in the app. A VPN does.
 - **Notifications**: the app has none. Phone alerts keep using ntfy.
@@ -67,4 +69,5 @@ The tests do not cover the native parts. After a change to them or to a package 
 4. Back: the Android button and the iOS edge swipe, and that back closes the server setup first.
 5. Airplane mode, then "Try again". Stop the server, then reload.
 6. An outside link, a file that opens in a new tab, an upload and a download.
+   Also "Download chats" and "Download memory" in the settings: Cancel does nothing. On iOS try it signed in and signed out in the browser. The settings stay open, and the loading sign goes away.
 7. Dictation and a call: allow the microphone once and refuse it once.

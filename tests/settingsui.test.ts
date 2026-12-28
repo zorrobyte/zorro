@@ -1109,34 +1109,28 @@ test("a blocked microphone says what to do", async () => {
   assert.equal(page.control("Microphone test").textContent, "Test");
 });
 
-test("the chat download reads every page of every chat", async () => {
-  const page = start({
-    answers: {
-      "/threads": {
-        threads: [
-          { id: "main", title: "Main chat" },
-          { id: "7", title: "Boats", archived: true },
-        ],
-      },
-      "/history?limit=200&thread=main": { messages: [{ id: "3" }, { id: "4" }], older: true },
-      "/history?limit=200&thread=main&before=3": { messages: [{ id: "1" }, { id: "2" }], older: false },
-      "/history?limit=200&thread=7": { messages: [], older: false },
-    },
-  });
+test("chat export asks first and leaves paging to the owner export route", async () => {
+  const page = start({ answers: { "/threads/export": { chats: [] } } });
   await page.settings("data");
+  assert.equal(
+    page.requests.some((r) => r.startsWith("GET /threads")),
+    false,
+  );
   await page.control("Download chats").click();
-  // The page is not told whether the browser saved the file.
   assert.equal(page.status(), "Download requested. Check your downloads.");
-  const { chats } = JSON.parse(await page.downloads[0]!.text());
+  assert.match(page.asked[0]!, /archived/);
   assert.deepEqual(
-    chats.map((chat: { title: string; messages: { id: string }[] }) => [
-      chat.title,
-      chat.messages.map(({ id }) => id),
-    ]),
-    [
-      ["Main chat", ["1", "2", "3", "4"]],
-      ["Boats", []],
-    ],
+    page.requests.filter((r) => /^GET \/(threads|history)/.test(r)),
+    ["GET /threads/export"],
+  );
+  assert.deepEqual(page.downloads, [], "a blob URL would trap the file in a web view");
+  const cancel = start({ agrees: false, answers: { "/threads/export": { chats: [] } } });
+  await cancel.settings("data");
+  await cancel.control("Download chats").click();
+  assert.equal(cancel.asked.length, 1);
+  assert.equal(
+    cancel.requests.some((r) => r.startsWith("GET /threads")),
+    false,
   );
 });
 

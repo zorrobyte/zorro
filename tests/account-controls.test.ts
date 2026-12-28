@@ -15,8 +15,9 @@ import { createActionsPlugin } from "../plugins/actions/index.ts";
 import type { Action } from "../plugins/actions/types.ts";
 import { createApprovalsPlugin } from "../plugins/approvals/index.ts";
 import type { Item } from "../plugins/approvals/sources.ts";
+import { exportRoutes } from "../plugins/chat/export.ts";
 import chat from "../plugins/chat/index.ts";
-import type { ThreadView } from "../plugins/chat/threads.ts";
+import { createThreads, type ThreadView } from "../plugins/chat/threads.ts";
 import type { Diagnostics } from "../plugins/help/diagnostics.ts";
 import help from "../plugins/help/index.ts";
 import memory from "../plugins/memory/index.ts";
@@ -192,37 +193,42 @@ async function fixture(t: TestContext) {
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 /**
- * "Download chats" of the settings window: the function as it is shipped, with the server behind it and a place for the
- * file. `leaveAfter` closes the page once that many chats were begun.
+ * "Download chats" of the settings window: the function as it is shipped, with the server behind it and a browser that
+ * follows its link. `leaves` closes the page while the server is asked.
  */
-async function downloadChats({ ok }: Fixture, leaveAfter = Number.POSITIVE_INFINITY) {
-  const source = / {2}async function downloadChats\([\s\S]*?\n {2}\}\n/.exec(SETTINGS)?.[0];
-  assert.ok(source, "settings.js has no downloadChats");
-  const blobs: Blob[] = [];
-  const saved: string[] = [];
-  const context = {
-    turn: 1,
-    call: (path: string) => ok(path),
-    Blob,
-    URL: {
-      createObjectURL(blob: Blob) {
-        blobs.push(blob);
-        return "blob:chats";
+async function downloadChats({ request }: Pick<Fixture, "request">, { leaves = false } = {}) {
+  const source = / {2}async function download\([\s\S]*?\n {2}\}\n/.exec(SETTINGS)?.[0];
+  const route = /CHAT_EXPORT = "([^"]+)"/.exec(SETTINGS)?.[1];
+  assert.ok(source && route, "settings.js has no download");
+  const links: string[] = [];
+  let here = true;
+  const download: (path: string, question: string) => Promise<unknown> = runInNewContext(
+    `${source}\ndownload`,
+    {
+      visit: () => () => here,
+      confirm: () => true,
+      async call(path: string) {
+        const response = await request(path);
+        assert.equal(response.status, 200, path);
+        await response.body?.cancel();
+        if (leaves) here = false;
       },
-      revokeObjectURL() {},
+      el: (_tag: string, { href }: { href: string }) => ({ click: () => void links.push(href) }),
     },
-    el: (_tag: string, { download }: { download: string }) => ({ click: () => void saved.push(download) }),
-    setTimeout: () => 0,
-  };
-  const download: (progress: () => void) => Promise<unknown> = runInNewContext(
-    `${source}\ndownloadChats`,
-    context,
   );
-  let begun = 0;
-  await download(() => {
-    if (++begun >= leaveAfter) context.turn++;
-  });
-  return { saved, text: await blobs[0]?.text() };
+  await download(route, "Download?");
+  const saved: string[] = [];
+  let text: string | undefined;
+  for (const href of links) {
+    const response = await request(href);
+    assert.equal(response.status, 200, href);
+    const disposition = response.headers.get("content-disposition") ?? "";
+    const name = /^attachment; filename="([^"]+)"$/.exec(disposition)?.[1];
+    assert.ok(name, "The browser would show the answer instead of saving it");
+    saved.push(name);
+    text = await response.text();
+  }
+  return { saved, text };
 }
 
 test("the chat download has what the owner still sees, and nothing they deleted", {
@@ -293,13 +299,23 @@ test("the chat download leaves out the ids that pages send messages with, and no
   });
   const expected = shown.map(({ clientId: _, ...message }) => message);
 
-  /** The same answers, as if a quote had the id of its message too. The app does not send that today. */
-  const ok: Fixture["ok"] = async (path, body) => {
-    const answer = await f.ok(path, body);
-    for (const { replyTo } of answer.messages ?? []) if (replyTo) replyTo.clientId = first;
-    return answer;
+  /** The same chats, as if a quote had the id of its message too. The app does not store that today. */
+  const threads = createThreads(f.app.zorro);
+  const page: typeof threads.page = async (...args) => {
+    const found = await threads.page(...args);
+    const messages = found.messages.map((item) =>
+      item.role !== "note" && item.replyTo
+        ? { ...item, replyTo: { ...item.replyTo, clientId: first } }
+        : item,
+    );
+    return { ...found, messages };
   };
-  for (const source of [f, { ...f, ok }]) {
+  // Without this the id could be missing because nothing put it there.
+  const given = JSON.stringify(await page(await threads.open(errands), 50));
+  assert.match(given, new RegExp(`"replyTo":[^}]*${first}`));
+  const routes = exportRoutes({ ...threads, page });
+  const request = async (path: string) => routes[`GET ${path}`]!(new Request(`http://localhost${path}`));
+  for (const source of [f, { request }]) {
     const { saved, text = "" } = await downloadChats(source);
     assert.equal(saved.length, 1);
     for (const id of [first, second]) assert.equal(text.includes(id), false);
@@ -315,7 +331,7 @@ test("the chat download leaves out the ids that pages send messages with, and no
 test("leaving the page stops the chat download without a file", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t);
   await f.createThread("Errands");
-  assert.deepEqual(await downloadChats(f, 1), { saved: [], text: undefined });
+  assert.deepEqual(await downloadChats(f, { leaves: true }), { saved: [], text: undefined });
   assert.equal((await downloadChats(f)).saved.length, 1);
 });
 
@@ -441,6 +457,8 @@ test("looking around changes nothing, and no address alone deletes, decides or r
     "/memory/pages",
     "/memory/capture",
     "/threads",
+    "/threads/export",
+    "/knowledge/export",
     `/history?thread=${thread}&around=${message}`,
     "/search?q=stamps",
     "/approvals",

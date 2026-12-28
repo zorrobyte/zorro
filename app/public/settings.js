@@ -94,7 +94,8 @@
 
   // ---- The server ----
 
-  async function call(path, body) {
+  /** What the server answers. With `peek` only whether it would: the content of a good answer is not read. */
+  async function call(path, body, peek = false) {
     let response;
     try {
       response = await fetch(path, body === undefined ? { cache: "no-store" } : {
@@ -103,6 +104,7 @@
     } catch {
       throw new Error("Couldn’t reach Zorro. Check the connection and try again.");
     }
+    if (peek && response.ok) return void response.body?.cancel().catch(() => {});
     const text = await response.text().catch(() => "");
     let data;
     try {
@@ -1055,62 +1057,43 @@
     await Promise.all([signIns(signed), phoneAlerts(phone).catch((error) => note(phone, error.message, true))]);
   }
 
-  /** Everything the chat pages show, as one file made in this browser. */
-  async function downloadChats(progress) {
-    const mine = turn;
-    const { threads } = await call("/threads");
-    const chats = [];
-    for (const [index, thread] of threads.entries()) {
-      if (mine !== turn) return false; // the page was left
-      progress(`Reading chat ${index + 1} of ${threads.length}…`);
-      const messages = [];
-      for (let before = "", more = true; more; ) {
-        if (mine !== turn) return false;
-        const part = await call(`/history?limit=200&thread=${encodeURIComponent(thread.id)}${before && `&before=${encodeURIComponent(before)}`}`);
-        messages.unshift(...part.messages);
-        before = part.messages[0]?.id;
-        more = Boolean(part.older && before);
-      }
-      chats.push({ id: thread.id, title: thread.title, archived: Boolean(thread.archived), messages });
-    }
-    if (mine !== turn) return false;
-    // Only these go into the file, in quotes too. What else a message has, like its `clientId`, is for the open pages.
-    const fields = ["exportedAt", "chats", "id", "title", "archived", "messages", "role", "text", "at", "attachments", "replyTo"];
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), chats }, fields, 2)], { type: "application/json" }));
-    el("a", { href: url, download: `zorro-chats-${new Date().toISOString().slice(0, 10)}.json` }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 60e3);
-  }
-  const MEMORY_EXPORT = "/knowledge/export";
-  /** The memory files as one file. Nothing is read before the owner agrees, and it only goes to this browser. */
-  async function downloadMemory() {
+  const CHAT_EXPORT = "/threads/export", MEMORY_EXPORT = "/knowledge/export";
+  /**
+   * Downloads a file through a plain link to its address, which needs the sign-in like every other. A file made in this
+   * page could not leave the phone app. Nothing is read before the owner agrees. A link cannot say why it failed, so
+   * the server is asked first. `check` gets what it answered, and returns false when there is nothing to download.
+   */
+  async function download(path, question, check) {
     const here = visit();
-    if (!confirm(t("settings.memory.confirm", "Download Zorro’s memory to this device? The file has the text of the dated memory files, USER.md and MEMORY.md, but no chats or attachments. It is not encrypted: anyone who opens it can read what Zorro remembers about you. Zorro gives it to this browser and sends it nowhere else."))) return false;
-    const { version, files } = (await call(MEMORY_EXPORT)) ?? {};
-    if (!here()) return false; // the page was left
-    if (version !== 1 || !Array.isArray(files) || !files.every((file) => typeof file?.path === "string" && typeof file.text === "string"))
-      throw new Error(t("settings.memory.odd", "Zorro answered in a form that this page does not know. Nothing was downloaded."));
-    if (!files.length) {
-      say(t("settings.memory.empty", "There are no memory files to download yet."));
-      return false;
-    }
-    // Only what the question named goes into the file.
-    const named = { version, files: files.map(({ path, text }) => ({ path, text })) };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(named, null, 2)], { type: "application/json" }));
-    el("a", { href: url, download: `zorro-memory-${new Date().toISOString().slice(0, 10)}.json` }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 60e3);
+    if (!confirm(question)) return false;
+    const found = await call(path, undefined, !check);
+    if (!here() || check?.(found) === false) return false; // the page was left, or there is no file
+    // The server names the file. With `download`, a late failure does not replace this page either.
+    el("a", { href: path, download: "" }).click();
   }
+  function hasMemory(found) {
+    const { version, files } = found ?? {};
+    if (version !== 1 || Object.keys(found).length !== 2 || !Array.isArray(files) ||
+      !files.every((file) => typeof file?.path === "string" && typeof file.text === "string" && Object.keys(file).length === 2))
+      throw new Error(t("settings.memory.odd", "Zorro answered in a form that this page does not know. Nothing was downloaded."));
+    if (!files.length) say(t("settings.memory.empty", "There are no memory files to download yet."));
+    return files.length > 0;
+  }
+  const downloadChats = () => download(CHAT_EXPORT, "Download your chats to this device? The file has all messages of every chat you have not deleted, also archived ones, but no attachments. It is not encrypted: anyone who opens it can read your chats. Zorro gives it to this browser and sends it nowhere else.");
+  const downloadMemory = () => download(MEMORY_EXPORT, t("settings.memory.confirm", "Download Zorro’s memory to this device? The file has the text of the dated memory files, USER.md and MEMORY.md, but no chats or attachments. It is not encrypted: anyone who opens it can read what Zorro remembers about you. Zorro gives it to this browser and sends it nowhere else."), hasMemory);
   function data(page) {
     const own = group(page, "Your data"), here = visit();
     // The browser or the app can still cancel or refuse to save the file, and the page is not told.
     const done = tr("Download requested. Check your downloads.");
-    row(own, "Download chats", "All messages as one JSON file, without attachments.",
-      action(tr("Download"), () => downloadChats(say), { done }));
-    const memoryFile = row(own, known("Download memory"),
-      t("settings.memory.about", "The dated memory files, USER.md and MEMORY.md, as one JSON file. No chats."),
-      action(tr("Download"), downloadMemory, { done }));
-    track(served(MEMORY_EXPORT).then((there) => {
-      if (!there && here()) memoryFile.replaceWith(unavailable(el("div"), known("Download memory"), PLUGIN_OFF));
-    }));
+    const file = (label, about, path, work) => {
+      const node = row(own, label, about, action(tr("Download"), work, { done }));
+      track(served(path).then((there) => {
+        if (!there && here()) node.replaceWith(unavailable(el("div"), label, PLUGIN_OFF));
+      }));
+    };
+    file("Download chats", "All messages as one JSON file, without attachments.", CHAT_EXPORT, downloadChats);
+    file(known("Download memory"),
+      t("settings.memory.about", "The dated memory files, USER.md and MEMORY.md, as one JSON file. No chats."), MEMORY_EXPORT, downloadMemory);
     row(own, known("Deleted chats"), t("settings.deleted.about", "Deleting a chat takes it out of every list and search. Its records can stay in the database on the computer that runs Zorro, and in backups. Zorro also keeps what it learned from the chat, until you forget those facts in Knowledge."));
     link(own, "Knowledge", "What Zorro learned from your messages, in files on the computer that runs it. Correct or forget facts, pause learning, or edit the files", "/knowledge");
     link(own, "Import from another assistant", "Paste what it knows about you, then choose which facts to keep", "/import-memory");

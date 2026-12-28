@@ -15,10 +15,15 @@ function openExternal(url: string) {
 
 function offerDownload(url: string, origin: string) {
   if (decideNavigation(url, origin) === "block") return;
-  Alert.alert("Download in the browser?", "This app cannot save files on iOS. The browser may ask you to sign in.", [
-    { text: "Cancel", style: "cancel" },
-    { text: "Open browser", onPress: () => openExternal(url) },
-  ]);
+  // Signing in there leads to the start page, not to the file.
+  Alert.alert(
+    "Download in the browser?",
+    "This app cannot save files on iOS. If the browser asks you to sign in, start the download again there afterwards.",
+    [
+      { text: "Cancel", style: "cancel" },
+      { text: "Open browser", onPress: () => openExternal(url) },
+    ],
+  );
 }
 
 type Props = {
@@ -149,7 +154,11 @@ export function Browser({ origin, changingServer, onChangeServer, onCloseSetup }
           renderError={() => <View style={styles.screen} />}
           onContentProcessDidTerminate={crashed}
           onRenderProcessGone={crashed}
-          onFileDownload={({ nativeEvent }) => offerDownload(nativeEvent.downloadUrl, origin)}
+          onFileDownload={({ nativeEvent }) => {
+            // The page stays, and the load that became a download may never be reported as ended.
+            setLoading(false);
+            offerDownload(nativeEvent.downloadUrl, origin);
+          }}
           // The microphone goes to the server's own pages only. The phone still asks the person first.
           mediaCapturePermissionGrantType="grantIfSameHostElseDeny"
           geolocationEnabled={false}
