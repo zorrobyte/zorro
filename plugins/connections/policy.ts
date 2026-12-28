@@ -122,11 +122,13 @@ export function applyEdit(current: Policy, edit: Edit): { next: Policy; changed:
 
 /**
  * The chat of the Telegram channel, while the owner has it switched on. The channels plugin's record is only read here,
- * and an unexpected form of it counts as off.
+ * and an unexpected form of it counts as off. So does a channel that belongs to another account than the given one.
  */
-export async function telegramChat(zorro: Zorro): Promise<string | undefined> {
+export async function telegramChat(zorro: Zorro, account?: string): Promise<string | undefined> {
   const state = await zorro.harness.snapshot(Channels, zorro.ctx);
-  return state?.channels?.telegram?.enabled === true ? state.telegram?.owner || undefined : undefined;
+  if (state?.channels?.telegram?.enabled !== true) return undefined;
+  if (account !== undefined && state.telegram?.account !== account) return undefined;
+  return state.telegram?.owner || undefined;
 }
 
 export const TELEGRAM_SEND = "TELEGRAM_SEND_MESSAGE";

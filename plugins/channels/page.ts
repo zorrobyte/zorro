@@ -19,22 +19,25 @@ async function api(path, body) {
   if (!response.ok) throw new Error((data && data.error) || text.slice(0, 250) || "Request failed.");
   return data;
 }
+function onPress(button, save) {
+  button.type = "button";
+  button.onclick = async () => {
+    button.disabled = true;
+    $("#status").textContent = "Saving…";
+    try { await save(); await load(); }
+    catch (error) { $("#status").textContent = error.message; button.disabled = false; }
+  };
+}
 function card(root, title, about, on, usable, save) {
   const block = node(root, "article");
   const head = node(block, "header");
   node(head, "h2", title);
   const button = node(head, "button", on ? "On" : "Off");
-  button.type = "button";
   button.setAttribute("role", "switch");
   button.setAttribute("aria-checked", String(on));
   button.setAttribute("aria-label", title);
   button.disabled = !usable;
-  button.onclick = async () => {
-    button.disabled = true;
-    $("#status").textContent = "Saving…";
-    try { await save(!on); await load(); }
-    catch (error) { $("#status").textContent = error.message; button.disabled = false; }
-  };
+  onPress(button, () => save(!on));
   node(block, "p", about);
   return block;
 }
@@ -43,7 +46,8 @@ async function load() {
   const root = document.createDocumentFragment();
   for (const channel of channels) {
     let input;
-    const block = card(root, channel.title, channel.about, channel.enabled, channel.enabled || channel.connected,
+    const usable = channel.enabled || (channel.connected && !channel.unavailable);
+    const block = card(root, channel.title, channel.about, channel.enabled, usable,
       (enabled) => api("/api/channels", {
         channel: channel.name, enabled, ...(enabled && input ? { owner: input.value.trim() } : {}),
       }));
@@ -60,10 +64,17 @@ async function load() {
     if (channel.paused) facts.push("Paused with proactive reviews");
     if (channel.checkedAt) facts.push("Last check " + time(channel.checkedAt));
     node(block, "small", facts.join(" · "));
+    if (channel.unavailable) node(block, "p", channel.unavailable);
     if (channel.partial)
       node(block, "p", "The last check could read only part of the list. Changes are complete up to " +
         time(channel.syncedAt) + ".");
     if (channel.lastError) node(block, "p", channel.lastError).className = "error";
+    for (const { id, part, parts, at } of channel.uncertain || []) {
+      const what = parts > 1 ? "Part " + part + " of " + parts + " of a reply" : "A reply";
+      node(block, "p", what + " from " + time(at) + " may not have arrived. Zorro does not send it again" +
+        (part < parts ? ", nor the parts after it" : "") + ". The whole answer is in the side chat.");
+      onPress(node(block, "button", "Dismiss"), () => api("/api/channels", { channel: channel.name, resolve: id }));
+    }
   }
   if (notify && notify.configured) {
     const block = card(root, "Approval alerts", "Send a phone alert through ntfy when an action waits for your approval.",

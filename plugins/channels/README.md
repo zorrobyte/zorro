@@ -13,11 +13,19 @@ Gmail and Google Calendar also need the proactive plugin, which decides whether 
 
 Enter your numeric Telegram user ID, not your @username. Zorro reads messages only from that account in its private chat with the bot, and sends replies only there. It ignores groups and everyone else.
 
-- Messages join the same conversation as the web chat. Only answers to your Telegram messages are sent to Telegram.
+Telegram needs the chat plugin, and a Composio plugin that can tell which account an app is signed in to.
+
+- Messages go to a side chat of their own, made with the first message. You can read and search it in the web app, but write in it only from Telegram.
+- Only answers to your Telegram messages, from that side chat, are sent to Telegram. Nothing from the main chat or another side chat is.
+- The side chat belongs to one Composio account and one Telegram user ID. With another account or ID, messages go to another side chat, and the earlier one stays readable. Going back to the same account and ID continues the earlier one.
+- If the account in Composio changes or is disconnected, Zorro stops reading and sending, drops the answers that were waiting, and shows why at `/channels`. Switch the channel off and on to use the new account. Composio can give the same bot a new account when you connect it again, which then counts as a change.
+- If you delete the side chat, answers that were waiting are not sent. Your next Telegram message starts a new one.
+- A channel that was on before side chats existed belongs to the account in use at the first check after the upgrade. Answers that were still waiting then are not sent; you find them in the main chat.
 - Messages sent before you turned the channel on are ignored.
 - Zorro reads text and captions. It skips photos, voice notes and files without a caption. Forwarded text is marked as possibly written by someone else.
-- Each message is accepted once, also across restarts. A reply is tried up to three times. If a connection drops while sending, part of a reply can arrive twice.
-- Long answers arrive as several plain-text messages.
+- Each message is accepted once, also across restarts.
+- Long answers arrive as several plain-text messages. A part that Telegram refuses is tried up to three times.
+- If it is not known whether a part arrived, because the connection dropped, the call took too long or Zorro stopped while sending, Zorro never sends it again, and leaves out the parts after it. `/channels` lists it until you dismiss it, or switch to another account or user ID. The whole answer is in the side chat.
 - A bot with an active webhook cannot be polled. Remove the webhook, including a Composio trigger for new Telegram messages, before using this channel.
 
 ## Gmail and Google Calendar
@@ -63,7 +71,11 @@ Each check is one Composio tool call, or up to four for a calendar with several 
 
 ## API
 
-`GET /api/channels` lists the channels. `POST /api/channels` takes JSON such as `{ "channel": "gmail", "enabled": true }`. For Telegram, add `"owner": "<numeric ID>"` the first time. For Google Calendar, `syncedAt` is the time up to which changes are complete, and `partial` says whether the last check read only part of the list.
+`GET /api/channels` lists the channels. `POST /api/channels` takes JSON such as `{ "channel": "gmail", "enabled": true }`. For Telegram, add `"owner": "<numeric ID>"` the first time; `unavailable` says what is missing when the chat plugin is off. For Google Calendar, `syncedAt` is the time up to which changes are complete, and `partial` says whether the last check read only part of the list.
+
+Telegram also has `uncertain`, the replies that may not have arrived: `[{ "id": 12, "part": 2, "parts": 3, "at": 1767225600000 }]`. `POST /api/channels` with `{ "channel": "telegram", "resolve": 12 }` takes one off the list. It sends nothing.
+
+Only Telegram's own `ok: false`, with an `error_code` below 500, counts as a refusal. An error thrown by the Composio service counts as uncertain, even if nothing was sent.
 
 Other plugins can ask for a check with `await zorro.services.wakeChannel?.("gmail")` or `"calendar"`. The request carries no data; the check reads the app itself.
 

@@ -7,6 +7,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import channels, { compare } from "../plugins/channels/index.ts";
 import { Channels } from "../plugins/channels/state.ts";
+import chat from "../plugins/chat/index.ts";
 import notify from "../plugins/notify/index.ts";
 import proactive from "../plugins/proactive/index.ts";
 import { loadConfig } from "../src/config.ts";
@@ -38,20 +39,23 @@ function fakeComposio() {
   const world = {
     connected: true,
     failure: undefined as string | undefined,
-    sendFailures: 0,
+    /** How many of the next messages Telegram refuses. */
+    refusals: 0,
     updates: [] as object[],
     emails: [] as object[],
     events: [] as object[],
   };
   const service = {
     connected: async (_toolkit: string) => world.connected,
+    accountOf: async (toolkit: string) => (world.connected ? `ca_${toolkit}` : undefined),
     execute: async (slug: string, args: Record<string, unknown>): Promise<unknown> => {
       calls.push({ slug, args });
       if (world.failure) return { successful: false, error: world.failure, data: {} };
       const done = (data: object) => ({ successful: true, error: null, data });
       if (slug === "TELEGRAM_GET_UPDATES") return done({ ok: true, result: world.updates });
       if (slug === "TELEGRAM_SEND_MESSAGE") {
-        if (world.sendFailures-- > 0) throw new Error("Connection lost");
+        if (world.refusals-- > 0)
+          return done({ ok: false, error_code: 429, description: "Too Many Requests" });
         return done({ ok: true, result: { message_id: 1 } });
       }
       if (slug === "GMAIL_FETCH_EMAILS") return done({ messages: world.emails });
@@ -146,7 +150,7 @@ const update = (id: number, text: string, from = OWNER, chat?: object) => ({
 test("channels are off until the owner switches on a connected app", async (t) => {
   const { open } = fixture(t);
   const composio = fakeComposio();
-  const app = await open({ channels, composio: composio.plugin });
+  const app = await open({ chat, channels, composio: composio.plugin });
   await several();
   assert.equal(composio.calls.length, 0);
   assert.equal((await row(app, "gmail")).enabled, false);
@@ -174,7 +178,7 @@ test("channels are off until the owner switches on a connected app", async (t) =
 test("Telegram answers only the owner, once, also across a restart", { timeout: 15_000 }, async (t) => {
   const { open, faux } = fixture(t);
   const composio = fakeComposio();
-  const plugins = { channels, composio: composio.plugin };
+  const plugins = { chat, channels, composio: composio.plugin };
   faux.setResponses([fauxAssistantMessage("Hello from Zorro")]);
   let app = await open(plugins);
   await turn(app, "telegram", true, OWNER);
@@ -190,14 +194,17 @@ test("Telegram answers only the owner, once, also across a restart", { timeout: 
   await until(() => sent().length > 0);
   await several();
   assert.deepEqual(sent(), [{ chat_id: OWNER, text: "Hello from Zorro" }]);
-  const chat = await history(app.zorro.main, app.zorro.ctx, 10);
+  const [main, side, ...others] = await app.zorro.services.threads!();
+  assert.equal(others.length, 0);
+  const messages = await history(side!, app.zorro.ctx, 10);
   assert.deepEqual(
-    chat.map(({ role, text }) => [role, text]),
+    messages.map(({ role, text }) => [role, text]),
     [
       ["owner", "Hello"],
       ["zorro", "Hello from Zorro"],
     ],
   );
+  assert.deepEqual(await history(main!, app.zorro.ctx, 10), [], "the main chat stays out of it");
   await app.close();
 
   composio.calls.length = 0;
@@ -214,14 +221,14 @@ test("Telegram answers only the owner, once, also across a restart", { timeout: 
   assert.equal(composio.calls.length, length, "no more checks once it is off");
 });
 
-test("a long Telegram answer continues where sending failed", { timeout: 15_000 }, async (t) => {
+test("a long Telegram answer continues where Telegram refused a part", { timeout: 15_000 }, async (t) => {
   const { open, faux } = fixture(t);
   const composio = fakeComposio();
   const answer = Array.from({ length: 700 }, (_, index) => `w${index}`).join(" ");
   faux.setResponses([fauxAssistantMessage(answer)]);
-  const app = await open({ channels, composio: composio.plugin });
+  const app = await open({ chat, channels, composio: composio.plugin });
   await turn(app, "telegram", true, OWNER);
-  composio.world.sendFailures = 1;
+  composio.world.refusals = 1;
   composio.world.updates = [update(1, "Tell me everything")];
   const texts = () => composio.of("TELEGRAM_SEND_MESSAGE").map((args) => String(args.text));
   await until(async () => texts().length >= 3 && (await row(app, "telegram")).lastError === undefined);

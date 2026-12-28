@@ -17,6 +17,7 @@ import {
   apps,
   type Channel,
   Channels,
+  dropReplies,
   type Feed,
   isFeed,
   type Job,
@@ -25,7 +26,7 @@ import {
   off,
   type State,
 } from "./state.ts";
-import { deliver, receive } from "./telegram.ts";
+import { deliver, NEEDS_CHAT, receive, settle } from "./telegram.ts";
 
 export { compare } from "./compare.ts";
 
@@ -39,6 +40,15 @@ declare module "../../src/plugin.ts" {
   }
 }
 
+/**
+ * What Telegram needs of the Composio service: which account an app is signed in to, and calls that are refused unless
+ * they run on the given one. Without `accountOf` the channel stays off.
+ */
+type AccountService = {
+  execute(slug: string, args: Json, account?: string): Promise<unknown>;
+  accountOf?(toolkit: string): Promise<string | undefined>;
+};
+
 const CALL_TIMEOUT = 45_000;
 const STATUS_TIMEOUT = 10_000;
 /** How often to see whether an awaited answer is finished. This reads local state only. */
@@ -51,6 +61,10 @@ const WAKE_SPACING = minute;
 const Wake = defineSignal({ name: "zorro.channel-wake", version: 1, schema: lit(true) });
 const checkpoint = { phase: "check" } as const;
 const terminal = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+
+/** An error as text that may be stored and shown. */
+const reasonOf = (error: unknown) =>
+  screened(error instanceof Error ? error.message : String(error)).slice(0, 300);
 
 /** When to check next. While an app fails, requests do not shorten the wait. */
 const dueAt = ({ nextAt, wakeAt, failures }: Channel) =>
@@ -75,12 +89,23 @@ const plugin: Plugin = (zorro, options) => {
   const feedEvery = duration("minutes", 5, minute);
   const every = (name: Name) => (name === "telegram" ? telegramEvery : feedEvery);
 
+  /** The account Telegram is signed in to now. An app without an account cannot be told from another one. */
+  const telegramAccount = async (signal?: AbortSignal): Promise<string | undefined> => {
+    const composio: AccountService | undefined = zorro.services.composio;
+    if (!composio) throw new Error("Turn on the Composio plugin first.");
+    if (!composio.accountOf) throw new Error("Composio cannot tell which Telegram account is in use.");
+    return (await bounded(composio.accountOf(apps.telegram.toolkit), STATUS_TIMEOUT, signal)) || undefined;
+  };
+
   /** Whether the app was checked. */
   const run = async (name: Name, job: Job): Promise<boolean> => {
     if (isFeed(name)) {
       await observe(zorro, name, job);
       return true;
     }
+    // The task comes back at once, with the state as it is then.
+    if (await settle(job)) return false;
+    if (!zorro.services.channelChat) throw new Error(NEEDS_CHAT);
     await deliver(zorro, job);
     // Awake early only to look for a finished answer.
     if (job.state.channels.telegram.nextAt > job.now) return false;
@@ -126,12 +151,12 @@ const plugin: Plugin = (zorro, options) => {
         const job: Job = {
           now: runtime.now(),
           state: state as State,
-          call: async (slug, args) => {
-            const { composio } = zorro.services;
+          call: async (slug, args, account) => {
+            const composio: AccountService | undefined = zorro.services.composio;
             if (!composio) throw new Error("The Composio plugin is off.");
-            return bounded(composio.execute(slug, args), CALL_TIMEOUT, signal);
+            return bounded(composio.execute(slug, args, account), CALL_TIMEOUT, signal);
           },
-          entry: (id) => runtime.entry(id, ctx),
+          account: () => telegramAccount(signal),
           commit: async (change) => {
             let current = false;
             await runtime.commit(async (tx) => {
@@ -150,7 +175,7 @@ const plugin: Plugin = (zorro, options) => {
           checked = await run(name, job);
         } catch (error) {
           if (signal.aborted) throw error;
-          failure = screened(error instanceof Error ? error.message : String(error)).slice(0, 300);
+          failure = reasonOf(error);
         }
         await runtime.commit(async (tx) => {
           const { channels, telegram } = await tx.doc(Channels);
@@ -233,6 +258,7 @@ const plugin: Plugin = (zorro, options) => {
   };
 
   const connected = async (name: Name) => {
+    if (!isFeed(name)) return (await telegramAccount()) !== undefined;
     const { composio } = zorro.services;
     return composio ? bounded(composio.connected(apps[name].toolkit), STATUS_TIMEOUT) : false;
   };
@@ -257,14 +283,29 @@ const plugin: Plugin = (zorro, options) => {
               ? {}
               : { syncedAt, partial: syncedAt < checkedAt }),
             ...(lastError === undefined ? {} : { lastError }),
-            ...(name === "telegram" ? { owner: state?.telegram.owner ?? "" } : {}),
+            ...(name === "telegram"
+              ? { owner: state?.telegram.owner ?? "", uncertain: state?.telegram.uncertain ?? [] }
+              : {}),
+            ...(name === "telegram" && !zorro.services.channelChat ? { unavailable: NEEDS_CHAT } : {}),
           };
         }),
       ),
     };
   };
 
+  /** The owner has seen that a reply may not have arrived. This sends nothing. */
+  const resolve = async (id: unknown) => {
+    await zorro.harness.commit(async (tx) => {
+      const { telegram } = await tx.doc(Channels);
+      const { uncertain = [] } = telegram;
+      if (!uncertain.some((item) => item.id === id)) throw new Error("That reply is not uncertain any more.");
+      telegram.uncertain = uncertain.filter((item) => item.id !== id);
+    }, ctx);
+    return status();
+  };
+
   const update = async (body: Json | undefined) => {
+    if (body?.channel === "telegram" && body.resolve !== undefined) return resolve(body.resolve);
     const name = names.find((entry) => entry === body?.channel);
     if (!body || !name || typeof body.enabled !== "boolean")
       throw new Error("Expected a channel and whether it is enabled.");
@@ -272,9 +313,15 @@ const plugin: Plugin = (zorro, options) => {
     if (owner !== undefined && (typeof owner !== "string" || !/^[1-9]\d{0,19}$/.test(owner)))
       throw new Error("Enter your numeric Telegram user ID.");
     const { title } = apps[name];
+    let account: string | undefined;
     if (enabled) {
       if (!zorro.services.composio) throw new Error("Turn on the Composio plugin first.");
-      if (!(await connected(name))) throw new Error(`Connect ${title} in Composio first.`);
+      if (name === "telegram") {
+        if (!zorro.services.channelChat) throw new Error(NEEDS_CHAT);
+        account = await telegramAccount();
+      }
+      if (name === "telegram" ? !account : !(await connected(name)))
+        throw new Error(`Connect ${title} in Composio first.`);
       if (name !== "telegram" && !zorro.services.initiative)
         throw new Error(`Turn on the proactive plugin to use ${title}.`);
     }
@@ -283,13 +330,22 @@ const plugin: Plugin = (zorro, options) => {
       const { telegram } = state;
       const peer = (owner as string | undefined) ?? telegram.owner;
       if (name === "telegram" && enabled && !peer) throw new Error("Enter your numeric Telegram user ID.");
-      const samePeer = name !== "telegram" || peer === telegram.owner;
-      if (state.channels[name].enabled === enabled && samePeer) return;
+      const moved = account !== undefined && account !== telegram.account;
+      const same = name !== "telegram" || (peer === telegram.owner && !moved);
+      if (state.channels[name].enabled === enabled && same) return;
       // Switching starts afresh: earlier messages, unsent replies and known items no longer count.
       const now = Date.now();
       if (name === "telegram") {
-        telegram.replies = [];
+        dropReplies(telegram);
+        // Another account or owner is a reset, so what was uncertain in the earlier chat goes too.
+        if (!same) delete telegram.uncertain;
         if (peer) telegram.owner = peer;
+        if (moved) {
+          telegram.account = account;
+          // Another bot numbers its updates on its own.
+          delete telegram.offset;
+          delete telegram.receivedAt;
+        }
       } else {
         delete state.seen[name];
         if (name === "calendar") delete state.notices;
@@ -309,9 +365,8 @@ const plugin: Plugin = (zorro, options) => {
   const respond = async (work: () => Promise<unknown>) => {
     try {
       return Response.json(await work());
-    } catch (cause) {
-      const error = cause instanceof Error ? cause.message : String(cause);
-      return Response.json({ error }, { status: 400 });
+    } catch (error) {
+      return Response.json({ error: reasonOf(error) }, { status: 400 });
     }
   };
 

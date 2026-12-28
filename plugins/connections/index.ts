@@ -34,9 +34,17 @@ export interface ComposioService {
    * Runs an app tool at once, within the owner's permissions for background work. It never asks, so it throws where
    * the owner would have to be asked. Only reads pass, and replies in the Telegram channel the owner switched on.
    * Never pass it a call a model chose: that is what the `connection_run` tool is for.
+   *
+   * With `expected`, an account from `accountOf`, the call runs on that account or not at all. For Telegram the
+   * channel must belong to it too.
    */
-  execute(slug: string, args: Record<string, unknown>): Promise<unknown>;
+  execute(slug: string, args: Record<string, unknown>, expected?: string): Promise<unknown>;
   connected(toolkit: string): Promise<boolean>;
+  /**
+   * The account an app is signed in to now: empty for one without sign-in, undefined when it cannot be used. Optional,
+   * so a caller that depends on it must do without the app where it is missing.
+   */
+  accountOf?(toolkit: string): Promise<string | undefined>;
 }
 
 declare module "../../src/plugin.ts" {
@@ -193,9 +201,12 @@ export function createConnectionsPlugin(
     };
 
     zorro.services.composio = {
-      async execute(slug, args) {
+      async execute(slug, args, expected) {
         const { tool, account } = await resolve(slug, shutdown.signal);
-        const chat = tool.toolkit === "telegram" ? await telegramChat(zorro) : undefined;
+        // An empty one is no account at all, so it can never be the expected one.
+        if (expected !== undefined && (!expected || account !== expected))
+          throw new Error(`The ${tool.toolkit} account is not the expected one. Nothing was done.`);
+        const chat = tool.toolkit === "telegram" ? await telegramChat(zorro, expected) : undefined;
         if (!serviceAllows(await policyFor(tool.toolkit), tool, args, chat)) throw new Error(refused);
         const outcome = await ready().execute(
           tool.slug.toUpperCase(),
@@ -207,6 +218,7 @@ export function createConnectionsPlugin(
         throw new Error(problemOf(outcome));
       },
       connected: async (toolkit) => (await accountOf(toolkit.toLowerCase())) !== undefined,
+      accountOf: (toolkit) => accountOf(toolkit.toLowerCase()),
     };
     zorro.services.ownerRequests = createOwnerRequests({
       zorro,

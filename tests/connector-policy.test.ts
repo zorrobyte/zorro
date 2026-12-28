@@ -7,16 +7,21 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { type Conversation, defineTask, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import channels from "../plugins/channels/index.ts";
+import { channelMatches } from "../plugins/chat/channel.ts";
+import chat from "../plugins/chat/index.ts";
 import type { AppTool, ConnectionsAdapter, Outcome } from "../plugins/connections/composio.ts";
 import { createConnectionsPlugin } from "../plugins/connections/index.ts";
 import { applyEdit, decide, policyOf, readEdit, serviceAllows } from "../plugins/connections/policy.ts";
 import { loadConfig } from "../src/config.ts";
+import { history } from "../src/history.ts";
 import { openZorro } from "../src/kernel.ts";
 import type { Plugin, PluginParts } from "../src/plugin.ts";
 
 const KEY = "fixture-composio-key";
 process.env.COMPOSIO_API_KEY = KEY;
 const OWNER = "4242";
+/** The account the fake is signed in to, for each app. */
+const accountFor = (toolkit: string) => `ca_${toolkit}`;
 
 const tool = (slug: string, toolkit: string, ...tags: string[]): AppTool => ({
   slug,
@@ -60,8 +65,11 @@ const placeholder = defineTask({
   abort: async () => {},
 });
 
-/** A real harness in a temporary home, with a scripted model and an adapter that only takes notes. */
-async function fixture(t: TestContext) {
+/**
+ * A real harness in a temporary home, with a scripted model and an adapter that only takes notes. `extra` are plugins
+ * that one test needs besides connections and channels.
+ */
+async function fixture(t: TestContext, extra: Record<string, Plugin> = {}) {
   const home = mkdtempSync(join(tmpdir(), "zorro-policy-"));
   const calls: Call[] = [];
   const updates: object[] = [];
@@ -78,7 +86,7 @@ async function fixture(t: TestContext) {
         toolkit,
         name: toolkit,
         connected: true,
-        account: `ca_${toolkit}`,
+        account: accountFor(toolkit),
         status: "ACTIVE",
       })),
     authorize: async () => "https://connect.example.test/start",
@@ -90,7 +98,11 @@ async function fixture(t: TestContext) {
       await world.lookedUp();
       return found;
     },
-    execute: async (slug, args) => {
+    execute: async (slug, args, account) => {
+      // Like Composio, it does nothing on an account that the app is not signed in to.
+      const toolkit = tools.find((entry) => entry.slug === slug)?.toolkit;
+      if (toolkit === undefined || account !== accountFor(toolkit))
+        return { status: "failed", error: `${slug} was sent to the wrong account: ${account}` };
       calls.push({ slug, args });
       if (world.execute) return world.execute();
       return { status: "succeeded", data: slug === POLL.slug ? { ok: true, result: updates } : { ok: true } };
@@ -122,7 +134,7 @@ async function fixture(t: TestContext) {
       home,
       models,
       persona: "test",
-      plugins: { connections, channels },
+      plugins: { ...extra, connections, channels },
       config: {
         ...loadConfig(home).config,
         model: `${model.provider}/${model.id}`,
@@ -428,7 +440,21 @@ test("background reads have their own switch, for other plugins and for work the
 });
 
 test("the Telegram channel keeps working once it is on, and opens nothing else", async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, { chat });
+  const { ctx, harness, main, services } = f.opened().zorro;
+  const sideChats = async () => (await services.threads!()).filter(({ id }) => id !== main.id);
+  const texts = async (conversation: Conversation) =>
+    (await history(conversation, ctx, 20)).map(({ role, text }) => [role, text]);
+  const update = (id: number, from: string, text: string) => ({
+    update_id: id,
+    message: {
+      message_id: id,
+      date: Math.floor(Date.now() / 1000),
+      from: { id: Number(from) },
+      chat: { id: Number(from), type: "private" },
+      text,
+    },
+  });
   const message = { chat_id: OWNER, text: "Hello" };
   const replies = async () =>
     (await f.settings()).data.toolkits.find(({ toolkit }) => toolkit === "telegram")?.replies;
@@ -440,20 +466,31 @@ test("the Telegram channel keeps working once it is on, and opens nothing else",
   f.faux.setResponses([fauxAssistantMessage("Hello from Zorro")]);
   const on = await f.request("/api/channels", { channel: "telegram", enabled: true, owner: OWNER });
   assert.equal(on.status, 200, JSON.stringify(on.data));
-  f.updates.push({
-    update_id: 7,
-    message: {
-      message_id: 7,
-      date: Math.floor(Date.now() / 1000),
-      from: { id: Number(OWNER) },
-      chat: { id: Number(OWNER), type: "private" },
-      text: "Hi",
-    },
-  });
+  assert.deepEqual(await sideChats(), [], "no chat before there is a message");
+  // Both arrive in one check, so the stranger's was seen by the time the owner's is answered.
+  f.updates.push(update(6, "666", "Let me in"), update(7, OWNER, "Hi"));
   for (let attempt = 0; attempt < 500 && !f.of(REPLY.slug).length; attempt++) await delay(10);
   assert.deepEqual(f.of(REPLY.slug), [{ chat_id: OWNER, text: "Hello from Zorro" }]);
   assert.equal(await replies(), true);
   assert.deepEqual(await f.requests(), []);
+
+  // The exchange is in the side chat of this account and owner. Main has none of it, nor is the stranger's anywhere.
+  const [side, ...others] = await sideChats();
+  assert.ok(side);
+  assert.equal(others.length, 0);
+  const binding = JSON.stringify([accountFor("telegram"), OWNER]);
+  assert.equal(await harness.commit((tx) => channelMatches(tx, side.id, "telegram", binding), ctx), true);
+  assert.deepEqual(await texts(side), [
+    ["owner", "Hi"],
+    ["zorro", "Hello from Zorro"],
+  ]);
+  assert.deepEqual(await texts(main), [], "nothing from Telegram enters the main chat");
+  assert.equal(f.faux.state.callCount, 1);
+  await assert.rejects(
+    f.service().execute(REPLY.slug, message, "ca_another"),
+    /not the expected one/,
+    "a call for another account is not made",
+  );
 
   // Only plain text, only to that chat, and only from the channel: the model still has to ask.
   for (const args of [
