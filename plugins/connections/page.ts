@@ -1,4 +1,4 @@
-/** The page at /connections: sign in to apps, sign out, and decide on requests. */
+/** The page at /connections: sign in to apps, sign out, set permissions, and decide on requests. */
 import { createHash } from "node:crypto";
 
 const STYLE = `
@@ -25,6 +25,10 @@ const STYLE = `
   pre { background: var(--soft); border-radius: 8px; padding: 12px; margin: 8px 0 0; font: 14px/1.5 ui-monospace, monospace;
     white-space: pre-wrap; overflow-wrap: anywhere; }
   summary { cursor: pointer; }
+  label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+  label > span { flex: 1; min-width: 0; }
+  select, input { font: inherit; font-size: 16px; color: var(--fg); background: var(--soft); border: 0;
+    border-radius: 12px; padding: 0 12px; min-height: 44px; max-width: 60%; } select:disabled { opacity: .5; }
   #note { min-height: 24px; margin: 12px 0 0; font-size: 14px; color: var(--dim); } #note.bad { color: var(--go); }
 `;
 
@@ -44,8 +48,17 @@ const SCRIPT = `
   const RESULTS = {
     approved: "Approved, about to run", running: "Running", succeeded: "Done", failed: "Failed",
     uncertain: "Unknown outcome", denied: "Denied", expired: "Expired",
+    revoked: "Withdrawn because you changed the permissions",
+  };
+  const MODES = { allow: "Allow", ask: "Ask me", deny: "Deny", none: "No exception" };
+  const SETTINGS = {
+    reads: ["Reading", ["allow", "ask", "deny"]],
+    changes: ["Changing anything", ["ask", "deny"]],
+    background: ["Reading in the background", ["allow", "deny"]],
   };
   const signIn = new Map();
+  /** The apps whose permissions are unfolded. A redraw must not close them. */
+  const unfolded = new Set();
   let state, shown, opened = "";
 
   const when = (at) => new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -94,6 +107,54 @@ const SCRIPT = `
       }));
     return row;
   }
+  const nameOf = (toolkit) => (state.apps.find((app) => app.toolkit === toolkit) || { name: toolkit }).name;
+  async function permit(body) {
+    const before = state.permissions.changes[0];
+    const { changes } = await call("/connections/policy", body);
+    const latest = changes[0];
+    const saved = latest && (!before || latest.at !== before.at);
+    note(saved && latest.revoked ? "Saved. Requests to this app that had not run were withdrawn: " + latest.revoked + "." : "Saved.");
+  }
+  function setting(policy, key) {
+    const [label, modes] = SETTINGS[key];
+    const select = el("select", { id: "policy-" + policy.toolkit + "-" + key },
+      ...modes.map((mode) => el("option", { value: mode, textContent: MODES[mode] })));
+    select.value = policy[key];
+    select.onchange = async () => {
+      select.disabled = true;
+      try { await permit({ toolkit: policy.toolkit, [key]: select.value }); } catch (error) { note(error.message, true); }
+      // Redraw in any case: a choice that was not saved must not stay on the page.
+      shown = "";
+      await loading;
+      await refresh();
+    };
+    return el("label", {}, el("span", { textContent: label }), select);
+  }
+  function permissionRow(policy) {
+    const { toolkit, exceptions } = policy;
+    const summary = "Reading: " + MODES[policy.reads] + " · Changes: " + MODES[policy.changes]
+      + (policy.background === "deny" ? " · Background: Deny" : "")
+      + (exceptions.length ? " · Exceptions: " + exceptions.length : "");
+    const box = el("details", { open: unfolded.has(toolkit) },
+      el("summary", { id: "policy-" + toolkit }, nameOf(toolkit) + " ", el("div", { className: "dim", textContent: summary })),
+      ...Object.keys(SETTINGS).map((key) => setting(policy, key)));
+    box.ontoggle = () => { if (box.open) unfolded.add(toolkit); else unfolded.delete(toolkit); };
+    if (policy.replies !== undefined)
+      box.append(el("p", { className: "dim", textContent: policy.replies
+        ? "Your Telegram channel is on, so its replies to you are sent without asking. Deny changes to stop them."
+        : "No replies are sent through a Telegram channel." }));
+    for (const { tool, mode } of exceptions)
+      box.append(el("div", { className: "app" },
+        el("div", {}, tool, el("div", { className: "dim", textContent: MODES[mode] })),
+        button("Remove", false, () => permit({ toolkit, tool, mode: null }))));
+    return el("li", {}, box);
+  }
+  function changeRow(change) {
+    const what = SETTINGS[change.what] ? SETTINGS[change.what][0] : change.what;
+    return el("li", {},
+      nameOf(change.toolkit) + " · " + what + ": " + MODES[change.from] + " → " + MODES[change.to],
+      el("div", { className: "dim", textContent: when(change.at) + (change.revoked ? " · requests withdrawn: " + change.revoked : "") }));
+  }
   function requestRow(request) {
     const pending = request.status === "pending";
     const payload = el("pre", { textContent: JSON.stringify(JSON.parse(request.payload), null, 2) });
@@ -127,6 +188,15 @@ const SCRIPT = `
     const past = state.requests.filter((request) => request.status !== "pending").slice(0, 50);
     $("past").replaceChildren(...past.map(requestRow));
     $("history").hidden = past.length === 0;
+    const focused = document.activeElement ? document.activeElement.id : "";
+    const { toolkits, changes } = state.permissions;
+    $("permissions").replaceChildren(...toolkits.map(permissionRow));
+    if (focused.startsWith("policy-") && $(focused)) $(focused).focus();
+    $("changes").replaceChildren(...changes.map(changeRow));
+    $("changed").hidden = changes.length === 0;
+    // Filled once: what is being typed for an exception stays, and the apps only change with a restart.
+    if (!$("exception-app").options.length)
+      $("exception-app").append(...toolkits.map(({ toolkit }) => el("option", { value: toolkit, textContent: nameOf(toolkit) })));
     if (opened !== location.hash) show();
   }
   // "#request-<id>" opens the page at one request. The rows come after the page has loaded, so the browser cannot.
@@ -146,6 +216,12 @@ const SCRIPT = `
     state = next;
     draw();
   }).catch((error) => note(error.message, true)).finally(() => { loading = undefined; }));
+  $("exception-add").append(button("Save exception", false, async () => {
+    const tool = $("exception-tool").value.trim();
+    if (!tool) throw new Error("Enter the name of a tool, such as GMAIL_FETCH_EMAILS.");
+    await permit({ toolkit: $("exception-app").value, tool, mode: $("exception-mode").value });
+    $("exception-tool").value = "";
+  }));
   addEventListener("hashchange", () => { if (state) draw(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   setInterval(() => { if (!document.hidden) refresh(); }, 10000);
@@ -167,6 +243,16 @@ export const PAGE = `<!doctype html>
   <ul id="waiting"></ul>
   <h2>Apps</h2>
   <ul id="apps"></ul>
+  <h2>Permissions</h2>
+  <p class="dim">Anything not known to only read counts as a change, and a change never runs without your approval. Background covers schedules, channels and the inbox: nobody is there to ask, so reading set to “Ask me” does not run for channels or the inbox. Changing a permission withdraws the app’s requests that have not run.</p>
+  <ul id="permissions"></ul>
+  <details><summary>Add an exception for one tool</summary>
+    <label><span>App</span><select id="exception-app"></select></label>
+    <label><span>Tool name</span><input id="exception-tool" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="GMAIL_FETCH_EMAILS"></label>
+    <label><span>Rule</span><select id="exception-mode"><option value="ask">Ask me</option><option value="deny">Deny</option><option value="allow">Allow, for reading only</option></select></label>
+    <div id="exception-add" class="row"></div>
+  </details>
+  <section id="changed" hidden><h2>Permission changes</h2><ul id="changes"></ul></section>
   <section id="history" hidden><h2>Earlier requests</h2><ul id="past"></ul></section>
 </main>
 <script>${SCRIPT}</script>

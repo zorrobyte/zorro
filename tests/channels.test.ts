@@ -6,6 +6,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import channels, { compare } from "../plugins/channels/index.ts";
+import { Channels } from "../plugins/channels/state.ts";
 import notify from "../plugins/notify/index.ts";
 import proactive from "../plugins/proactive/index.ts";
 import { loadConfig } from "../src/config.ts";
@@ -308,6 +309,46 @@ test("a cut-off list or a finished event is not reported as a cancellation", () 
     seen: [],
     changes: ["Cancelled or moved out of the next seven days: Later"],
   });
+});
+
+test("a channel from before an upgrade can be woken, and loses a stored code", {
+  timeout: 15_000,
+}, async (t) => {
+  const { open } = fixture(t);
+  const composio = fakeComposio();
+  const plugins = { proactive, channels, composio: composio.plugin };
+  const options = { proactive: QUIET, channels: { minutes: 60 } };
+  const code = "Your sign-in code is 73915462";
+  const mail = (messageId: string, subject: string) => ({ messageId, subject, sender: "ann@example.com" });
+  composio.world.emails = [mail("m1", code), mail("m2", "Old news")];
+  let app = await open(plugins, options);
+  assert.equal(await app.zorro.services.wakeChannel!("gmail"), false);
+  await turn(app, "gmail", true);
+  await until(async () => (await row(app, "gmail")).checkedAt !== undefined);
+  await app.zorro.harness.commit(async (tx) => {
+    const { channels: stored, seen } = await tx.doc(Channels);
+    delete stored.gmail.wakeKey;
+    delete stored.gmail.startedAt;
+    seen.gmail!.push({ id: "m1", label: `ann@example.com: ${code}`, until: Date.now() + HOUR });
+  }, app.zorro.ctx);
+  await app.close();
+
+  app = await open(plugins, options);
+  await several();
+  const checks = () => composio.of("GMAIL_FETCH_EMAILS").length;
+  assert.equal(checks(), 1, "a restart does not check early");
+  composio.world.emails.push(mail("m3", "Contract to sign"));
+  assert.equal(await app.zorro.services.wakeChannel!("gmail"), true);
+  await until(async () => (await pending(app)).length > 0);
+  await several();
+  assert.equal(checks(), 2);
+  assert.match((await pending(app))[0]!.detail, /^New: ann@example\.com: Contract to sign$/);
+  const state = JSON.stringify(await app.zorro.harness.snapshot(Channels, app.zorro.ctx));
+  assert.match(state, /Old news/);
+  assert.doesNotMatch(state, /73915462/);
+
+  await post(app, "/api/initiative/settings", { pausedUntil: Date.now() + HOUR });
+  assert.equal(await app.zorro.services.wakeChannel!("gmail"), false, "a pause also holds for requests");
 });
 
 test("an app that keeps failing is reported to the owner once", { timeout: 15_000 }, async (t) => {

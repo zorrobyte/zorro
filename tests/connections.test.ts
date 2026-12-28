@@ -450,22 +450,29 @@ test("the owner connects and disconnects apps, and the key stays out of sight", 
   assert.ok(seen.every((text) => !text.includes(KEY)));
 });
 
-test("trusted code runs approved calls directly, within the owner's apps", async (t) => {
+test("other plugins read directly, within the owner's apps, and change nothing", async (t) => {
   const composio = fake();
   const app = await openZorro(fixture(t, composio));
   t.after(() => app.close());
   const service = app.zorro.services.composio;
   assert.ok(service);
 
-  assert.deepEqual(await service.execute("GMAIL_SEND_EMAIL", send.arguments), { messages: ["Hello"] });
-  assert.equal(composio.calls.length, 1);
+  assert.deepEqual(await service.execute("GMAIL_FETCH_EMAILS", { query: "in:inbox" }), {
+    messages: ["Hello"],
+  });
+  assert.deepEqual(composio.calls, [
+    { slug: "GMAIL_FETCH_EMAILS", args: { query: "in:inbox" }, account: "ca_first" },
+  ]);
+  await assert.rejects(service.execute("GMAIL_SEND_EMAIL", send.arguments), /do not allow/);
+  await assert.rejects(service.execute("GMAIL_DELETE_MESSAGE", { id: "m1" }), /do not allow/);
+  assert.deepEqual((await view(app)).requests, [], "a refused call does not turn into a request");
   await assert.rejects(service.execute("COMPOSIO_REMOTE_BASH_TOOL", {}), /exact name/);
   await assert.rejects(service.execute("SLACK_LIST_CHANNELS", {}), /owner enabled/);
   assert.equal(await service.connected("slack"), false);
   assert.equal(composio.calls.length, 1);
 
   composio.execute = async () => ({ status: "uncertain", error: "Timed out" });
-  await assert.rejects(service.execute("GMAIL_SEND_EMAIL", send.arguments), /outcome is unknown/);
+  await assert.rejects(service.execute("GMAIL_FETCH_EMAILS", {}), /outcome is unknown/);
 });
 
 test("without a key or a user id the plugin offers nothing and says what is missing", async (t) => {
