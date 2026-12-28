@@ -257,7 +257,14 @@ function connections(): Source {
 type Commands = {
   enabled: boolean;
   timeoutSeconds: number | null;
-  runs: { id: string; command: string; reason: string; status: string; createdAt: number }[];
+  runs: {
+    id: string;
+    command: string;
+    reason: string;
+    status: string;
+    createdAt: number;
+    isolation?: string;
+  }[];
 };
 
 const workspace: Source = {
@@ -273,21 +280,33 @@ const workspace: Source = {
     // The plugin marks what has expired. It does not say when that will be, so the time here is only shown.
     return runs
       .filter(({ status }) => status === "pending")
-      .map(({ id, command, reason, createdAt }): Item => {
+      .map(({ id, command, reason, createdAt, isolation }): Item => {
         const decide = (label: string, choice: "approve" | "deny") =>
           decision(label, choice === "approve", "/workspace/commands/decide", { id, decision: choice });
+        const boxed = isolation === "bubblewrap";
+        const detached = isolation === "computer";
+        const label = boxed
+          ? "Run once in the sandbox"
+          : detached
+            ? "Run once in the dedicated computer"
+            : "Run once as my user";
+        const consequence = boxed
+          ? `Runs once in the Linux sandbox, for at most ${timeoutSeconds} seconds. It can change or delete the shared workspace, but has no network or other files.`
+          : detached
+            ? `Runs once in the separate offline computer, for at most ${timeoutSeconds} seconds. It can change or delete its persistent computer files, not the shared workspace or core data.`
+            : `Runs once as your own system user, for at most ${timeoutSeconds} seconds. This is not a sandbox: it can read, change and send anything you can.`;
         return {
           key: `workspace:${id}`,
           source: "workspace",
           id,
           title: "Run a command",
-          consequence: `Runs once as your own system user, for at most ${timeoutSeconds} seconds. This is not a sandbox: it can read, change and send anything you can.`,
+          consequence,
           origin: UNRECORDED,
           reason,
           fields: [["Command", command]],
           createdAt,
           expiresAt: createdAt + DAY,
-          decisions: [decide("Run once as my user", "approve"), decide("Deny", "deny")],
+          decisions: [decide(label, "approve"), decide("Deny", "deny")],
           href: "/workspace",
         };
       });

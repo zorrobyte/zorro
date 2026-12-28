@@ -2,15 +2,18 @@
  * Shell commands the owner approves one at a time. UNLESS ISOLATION IS CHOSEN THIS IS NOT A SANDBOX: a command runs
  * as the same system user as Zorro and can read and change everything that user can, also outside the workspace.
  */
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { defineDoc, defineTool, type Tx } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { say, type Zorro } from "../../src/plugin.ts";
 import { proposers, traceOf } from "../connections/trace.ts";
+import { ComputerTransport, computerTarget } from "./computer-transport.ts";
 import { type Files, WorkspaceError } from "./files.ts";
 import { type CommandOrigin, commandOrigin, createFollowUps, sameOrigin } from "./followup.ts";
-import { type Isolation, type Launch, sandboxed } from "./sandbox.ts";
+import { runCommand } from "./runner.ts";
+import type { Isolation } from "./sandbox.ts";
+
+export { runCommand } from "./runner.ts";
 
 type Status =
   | "pending"
@@ -29,6 +32,9 @@ type Run = {
   status: Status;
   /** What it was proposed and shown with. Older records have none, which means "none". */
   isolation?: Isolation;
+  /** Hash of the configured computer identity, never its credential. */
+  target?: string;
+  timeoutSeconds?: number;
   /** Host calls and older records with no origin get no report. */
   origin?: CommandOrigin;
   createdAt: number;
@@ -41,12 +47,9 @@ type Run = {
 
 const MAX_COMMAND = 4_000;
 const MAX_REASON = 500;
-const MAX_OUTPUT = 16 * 1024;
 const MAX_RUNS = 50;
 const MAX_PENDING = 10;
 const EXPIRES = 24 * 60 * 60 * 1000;
-/** Largest file a command may write, in the shell's 512-byte blocks. */
-const FILE_BLOCKS = 2 * 1024 * 1024;
 const OPEN: Status[] = ["pending", "approved", "running"];
 const UNAVAILABLE =
   "The sandbox for commands does not work on this computer, so nothing runs. Zorro's log says why.";
@@ -73,97 +76,6 @@ export function commandTimeout(setting: unknown): number | undefined {
   if (process.platform === "win32") throw new Error("Workspace commands need macOS or Linux.");
   if (process.getuid?.() === 0) throw new Error("Workspace commands do not run as root.");
   return seconds;
-}
-
-/** Nothing is inherited, so keys in Zorro's own environment are not passed on. */
-const environment = (cwd: string, tmp: string) => ({
-  PATH: `${process.platform === "darwin" ? "/opt/homebrew/bin:" : ""}/usr/local/bin:/usr/bin:/bin`,
-  HOME: cwd,
-  TMPDIR: tmp,
-  LANG: "C.UTF-8",
-  TERM: "dumb",
-});
-
-export interface CommandResult {
-  ended: "exit" | "timeout" | "aborted";
-  exitCode: number | null;
-  output: string;
-  truncated: boolean;
-}
-
-/**
- * Runs one command in its own session and process group, which is killed when the command ends for any reason. With
- * `bwrap` it runs in the sandbox or not at all.
- */
-export async function runCommand(
-  command: string,
-  options: { cwd: string; tmp: string; seconds: number; signal: AbortSignal; bwrap?: string },
-): Promise<CommandResult> {
-  const { cwd, tmp, seconds, signal, bwrap } = options;
-  const script = `{ ulimit -c 0; ulimit -t ${seconds}; ulimit -f ${FILE_BLOCKS}; } 2>/dev/null\n${command}`;
-  const launch: Launch =
-    bwrap === undefined
-      ? { file: "/bin/sh", args: ["-c", script], cwd, env: environment(cwd, tmp) }
-      : await sandboxed(bwrap, cwd, script);
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) return resolve({ ended: "aborted", exitCode: null, output: "", truncated: false });
-    const child = spawn(launch.file, launch.args, {
-      cwd: launch.cwd,
-      env: launch.env,
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let ended: CommandResult["ended"] = "exit";
-    let output = Buffer.alloc(0);
-    let truncated = false;
-    let grace: NodeJS.Timeout | undefined;
-    const kill = () => {
-      try {
-        if (child.pid) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        // The whole group has ended.
-      }
-    };
-    const stop = (why: "timeout" | "aborted") => {
-      if (ended === "exit") ended = why;
-      kill();
-    };
-    const abort = () => stop("aborted");
-    const timer = setTimeout(() => stop("timeout"), seconds * 1000);
-    signal.addEventListener("abort", abort, { once: true });
-    const finish = () => {
-      clearTimeout(timer);
-      clearTimeout(grace);
-      signal.removeEventListener("abort", abort);
-    };
-    // The end of long output is kept, since that is where errors are.
-    const collect = (chunk: Buffer) => {
-      output = Buffer.concat([output, chunk]);
-      if (output.length <= MAX_OUTPUT) return;
-      output = Buffer.from(output.subarray(-MAX_OUTPUT));
-      truncated = true;
-    };
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
-    child.once("error", (error) => {
-      finish();
-      reject(error);
-    });
-    child.once("exit", () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", abort);
-      kill();
-      // A process that left the group could hold the pipes open.
-      grace = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
-      }, 1_000);
-    });
-    child.once("close", (exitCode) => {
-      finish();
-      resolve({ ended, exitCode, output: output.toString("utf8").toWellFormed(), truncated });
-    });
-  });
 }
 
 /** Refuses characters that could make the command look different from what would run. */
@@ -199,6 +111,14 @@ export function createCommands(
 ) {
   const { ctx } = zorro;
   const boxed = isolation === "bubblewrap";
+  const detached = isolation === "computer";
+  const target = detached ? computerTarget(process.env) : undefined;
+  const remote = target ? new ComputerTransport(target) : undefined;
+  const matches = (run: Run) =>
+    (run.isolation ?? "none") === isolation &&
+    run.target === target?.identity &&
+    (!detached || run.timeoutSeconds === seconds);
+  const remoteUnavailable = "The dedicated computer is unavailable; no command runs on the core instead.";
   const shutdown = new AbortController();
   /** Why nothing can run, as of the last check. */
   let unavailable: string | undefined;
@@ -224,6 +144,10 @@ export function createCommands(
 
   /** Tries the sandbox with an empty command, so that a broken one is noticed before an approval is used up. */
   async function check(): Promise<string | undefined> {
+    if (detached) {
+      unavailable = remote && (await remote.health(shutdown.signal)) ? undefined : remoteUnavailable;
+      return unavailable;
+    }
     if (!boxed) return undefined;
     let trouble: string | undefined;
     try {
@@ -241,6 +165,12 @@ export function createCommands(
     const claimed = await change((runs) => {
       const run = runs.find((entry) => entry.id === id);
       if (run?.status !== "approved" || shutdown.signal.aborted) return undefined;
+      if (!matches(run)) {
+        run.status = "interrupted";
+        run.error = "The execution target changed. Request a new approval.";
+        run.updatedAt = Date.now();
+        return undefined;
+      }
       run.status = "running";
       run.updatedAt = Date.now();
       const { command, origin } = run;
@@ -254,12 +184,16 @@ export function createCommands(
     let outcome: Partial<Run> & Pick<Run, "status">;
     try {
       const signal = AbortSignal.any([shutdown.signal, controller.signal]);
-      const work = () => launch(command, limit, signal);
+      const work = () => {
+        if (!detached) return launch(command, limit, signal);
+        if (!remote) throw new Error(remoteUnavailable);
+        return remote.run(id, command, limit, signal);
+      };
       const { ended, exitCode, output, truncated } = await (boxed ? files.exclusive(work) : work());
       outcome = {
         status:
           ended === "aborted"
-            ? shutdown.signal.aborted
+            ? detached || shutdown.signal.aborted
               ? "interrupted"
               : "stopped"
             : ended === "exit" && exitCode === 0
@@ -268,11 +202,25 @@ export function createCommands(
         output,
         truncated,
         ...(exitCode === null ? {} : { exitCode }),
-        ...(ended === "timeout" ? { error: `Stopped at the limit of ${limit} seconds.` } : {}),
+        ...(ended === "timeout"
+          ? {
+              error: `Stopped at the limit of ${limit} seconds.${detached ? " Check for detached processes in the computer before trying again." : ""}`,
+            }
+          : {}),
+        ...(detached && ended === "aborted"
+          ? {
+              error: "Computer completion was not confirmed. Check its workspace before requesting it again.",
+            }
+          : {}),
       };
     } catch (error) {
       zorro.log("workspace", `command ${id}: ${String(error)}`);
-      outcome = { status: "failed", error: "The command could not be started." };
+      outcome = detached
+        ? {
+            status: "interrupted",
+            error: "Computer completion was not confirmed. Check its workspace before requesting it again.",
+          }
+        : { status: "failed", error: "The command could not be started." };
     } finally {
       current = undefined;
     }
@@ -288,10 +236,12 @@ export function createCommands(
   const tools = [
     defineTool({
       name: "workspace_run",
-      description: `Ask the owner to approve one shell command that starts in the workspace folder. It runs only after they approve it, without input, and with limits on time and output. Never put passwords or keys in it.${
+      description: `Ask the owner to approve one shell command that starts in the ${detached ? "separate computer workspace" : "workspace folder"}. It runs only after they approve it, without input, and with limits on time and output. Never put passwords or keys in it.${
         boxed
           ? " It runs in a sandbox: it has no network and sees only the workspace and the installed programs, so use relative paths. Until it ends, the workspace tools for files refuse to work."
-          : ""
+          : detached
+            ? " It runs in the dedicated offline computer container, not in the shared workspace or core. Files persist there; use approved commands to inspect them."
+            : ""
       }`,
       parameters: obj({
         command: str({ description: "The exact command for /bin/sh" }),
@@ -313,7 +263,11 @@ export function createCommands(
             // Asking again, such as after an interrupted turn, does not put the same request there twice. Another chat
             // or a task has its own, or one would hear about the work of the other.
             const same = pending.find(
-              (run) => run.command === command && run.reason === reason && sameOrigin(run.origin, origin),
+              (run) =>
+                matches(run) &&
+                run.command === command &&
+                run.reason === reason &&
+                sameOrigin(run.origin, origin),
             );
             if (same) return same.id;
             if (pending.length >= MAX_PENDING) return undefined;
@@ -324,6 +278,7 @@ export function createCommands(
               reason,
               status: "pending",
               isolation,
+              ...(target ? { target: target.identity, timeoutSeconds: seconds } : {}),
               ...(origin ? { origin } : {}),
               createdAt: now,
               updatedAt: now,
@@ -374,7 +329,7 @@ export function createCommands(
         unavailable: unavailable ?? null,
         timeoutSeconds: seconds ?? null,
         runs: runs
-          .map(({ origin: _, ...run }) =>
+          .map(({ origin: _, target: _target, ...run }) =>
             run.status === "pending" && run.createdAt < old ? { ...run, status: "expired" as const } : run,
           )
           .reverse(),
@@ -390,6 +345,12 @@ export function createCommands(
       const before = await change((runs) => {
         const run = runs.find((entry) => entry.id === id);
         const status = run?.status;
+        if (run && status === "pending" && !matches(run)) {
+          run.status = "interrupted";
+          run.error = "The execution target changed. Request a new approval.";
+          run.updatedAt = Date.now();
+          return "interrupted";
+        }
         if (run && status === "pending") {
           run.status = decision === "approve" ? "approved" : "denied";
           run.updatedAt = Date.now();
@@ -416,19 +377,22 @@ export function createCommands(
     async start() {
       await change((runs) => {
         for (const run of runs) {
-          const changed = seconds !== undefined && (run.isolation ?? "none") !== isolation;
+          const changed = seconds !== undefined && !matches(run);
           if (run.status === "running")
             run.error = "Zorro stopped while this ran. Check what it did before trying again.";
           else if (run.status === "approved") run.error = "Zorro restarted before this ran.";
           else if (run.status === "pending" && changed)
-            run.error = "The isolation of commands was changed before this ran.";
+            run.error =
+              detached || run.isolation === "computer"
+                ? "The execution target or limit changed before this ran."
+                : "The isolation of commands was changed before this ran.";
           else continue;
           run.status = "interrupted";
           run.updatedAt = Date.now();
         }
       });
       if (seconds === undefined) return;
-      if (!boxed)
+      if (!boxed && !detached)
         zorro.log("workspace", "commands have NO isolation: an approved one can do anything this user can");
       await check();
     },

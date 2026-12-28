@@ -982,3 +982,23 @@ test("the inbox names a source it could not check instead of saying that nothing
   const chat = await client("approval-cards", () => Response.json(listing([], "error")));
   assert.equal(chat.root.hidden, true);
 });
+
+test("workspace approval inbox displays isolated execution targets rather than host execution", async (t) => {
+  const { app } = await start(t, {
+    workspace: serving({
+      "/workspace/activity": commandsView(
+        true,
+        { ...command("sandbox"), isolation: "bubblewrap" },
+        { ...command("isolated"), isolation: "computer" },
+      ),
+    }),
+  });
+  const data = await dataOf(app);
+  const sandbox = data.items.find((entry) => entry.id === "sandbox")!;
+  const isolated = data.items.find((entry) => entry.id === "isolated")!;
+  assert.match(sandbox.consequence, /Linux sandbox/);
+  assert.match(isolated.consequence, /separate offline computer/);
+  assert.match(isolated.consequence, /not the shared workspace or core data/);
+  assert.ok(sandbox.decisions.some((entry) => entry.label === "Run once in the sandbox"));
+  assert.ok(isolated.decisions.some((entry) => entry.label === "Run once in the dedicated computer"));
+});

@@ -142,6 +142,7 @@ test("isolation is chosen by name, and a misspelt setting is refused", () => {
   assert.equal(commandIsolation({ enabled: true }), "none");
   assert.equal(commandIsolation(RAW), "none");
   assert.equal(commandIsolation(BOXED), "bubblewrap");
+  assert.equal(commandIsolation({ enabled: true, isolation: "computer" }), "computer");
   for (const bad of [
     { enabled: true, isolation: "bwrap" },
     { enabled: true, isolation: true },
@@ -309,7 +310,7 @@ test("the time limit and stopping end the whole process tree", shell, async (t) 
   assert.equal((await request("list")).status, 200);
 });
 
-test("the page tells the two modes apart", async (t) => {
+test("the page tells the three modes apart", async (t) => {
   const { open, request } = fixture(t);
   await open({ enabled: false });
   const response = await request("");
@@ -318,7 +319,11 @@ test("the page tells the two modes apart", async (t) => {
   // Until the page knows the mode, it shows the warning.
   assert.match(page, /id="raw" class="warn"><strong>This is not a sandbox/);
   assert.match(page, /id="boxed" hidden>/);
-  assert.match(page, /boxed \? "Run once in the sandbox" : "Run once as my user"/);
+  assert.match(page, /id="computer" hidden>/);
+  assert.match(
+    page,
+    /boxed \? "Run once in the sandbox" : computer \? "Run once in the dedicated computer" : "Run once as my user"/,
+  );
 });
 
 /** Whether this computer lets bubblewrap make its namespaces. */
@@ -361,3 +366,66 @@ test("the real bubblewrap keeps a command in", { ...shell, skip: shell.skip || !
   await delay(1_800);
   assert.equal(existsSync(join(root, "late.txt")), false);
 });
+
+test(
+  "computer mode uses a separate workspace, exact approval, and never falls back when unavailable",
+  shell,
+  async (t) => {
+    const f = fixture(t);
+    const { serveComputer } = await import("../plugins/workspace/computer-server.ts");
+    const { randomBytes } = await import("node:crypto");
+    const computerRoot = mkdtempSync("/tmp/zorro-c-");
+    const computer = join(computerRoot, "work");
+    const socket = join(computerRoot, "rpc");
+    const tmp = join(computerRoot, "tmp");
+    mkdirSync(computer);
+    mkdirSync(tmp);
+    const key = randomBytes(32).toString("hex");
+    const previous = [process.env.ZORRO_COMPUTER_SOCKET, process.env.ZORRO_COMPUTER_KEY];
+    process.env.ZORRO_COMPUTER_SOCKET = socket;
+    process.env.ZORRO_COMPUTER_KEY = key;
+    let worker = await serveComputer({ socket, key, workspace: computer, tmp });
+    t.after(async () => {
+      await worker.close();
+      rmSync(computerRoot, { recursive: true, force: true });
+      for (const [i, name] of ["ZORRO_COMPUTER_SOCKET", "ZORRO_COMPUTER_KEY"].entries()) {
+        if (previous[i] === undefined) delete process.env[name];
+        else process.env[name] = previous[i];
+      }
+    });
+    const setting = { enabled: true, isolation: "computer", timeoutSeconds: 5 };
+    await f.open(setting);
+    assert.equal((await f.commands()).isolation, "computer");
+    const first = await f.propose("printf approved > marker; cat marker");
+    assert.equal(first.run.isolation, "computer");
+    assert.equal(first.run.status, "pending");
+    assert.ok(!existsSync(join(computer, "marker")));
+    assert.equal(await f.decide(first.run.id), 200);
+    assert.equal((await f.reaches(first.run.id, "succeeded")).output, "approved");
+    assert.equal(readFileSync(join(computer, "marker"), "utf8"), "approved");
+    assert.ok(!existsSync(join(f.root, "marker")));
+    assert.equal(await f.decide(first.run.id), 409);
+    const interrupted = await f.propose("touch started; sleep 2; touch too-late");
+    assert.equal(await f.decide(interrupted.run.id), 200);
+    await f.reaches(interrupted.run.id, "running");
+    for (const end = Date.now() + 1000; !existsSync(join(computer, "started")) && Date.now() < end; )
+      await delay(20);
+    assert.ok(existsSync(join(computer, "started")));
+    assert.equal((await f.post("commands/stop", { id: interrupted.run.id })).status, 200);
+    const uncertain = await f.reaches(interrupted.run.id, "interrupted");
+    assert.match(uncertain.error, /completion was not confirmed/);
+    const pending = await f.propose("touch cannot-fallback");
+    await worker.close();
+    assert.equal(await f.decide(pending.run.id), 503);
+    assert.ok(!existsSync(join(f.root, "cannot-fallback")));
+    assert.equal((await f.commands()).runs[0].status, "pending");
+    // A new installation identity makes old pending requests unusable, even though the mode is unchanged.
+    const newKey = randomBytes(32).toString("hex");
+    process.env.ZORRO_COMPUTER_KEY = newKey;
+    worker = await serveComputer({ socket, key: newKey, workspace: computer, tmp });
+    await f.open(setting);
+    assert.equal((await f.commands()).runs[0].status, "interrupted");
+    assert.equal(await f.decide(pending.run.id), 409);
+    assert.ok(!existsSync(join(computer, "cannot-fallback")));
+  },
+);

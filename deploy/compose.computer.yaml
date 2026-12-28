@@ -1,0 +1,57 @@
+# Optional separate offline computer: use together with compose.yaml.
+# Core sees only the private RPC socket directory, mounted read-only. Neither
+# app nor computer can see core data, and computer has no network namespace
+# connectivity to core, host, model servers, or the internet.
+services:
+  core:
+    environment:
+      ZORRO_COMPUTER_SOCKET: /computer-rpc/control.sock
+      ZORRO_COMPUTER_KEY: "${ZORRO_COMPUTER_KEY:?Run docker-init --computer first}"
+    volumes:
+      - type: bind
+        source: "${ZORRO_COMPUTER_RPC_DIR:?Run docker-init --computer first}"
+        target: /computer-rpc
+        read_only: true
+        bind:
+          create_host_path: false
+          selinux: z
+  computer:
+    image: zorro:local
+    pull_policy: never
+    user: "${ZORRO_UID:?Run docker-init first}:${ZORRO_GID:?Run docker-init first}"
+    command: ["node", "plugins/workspace/computer-server.ts"]
+    network_mode: none
+    environment:
+      HOME: /work
+      ZORRO_COMPUTER_SOCKET: /computer-rpc/control.sock
+      ZORRO_COMPUTER_KEY: "${ZORRO_COMPUTER_KEY:?Run docker-init --computer first}"
+    volumes:
+      - type: bind
+        source: "${ZORRO_COMPUTER_RPC_DIR:?Run docker-init --computer first}"
+        target: /computer-rpc
+        bind:
+          create_host_path: false
+          selinux: z
+      - type: bind
+        source: "${ZORRO_COMPUTER_WORK_DIR:?Run docker-init --computer first}"
+        target: /work
+        bind:
+          create_host_path: false
+          selinux: Z
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: 2
+    restart: unless-stopped
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "node", "--input-type=module", "-e", "import { computerTarget, ComputerTransport } from './plugins/workspace/computer-transport.ts'; const t=computerTarget(process.env); process.exit(t && await new ComputerTransport(t).health(new AbortController().signal)?0:1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

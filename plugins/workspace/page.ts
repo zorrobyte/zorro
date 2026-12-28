@@ -362,8 +362,10 @@ const SCRIPT = String.raw`
     if (state === drawn) return commands;
     drawn = state;
     const boxed = commands.isolation === "bubblewrap";
+    const computer = commands.isolation === "computer";
     $("off").hidden = commands.enabled;
-    $("raw").hidden = boxed;
+    $("raw").hidden = boxed || computer;
+    $("computer").hidden = !computer;
     $("boxed").hidden = !boxed;
     $("trouble").hidden = !commands.unavailable;
     $("trouble").textContent = commands.unavailable || "";
@@ -372,14 +374,14 @@ const SCRIPT = String.raw`
     $("runs").replaceChildren(...commands.runs.map((item) => {
       const card = el("div", { className: "card" }, el("strong", { textContent: item.reason }),
         el("div", { className: "dim", textContent: item.status + " · " + when(item.updatedAt)
-          + (item.isolation === "bubblewrap" ? " · sandbox" : " · no sandbox")
+          + (item.isolation === "bubblewrap" ? " · sandbox" : item.isolation === "computer" ? " · dedicated computer" : " · no sandbox")
           + (item.exitCode === undefined ? "" : " · exit code " + item.exitCode) }),
         el("pre", { textContent: item.command }));
       if (item.error) card.append(el("p", { textContent: item.error }));
       if (item.output) card.append(el("div", { className: "dim", textContent: item.truncated ? "Output (end only)" : "Output" }),
         el("pre", { textContent: item.output }));
       if (commands.enabled && item.status === "pending") card.append(el("div", { className: "row" },
-        button(boxed ? "Run once in the sandbox" : "Run once as my user", decide(item.id, "approve"), "main"), button("Deny", decide(item.id, "deny"))));
+        button(boxed ? "Run once in the sandbox" : computer ? "Run once in the dedicated computer" : "Run once as my user", decide(item.id, "approve"), "main"), button("Deny", decide(item.id, "deny"))));
       if (item.status === "running") card.append(button("Stop", async () => {
         await post("commands/stop", { id: item.id });
         await loadCommands();
@@ -484,10 +486,11 @@ export const PAGE = `<!doctype html>
     <p id="boxed" hidden>An approved command runs in a sandbox, without network, your other files or Zorro’s keys. It can
       still read, change and delete everything in the workspace, and those changes have no earlier versions. Files cannot
       be opened or changed here while it runs.</p>
+    <p id="computer" hidden>An approved command runs in the separate offline computer container. It can change anything inside that computer, including its persistent files. The shared workspace, Zorro’s data and host are not mounted there. Do not put secrets in computer files.</p>
     <p id="trouble" class="warn" hidden></p>
     <p id="off" hidden>Commands are switched off. To allow requests, set <code>commands: { enabled: true, isolation:
       bubblewrap }</code> on Linux, or <code>commands: { enabled: true, isolation: none }</code> to run them without any
-      protection, for the workspace plugin in config.yaml. Then restart Zorro.</p>
+      protection, or <code>isolation: computer</code> with the dedicated Compose computer, for the workspace plugin in config.yaml. Then restart Zorro.</p>
     <p id="limit" class="dim"></p>
     <p id="noRuns" class="dim" hidden>No commands yet.</p>
     <div id="runs"></div>

@@ -16,6 +16,7 @@ export interface DockerInit {
   publishPort: number;
   uid: number;
   gid: number;
+  computer?: boolean;
 }
 
 function checkedUrl(value: string, label: string) {
@@ -63,6 +64,13 @@ export async function prepareDocker(options: DockerInit): Promise<Result> {
     `ZORRO_ORIGIN=${envValue(origin.origin)}`,
     `ZORRO_PUBLISH_PORT=${options.publishPort}`,
     `ZORRO_ACCESS_KEY=${randomBytes(32).toString("hex")}`,
+    ...(options.computer
+      ? [
+          `ZORRO_COMPUTER_WORK_DIR=${envValue(join(home, "computer", "work"))}`,
+          `ZORRO_COMPUTER_RPC_DIR=${envValue(join(home, "computer", "rpc"))}`,
+          `ZORRO_COMPUTER_KEY=${randomBytes(32).toString("hex")}`,
+        ]
+      : []),
     "",
   ].join("\n");
   // JSON string literals are valid quoted YAML scalars. Keep this bootstrap dependency-free so
@@ -84,6 +92,9 @@ export async function prepareDocker(options: DockerInit): Promise<Result> {
     "plugins:",
     "  memory: {}",
     "  proactive: { settings: { enabled: false } }",
+    ...(options.computer
+      ? ["  workspace: { commands: { enabled: true, isolation: computer, timeoutSeconds: 60 } }"]
+      : []),
     "",
   ].join("\n");
   try {
@@ -96,6 +107,10 @@ export async function prepareDocker(options: DockerInit): Promise<Result> {
     return { home, created: false };
   }
   await mkdir(data, { mode: 0o700 });
+  if (options.computer) {
+    await mkdir(join(home, "computer"), { mode: 0o700 });
+    for (const name of ["work", "rpc"]) await mkdir(join(home, "computer", name), { mode: 0o700 });
+  }
   await writeFile(join(data, "config.yaml"), config, { flag: "wx", mode: 0o600 });
   await writeFile(join(data, "secrets.env"), "ZORRO_MODEL_KEY=replace-me\n", { flag: "wx", mode: 0o600 });
   await writeFile(join(home, "compose.env"), env, { flag: "wx", mode: 0o600 });
@@ -111,12 +126,13 @@ async function main() {
       owner: { type: "string", default: "Owner" },
       timezone: { type: "string", default: Intl.DateTimeFormat().resolvedOptions().timeZone },
       port: { type: "string", default: "7802" },
+      computer: { type: "boolean", default: false },
       help: { type: "boolean" },
     },
   });
   if (values.help) {
     console.log(
-      "Usage: node scripts/docker-init.ts --origin https://zorro.example.com --model-url http://model-host:8000/v1 --model model-id [--home <new-private-directory>] [--owner <name>] [--timezone <zone>] [--port 7802]",
+      "Usage: node scripts/docker-init.ts --origin https://zorro.example.com --model-url http://model-host:8000/v1 --model model-id [--home <new-private-directory>] [--owner <name>] [--timezone <zone>] [--port 7802] [--computer]",
     );
     return;
   }
@@ -132,6 +148,7 @@ async function main() {
     publishPort: Number(values.port),
     uid: process.getuid?.() ?? 0,
     gid: process.getgid?.() ?? 0,
+    computer: values.computer,
   });
   if (result.created) {
     console.log(

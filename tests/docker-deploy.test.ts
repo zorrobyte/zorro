@@ -190,3 +190,38 @@ test("Compose publishes only the authenticated gateway, separates private state,
     assert.ok(!JSON.stringify(svc).includes("docker.sock"));
   }
 });
+
+test("optional Docker computer gets its own private workspace and authenticated socket, never core state", async (t) => {
+  const root = await dir(t);
+  const home = join(root, "computer");
+  assert.equal((await prepareDocker({ ...settings(home), computer: true })).created, true);
+  const config = parse(await readFile(join(home, "data", "config.yaml"), "utf8"));
+  assert.equal(config.plugins.workspace.commands.isolation, "computer");
+  const env = await readFile(join(home, "compose.env"), "utf8");
+  assert.match(env, /^ZORRO_COMPUTER_KEY=[a-f0-9]{64}$/m);
+  assert.notEqual(env.match(/^ZORRO_COMPUTER_KEY=(.*)$/m)?.[1], env.match(/^ZORRO_ACCESS_KEY=(.*)$/m)?.[1]);
+  for (const folder of ["computer", "computer/work", "computer/rpc"]) {
+    assert.equal((await stat(join(home, folder))).mode & 0o077, 0);
+  }
+  const overlay = parse(await readFile(new URL("../deploy/compose.computer.yaml", import.meta.url), "utf8"));
+  const { core, computer } = overlay.services;
+  assert.equal(core.volumes.length, 1);
+  assert.equal(core.volumes[0].target, "/computer-rpc");
+  assert.equal(core.volumes[0].read_only, true);
+  assert.deepEqual(computer.volumes.map((v: { target: string }) => v.target).sort(), [
+    "/computer-rpc",
+    "/work",
+  ]);
+  assert.ok(computer.volumes.every((v: { bind: { create_host_path: boolean } }) => !v.bind.create_host_path));
+  assert.equal(computer.network_mode, "none");
+  assert.equal(computer.ports, undefined);
+  assert.equal(computer.environment.ZORRO_ACCESS_KEY, undefined);
+  assert.equal(computer.environment.ZORRO_MODEL_KEY, undefined);
+  assert.equal(computer.read_only, true);
+  assert.deepEqual(computer.cap_drop, ["ALL"]);
+  assert.ok(computer.security_opt.includes("no-new-privileges:true"));
+  assert.equal(computer.privileged, undefined);
+  assert.equal(computer.pid, undefined);
+  assert.equal(computer.pids_limit, 128);
+  assert.equal(computer.mem_limit, "1g");
+});

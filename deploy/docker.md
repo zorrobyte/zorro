@@ -1,6 +1,6 @@
 # Docker Compose deployment
 
-This is the initial container deployment for Zorro's core and authenticated web gateway. It uses one image and two containers, and retains the native deployment documented in [Running Zorro as a service](README.md). A separate computer container for browser and shell execution is a future backend, not part of this package. Leave the computer and local workspace-command plugins off if you want to keep execution isolated from the core.
+Zorro's container deployment has a core, authenticated web gateway, and an optional dedicated offline terminal computer. The base two-service package still works unchanged; native deployment is documented in [Running Zorro as a service](README.md). For an isolated shell, use the separate computer overlay below rather than running local commands in core. Browser execution is not yet part of the isolated computer.
 
 ## Prepare
 
@@ -31,6 +31,26 @@ The core keeps its API on loopback inside the container's network namespace. The
 
 Read the gateway access key from `compose.env` privately and sign in at your HTTPS address. The health checks report core responsiveness and gateway sign-in reachability, not model or connector availability. The usual /status checks remain available after sign-in.
 
+## Optional dedicated computer
+
+For a new installation that should have its own computer, add `--computer` to the setup command above. This creates private `computer/work/` and `computer/rpc/` directories, generates a separate random computer key, and configures the workspace plugin's commands to use `isolation: computer`. Every exact command still requires approval. No other keys or state are copied to the computer.
+
+Use **both** Compose files for all build, up, status, logs, down and upgrade operations:
+
+```sh
+docker compose --env-file ~/.zorro-docker/compose.env -f deploy/compose.yaml -f deploy/compose.computer.yaml build core
+docker compose --env-file ~/.zorro-docker/compose.env -f deploy/compose.yaml -f deploy/compose.computer.yaml up -d
+docker compose --env-file ~/.zorro-docker/compose.env -f deploy/compose.yaml -f deploy/compose.computer.yaml ps
+```
+
+The computer shares the same application image but has its own persistent working directory and private Unix socket. It runs as a non-root user with a read-only image, no network, no host or core data mounts, no Docker socket, no added capabilities, and CPU/memory/process limits. Core mounts only the RPC directory read-only, not the computer's files. The gateway has neither mount nor computer credential. The two endpoints (health and one exact shell command) authenticate both requests and responses with a separate installation key; dropped or unconfirmed runs are never retried or run locally instead. Each run ID is claimed before execution and duplicate IDs are refused, including after a computer restart. Rotating the computer key or changing its command limit invalidates pending approvals when core restarts.
+
+The usual workspace approval page and unified approval inbox identify the dedicated target. Ask Zorro to use the computer; it starts a new noninteractive shell in `/work`. Use approved commands to create, inspect and modify its files. These files are not the shared workspace at `/workspace` in the app; direct file transfer and remote browser are future work. No external network requests, package installs from the internet, or host SSH can run from this offline shell. For owner-approved host access use the separate [Machines plugin](../plugins/machines/README.md), with explicitly configured targets. Do not add general host mounts, network access, or host credentials to the worker.
+
+The isolation boundary is the container, not each command inside it: an approved shell can change all computer files and interfere with its worker. Keep only working material there. Ordinary command process groups are killed at exit, stop or timeout, but a deliberately detached process can remain inside the computer until the container is recreated. Restart the computer to clear its processes; inspect its files before retrying an interrupted command. Total persistent disk use is not quota-limited by the overlay; configure a host filesystem quota if needed. Back up the stopped `computer/work/` directory and claims under `computer/rpc/claims/` separately from core, excluding stale socket files. If you recreate or replace the computer's data, generate a new independent key in the private environment file and restart both core and computer before approving further commands.
+
+For an existing two-service setup, do not rerun the initializer over the data. Either use a new private home or, with services stopped, create fresh private work and RPC directories, add their absolute paths and a new independent 64-hex-character random key to `compose.env` as `ZORRO_COMPUTER_WORK_DIR`, `ZORRO_COMPUTER_RPC_DIR`, and `ZORRO_COMPUTER_KEY`, and set `plugins.workspace.commands: { enabled: true, isolation: computer, timeoutSeconds: 60 }` in `data/config.yaml` (the dotted path denotes YAML nesting, not a literal key). Then use both Compose files. Retain a backup before changing settings.
+
 ## Operations
 
 Use the same Compose invocation with:
@@ -40,14 +60,14 @@ Use the same Compose invocation with:
 | `ps` | Status and health |
 | `logs -f` | Logs |
 | `restart app` | Restart the gateway; the backend stays alive |
-| `down` | Stop both containers, preserving the private bind-mounted data |
+| `down` | Stop the services, preserving the private bind-mounted data |
 | `down`, `build core`, then `up -d` | Recreate both services together from a new source/release |
 
-The core and gateway must run the same image version. Stop both before copying or restoring `data/`. Use the existing [backup and restore commands](../README.md#backup-and-restore) with the Docker data directory, or back up the stopped data directory and its private `compose.env`. These files contain sensitive state. Retain the previous verified release or image tag and the corresponding stopped backup before upgrading; a rollback must account for possible data-schema changes. Never overwrite the existing native home or schedule the same jobs in two active instances.
+The core and gateway must run the same image version. Stop all services before copying or restoring `data/`. Use the existing [backup and restore commands](../README.md#backup-and-restore) with the Docker data directory, or back up the stopped data directory and its private `compose.env`. These files contain sensitive state. Retain the previous verified release or image tag and the corresponding stopped backup before upgrading; a rollback must account for possible data-schema changes. Never overwrite the existing native home or schedule the same jobs in two active instances.
 
 ## Boundaries and limitations
 
-The image is built as non-root, and the services run as your ordinary numeric UID/GID with read-only root filesystems, dropped capabilities and no host container socket. Only core mounts the explicitly chosen private data directory. This is **not** an isolated computer backend: commands enabled in core execute inside core, and a browser enabled there may share its trust boundary. Dedicated workspace/browser execution, host SSH provisioning and device-specific access need explicit separate configuration and are not auto-enabled here. Native installations remain useful for host-specific hardware and Apple integrations. Model inference is separate from this Compose package; no GPU driver changes are required.
+The image is built as non-root, and the services run as your ordinary numeric UID/GID with read-only root filesystems, dropped capabilities and no host container socket. Only core mounts the explicitly chosen private data directory. The base deployment by itself does not isolate commands or browser execution from core. Use the explicit computer overlay for isolated terminal execution. Remote browser, host SSH provisioning and device-specific access require separate configuration and are not auto-enabled. Native installations remain useful for host-specific hardware and Apple integrations. Model inference is separate from this Compose package; no GPU driver changes are required.
 
 A Docker build and live deployment require a Docker Engine. The included tests cover setup, configuration, image/Compose constraints and authenticated gateway behavior using isolated Node fixtures. A release still needs a real Docker smoke test before claiming container runtime compatibility.
 

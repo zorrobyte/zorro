@@ -2,7 +2,7 @@
 import { lstat, readlink } from "node:fs/promises";
 
 /** "none" runs commands as Zorro's own user with no protection at all. */
-export type Isolation = "none" | "bubblewrap";
+export type Isolation = "none" | "bubblewrap" | "computer";
 export type Launch = { file: string; args: string[]; cwd: string; env: Record<string, string> };
 
 /** A fixed path: Zorro's own PATH can contain folders that a user's programs write to. */
@@ -17,8 +17,8 @@ export function commandIsolation(setting: unknown): Isolation {
   const stray = Object.keys(settings).find((key) => !SETTINGS.includes(key));
   if (stray !== undefined) throw new Error(`workspace.commands.${stray} is not a setting.`);
   const { isolation = "none" } = settings;
-  if (isolation !== "none" && isolation !== "bubblewrap")
-    throw new Error("workspace.commands.isolation must be none or bubblewrap.");
+  if (isolation !== "none" && isolation !== "bubblewrap" && isolation !== "computer")
+    throw new Error("workspace.commands.isolation must be none, bubblewrap or computer.");
   return isolation;
 }
 
