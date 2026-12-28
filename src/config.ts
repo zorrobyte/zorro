@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parseEnv } from "node:util";
 import { parse } from "yaml";
 
 export interface ModelProvider {
@@ -41,7 +42,7 @@ plugins:
   memory:
     port: 7801
   proactive:
-    everyMinutes: 60
+    settings: { reviewTimes: ["08:30", "13:00", "17:30"] }
   # web:
   #   searxng: http://127.0.0.1:8888
 `;
@@ -53,11 +54,50 @@ export function loadConfig(home = process.env.ZORRO_HOME ?? join(homedir(), ".zo
   if (!existsSync(file)) writeFileSync(file, DEFAULT_CONFIG);
   const secrets = join(home, "secrets.env");
   if (existsSync(secrets))
-    for (const line of readFileSync(secrets, "utf8").split("\n")) {
-      const at = line.indexOf("=");
-      if (at > 0 && !line.startsWith("#"))
-        process.env[line.slice(0, at).trim()] ??= line.slice(at + 1).trim();
-    }
-  const config = { ...parse(DEFAULT_CONFIG), ...parse(readFileSync(file, "utf8")) } as Config;
-  return { home, config: { ...config, plugins: config.plugins ?? {} } };
+    for (const [name, value] of Object.entries(parseEnv(readFileSync(secrets, "utf8"))))
+      process.env[name] ??= value;
+  const user = parse(readFileSync(file, "utf8"));
+  if (user != null && !mapping(user)) throw new Error("Expected a mapping in config.yaml");
+  const config = { ...parse(DEFAULT_CONFIG), ...user } as Config;
+  config.plugins ??= {};
+  validate(config);
+  return { home, config };
+}
+
+function mapping(value: unknown) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validate(config: Config) {
+  const nonempty = (value: unknown) => typeof value === "string" && value.trim().length > 0;
+  if (!nonempty(config.owner)) throw new Error("Expected an owner name");
+  if (!nonempty(config.timezone)) throw new Error("Expected a timezone");
+  new Intl.DateTimeFormat("en-US", { timeZone: config.timezone });
+  if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535)
+    throw new Error("Expected a port between 1 and 65535");
+  if (!["off", "low", "high", "xhigh"].includes(config.thinking)) throw new Error("Invalid thinking level");
+  if (!mapping(config.providers)) throw new Error("Expected provider settings");
+  for (const [name, provider] of Object.entries(config.providers)) {
+    if (
+      !provider ||
+      !nonempty(provider.key) ||
+      !/^https?:\/\//i.test(provider.baseUrl) ||
+      !URL.canParse(provider.baseUrl) ||
+      !Array.isArray(provider.models) ||
+      provider.models.some((m) => !m || !nonempty(m.id) || !Number.isSafeInteger(m.context) || m.context <= 0)
+    )
+      throw new Error(`Invalid provider settings for ${name}`);
+  }
+  const [name, ...id] = typeof config.model === "string" ? config.model.split("/") : [];
+  if (
+    !name ||
+    !Object.hasOwn(config.providers, name) ||
+    !config.providers[name]?.models.some((m) => m.id === id.join("/"))
+  )
+    throw new Error("Expected a configured model in provider/model format");
+  if (
+    !mapping(config.plugins) ||
+    Object.values(config.plugins).some((value) => value !== false && !mapping(value))
+  )
+    throw new Error("Expected plugin options or false");
 }

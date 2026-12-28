@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/mark.svg">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0e10">
+<title>Zorro</title>
+<link rel="stylesheet" href="/shell.css">
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; height: 100dvh; display: flex; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 system-ui, sans-serif; }
+  a { color: var(--go); }
+  button { font: inherit; font-weight: 600; color: var(--bg); background: var(--go); border: 0; border-radius: 14px;
+    padding: 0 18px; min-height: 44px; align-self: end; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  :is(a, button, input, textarea, summary, [tabindex]):focus-visible { outline: 2px solid var(--go); outline-offset: 1px; }
+  .plain { color: var(--fg); background: transparent; font-weight: 400; align-self: auto; }
+  .plain:hover:not(:disabled) { background: var(--mine); }
+  .icon { padding: 0; min-width: 44px; }
+  /* The rule for buttons above would push those of the rail to its edge, out of line with the links. */
+  #rail .item { align-self: center; }
+
+  /* Chats, search and the other pages */
+  #side { width: 290px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line);
+    background: var(--side); padding-bottom: env(safe-area-inset-bottom); }
+  #side header { display: flex; gap: 8px; align-items: center; padding: 6px 12px 6px 20px; }
+  #side header strong { flex: 1; font-size: 16px; font-weight: 600; }
+  [data-icon] { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+  #find { max-width: none; padding: 0 12px 8px; margin: 0; flex-wrap: wrap; }
+  #find input[type=search] { width: 100%; min-height: 44px; font: inherit; color: inherit; background: transparent;
+    border: 1px solid var(--line); border-radius: 12px; padding: 0 12px; }
+  #find label { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 14px; color: var(--dim); }
+  #find input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--go); }
+  #chats { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px; }
+  #chats ul { list-style: none; margin: 0; padding: 0; }
+  #chats li { display: flex; align-items: center; border-radius: 12px; }
+  #chats li:hover, #chats li:has([aria-current]) { background: var(--mine); }
+  #chats li a { flex: 1; min-width: 0; padding: 8px 10px; color: inherit; text-decoration: none; min-height: 44px; }
+  #chats .name { display: flex; gap: 6px; align-items: center; }
+  #chats .name b { flex: 1; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #chats .unread b { font-weight: 700; }
+  #chats .badge { font-size: 12px; font-weight: 700; color: var(--bg); background: var(--go); border-radius: 10px; padding: 0 7px; }
+  #chats small { display: block; color: var(--dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #results small { white-space: normal; }
+  #chats summary { padding: 10px; color: var(--dim); font-size: 14px; cursor: pointer; }
+  #chats p { padding: 0 10px; color: var(--dim); font-size: 14px; }
+  mark { color: inherit; background: color-mix(in srgb, var(--go) 28%, transparent); border-radius: 3px; }
+  #pages, #more div { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+  #pages { flex: none; max-height: 50dvh; overflow-y: auto; padding: 8px 12px; border-top: 1px solid var(--line); }
+  #more { grid-column: 1 / -1; }
+  #more summary { padding: 7px 8px; border-radius: 8px; color: var(--dim); font-size: 14px; cursor: pointer; }
+  #more summary:hover { background: var(--mine); }
+  #pages a { color: var(--fg); text-decoration: none; font-size: 14px; padding: 7px 8px; border-radius: 8px; }
+  #pages a:hover { color: var(--go); background: var(--mine); }
+  #scrim { display: none; }
+
+  /* The conversation */
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  #bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); flex: none; }
+  #bar h1 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 400; color: var(--dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #agent { display: flex; align-items: center; gap: 10px; flex: none; padding: 4px 12px 4px 4px; border-radius: 26px; text-align: left; line-height: 1.25; }
+  #agent img { width: 36px; height: 36px; border-radius: 50%; }
+  #agent-name { display: block; max-width: 160px; font-size: 15px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #call, #invite { flex: none; min-height: 44px; padding: 0 12px; border-radius: 22px; font-size: 14px; color: var(--fg); text-decoration: none; }
+  #invite:hover { background: var(--mine); }
+  #status { font-size: 13px; color: var(--dim); } #status[data-state=idle]::before { background: var(--dim); }
+  #status::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--go); margin-right: 6px; }
+  #menu { display: none; }
+  #log { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 16px; }
+  #log > div { max-width: 700px; margin: 0 auto 16px; overflow-wrap: anywhere; }
+  .owner .bubble { color: #fff; background: var(--warm); padding: 9px 15px; border-radius: 20px 20px 6px 20px; max-width: 85%; width: fit-content; margin-left: auto; white-space: pre-wrap; }
+  .owner .bubble :is(a, .quote, figcaption, .attachments > span) { color: #fff; border-color: #ffd0b8; }
+  .zorro .body, #live:not(:empty) { background: var(--paper); padding: 12px 16px; border-radius: 20px 20px 20px 6px; width: fit-content; max-width: 100%; }
+  /* The answer being written lies directly in the column, which would centre it. */
+  #log > #live:not(:empty) { max-width: min(700px, 100%); margin-left: max(0px, calc((100% - 700px) / 2)); }
+  :is(.zorro .body, #live) > :last-child { margin-bottom: 0; }
+  .sending .bubble { opacity: .7; }
+  .zorro :is(p, ul, ol, h3, h4, h5, h6, blockquote, .table, .card, .choices) { margin: 0 0 10px; }
+  .zorro :is(ul, ol) { padding-left: 24px; } .zorro li > :is(ul, ol) { margin: 0; }
+  .zorro :is(h3, h4, h5, h6) { font-size: 17px; line-height: 1.3; margin-top: 16px; } .zorro h3 { font-size: 20px; }
+  .zorro pre { background: var(--mine); padding: 12px; border-radius: 8px; overflow-x: auto; margin: 0 0 10px; }
+  .zorro code { font: 14px ui-monospace, monospace; }
+  .zorro blockquote { border-left: 3px solid var(--line); padding-left: 12px; color: var(--dim); }
+  .zorro hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
+  .zorro .table { overflow-x: auto; } .zorro table { border-collapse: collapse; font-size: 15px; }
+  .zorro :is(th, td) { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; overflow-wrap: normal; }
+  .zorro th { background: var(--mine); }
+  .zorro .card { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+  .zorro .card > a { font-weight: 600; } .zorro .card > :last-child { margin-bottom: 0; }
+  .zorro .task { list-style: none; margin-left: -24px; }
+  .zorro .task label { display: inline-flex; gap: 10px; min-height: 36px; align-items: center; cursor: pointer; }
+  .zorro .task input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--go); }
+  .zorro .choices { display: flex; flex-wrap: wrap; gap: 8px; }
+  .choices button { color: var(--fg); background: transparent; border: 1px solid var(--go); border-radius: 22px; font-weight: 500; align-self: auto; }
+  .choices button:hover:not(:disabled) { background: var(--mine); }
+  .zorro .sources { font-size: 14px; color: var(--dim); border-top: 1px solid var(--line); padding-top: 8px; }
+  .zorro :is(img, video) { max-width: 100%; max-height: 60dvh; border-radius: 12px; } .zorro audio { width: 100%; }
+  .quote { display: block; width: 100%; min-height: 0; padding: 4px 10px; margin: 2px 0 6px; border-radius: 6px; border-left: 3px solid var(--go);
+    text-align: left; font-size: 14px; color: var(--dim); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .attachments { display: flex; flex-wrap: wrap; gap: 6px; white-space: normal; } .attachments:not(:empty) { margin-top: 6px; }
+  .attachments > span { font-size: 13px; border: 1px solid var(--line); border-radius: 8px; padding: 2px 8px; }
+  .tools { display: flex; gap: 2px; align-items: center; min-height: 32px; } .owner .tools { justify-content: flex-end; }
+  .tools button { min-height: 32px; min-width: 36px; padding: 0 8px; font-size: 13px; color: var(--dim); border-radius: 10px; }
+  .tools .reaction { font-size: 16px; } .tools span { font-size: 13px; color: var(--dim); }
+  @media (hover: hover) {
+    .tools button:not(.reaction) { opacity: 0; transition: opacity .12s; }
+    [data-message]:is(:hover, :focus-within) .tools button { opacity: 1; }
+  }
+  .hidden .body, .hidden .bubble { opacity: .5; }
+  .note { text-align: center; font-size: 13px; color: var(--dim); border-top: 1px solid var(--line); padding-top: 8px; }
+  time { display: block; color: var(--dim); font-size: 13px; text-align: center; margin: 24px 0 12px; }
+  .found { animation: found 2s ease-out; border-radius: 12px; }
+  @keyframes found { from { background: color-mix(in srgb, var(--go) 25%, transparent); } }
+  #state { color: var(--dim); font-size: 14px; min-height: 21px; } #state.bad { color: var(--bad); }
+  /* Three dots stand for "Thinking…", which stays there for screen readers. */
+  #state.thinking { font-size: 0; min-height: 36px; }
+  #state.thinking::before { content: ""; display: block; width: 62px; height: 36px; border-radius: 18px 18px 18px 6px;
+    --dot: radial-gradient(circle, var(--dim) 3px, transparent 3.5px); background: var(--dot) 13px 50%, var(--dot) 27px 50%, var(--dot) 41px 50%, var(--paper);
+    background-size: 8px 8px, 8px 8px, 8px 8px, auto; background-repeat: no-repeat; animation: thinking 1.2s ease-in-out infinite; }
+  @keyframes thinking {
+    0%, 60%, 100% { background-position: 13px 50%, 27px 50%, 41px 50%, 0 0; }
+    15% { background-position: 13px 25%, 27px 50%, 41px 50%, 0 0; }
+    30% { background-position: 13px 50%, 27px 25%, 41px 50%, 0 0; }
+    45% { background-position: 13px 50%, 27px 50%, 41px 25%, 0 0; }
+  }
+  #older { display: block; margin: 0 auto 16px; font-size: 14px; }
+  #latest { align-self: center; margin: -52px 0 8px; font-size: 14px; border: 1px solid var(--line); background: var(--bg); z-index: 1; }
+  #waiting { align-self: center; padding: 6px 14px; font-size: 14px; }
+  #replying { display: flex; align-items: center; gap: 8px; max-width: 732px; width: 100%; margin: 0 auto; padding: 0 16px; }
+  #replying .quote { flex: 1; min-width: 0; margin: 0; }
+  form { display: flex; gap: 8px; width: 100%; }
+  textarea { flex: 1; resize: none; max-height: 40dvh; font: inherit; color: inherit; background: transparent;
+    border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; field-sizing: content; }
+  #form { gap: 4px; width: calc(100% - 32px); max-width: 700px; margin: 8px auto calc(16px + env(safe-area-inset-bottom)); padding: 5px;
+    border: 1px solid var(--line); border-radius: 28px; background: var(--paper); }
+  #form:focus-within { border-color: var(--go); }
+  #form button { width: 44px; min-width: 44px; padding: 0; border-color: transparent; border-radius: 50%; }
+  #text { min-width: 0; border: 0; padding: 10px 8px; } #text:focus-visible { outline: none; }
+  /* Icons for the words Send and Stop, which stay the button's name. */
+  #go { display: grid; place-content: center; place-items: center; font-size: 0; }
+  #go::before { content: ""; width: 22px; height: 22px; background: currentColor;
+    mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>') center / contain no-repeat; }
+  #go.stop::before { width: 14px; height: 14px; border-radius: 3px; mask: none; }
+  #welcome { margin:auto; align-self:center; padding:15vh 16px 12px; text-align:center; }
+  #welcome h2 { font:600 clamp(28px,4vw,38px)/1.2 system-ui,sans-serif; letter-spacing:-1px; margin:0 0 22px }
+  #welcome button { background:transparent;color:var(--fg);border:1px solid var(--line);border-radius:22px;font-size:14px;font-weight:400;margin:4px; }
+  #welcome button:hover { background:var(--mine) }
+  #log:has([data-message], .sending) #welcome,#log:has(#live:not(:empty)) #welcome { display:none }
+
+  dialog { width: min(420px, calc(100vw - 24px)); max-height: 85dvh; border: 1px solid var(--line); border-radius: 18px; padding: 16px;
+    color: var(--fg); background: var(--paper); }
+  dialog::backdrop { background: rgb(0 0 0 / .4); }
+  dialog h2 { font-size: 17px; margin: 0 0 8px; overflow-wrap: anywhere; } dialog p { margin: 0 0 12px; color: var(--dim); font-size: 15px; }
+  dialog form { flex-direction: column; padding: 0; gap: 4px; }
+  dialog form > button { align-self: stretch; text-align: left; } dialog .danger { color: var(--bad); }
+  dialog .emoji { display: flex; justify-content: space-between; } dialog .emoji button { font-size: 24px; min-width: 48px; padding: 0; }
+  dialog .emoji [aria-pressed=true] { background: var(--mine); }
+  dialog :is(input, textarea) { width: 100%; min-height: 44px; font: inherit; color: inherit; background: transparent; margin-bottom: 8px;
+    border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; }
+
+  @media (min-width: 821px) { .side-closed #side { display: none; } }
+  /* On a phone the rail and the chats share a drawer. */
+  @media (max-width: 820px) {
+    #rail { display: none; }
+    #side { position: fixed; inset: 0 auto 0 var(--rail); z-index: 3; width: min(290px, calc(88vw - var(--rail))); display: none; }
+    .browsing :is(#side, #rail) { display: flex; }
+    .browsing #rail { position: fixed; inset: 0 auto 0 0; z-index: 3; }
+    .browsing #scrim { display: block; position: fixed; inset: 0; z-index: 2; background: rgb(0 0 0 / .5); }
+    #menu { display: inline-block; }
+    #collapse { display: none; }
+    #bar { gap: 2px; padding: 6px; }
+    :is(#call, #invite) span { display: none; }
+  }
+  /* On a narrow phone the chat's title gets the room that is left, on two lines when it needs them. */
+  @media (max-width: 480px) {
+    #agent { gap: 8px; padding-right: 4px; }
+    #agent-name { max-width: 72px; }
+    #call, #invite { min-width: 44px; padding: 0; }
+    #bar h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; color: var(--fg);
+      white-space: normal; overflow-wrap: anywhere; }
+  }
+  @media(max-height:650px){#welcome {padding:8px} #welcome h2{font-size:26px}}
+  @media (prefers-reduced-motion: reduce) { .found { animation: none; outline: 2px solid var(--go); } #state.thinking::before { animation: none; } }
+</style>
+<body>
+<div id="rail" role="navigation" aria-label="Main"></div>
+<aside id="side" aria-label="Chats and pages">
+  <header><strong>Side chats</strong><button type="button" id="new" class="plain icon" data-icon="plus" aria-label="New chat" title="New chat"></button></header>
+  <form id="find" role="search">
+    <input type="search" id="words" placeholder="Search messages" aria-label="Search messages" maxlength="200" enterkeyhint="search">
+    <label id="scope" hidden><input type="checkbox" id="here"> Only in this chat</label>
+  </form>
+  <div id="chats">
+    <div id="results" aria-live="polite" hidden></div>
+    <ul id="threads"></ul>
+    <details id="archive" hidden><summary>Archived</summary><ul id="archived"></ul></details>
+  </div>
+  <nav id="pages" aria-label="Pages">
+    <a href="/desk">Desk</a><a href="/desk#actions" id="approvals">Actions</a>
+    <a href="/tasks">Tasks</a><a href="/files">Files</a>
+    <details id="more"><summary>More pages</summary><div>
+      <a href="/desk#goals">Goals</a><a href="/knowledge">Knowledge</a>
+      <a href="/workspace">Workspace</a><a href="/computer">Computer</a>
+      <a href="/connections">Connections</a><a href="/channels">Channels</a>
+      <a href="/preferences">Preferences</a><a href="/feedback">Feedback</a>
+      <a href="/desk#settings">Settings</a>
+    </div></details>
+  </nav>
+</aside>
+<div id="scrim"></div>
+<main>
+  <div id="bar">
+    <button type="button" id="menu" class="plain icon" aria-label="Chats and pages" aria-expanded="false" aria-controls="side">☰</button>
+    <button type="button" id="collapse" class="plain icon" data-icon="side" aria-label="Side chats" title="Side chats" aria-expanded="true" aria-controls="side"></button>
+    <button type="button" id="agent" class="plain"><img src="/mark.svg" alt=""><span><span id="agent-name">Zorro</span> <span id="status" data-state="idle">Idle</span></span></button>
+    <h1 id="title">Main chat</h1>
+    <button type="button" id="call" class="plain" data-icon="call" aria-label="Call" title="Call" hidden><span>Call</span></button>
+    <a id="invite" data-icon="invite" aria-label="Invite" title="Invite" hidden><span>Invite</span></a>
+    <button type="button" id="options" class="plain icon" aria-label="Chat options">⋯</button>
+  </div>
+  <div id="log" role="log" aria-live="polite"><button type="button" id="older" class="plain" hidden>Earlier messages</button><section id="welcome" hidden><h2>What’s on your mind?</h2><button>Plan my day</button><button>Set a reminder</button><button>Start a goal</button></section><div id="live" class="zorro"></div><div id="state"></div></div>
+  <button type="button" id="latest" class="plain" hidden>↓ Latest</button>
+  <a id="waiting" href="/desk#actions" hidden></a>
+  <div id="replying" hidden><span class="quote"></span><button type="button" class="plain icon" aria-label="Cancel reply">✕</button></div>
+  <form id="form">
+    <textarea id="text" rows="1" placeholder="Message Zorro" aria-label="Message Zorro" autofocus></textarea>
+    <button id="go">Send</button>
+  </form>
+</main>
+<dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+<script src="/voice.js" defer></script>
+<script src="/nav.js" defer></script>
+<script src="/media.js" defer></script>
+<script src="/finder.js" defer></script>
+<script src="/agent.js" defer></script>
+<script src="/settings.js" defer></script>
+<script src="/call.js" defer></script>
+<script src="/shell.js" defer></script>
+<script>
+  // The conversation. nav.js adds the chat list, search and menus, and uses the names declared here.
+  const $ = (id) => document.getElementById(id);
+  const log = $("log"), live = $("live"), state = $("state"), text = $("text"), go = $("go");
+  const place = () => /^#thread\/(main|\d+)(?:\/message\/(\d+))?$/.exec(globalThis.location?.hash ?? "") ?? [];
+  let thread = place()[1] ?? "main";
+  let items = new Map(); // what is on the page, in order: id to message or note
+  let marks = { deleted: [], hidden: [], reactions: {}, checks: {} };
+  let atLatest = true; // false while looking at an older part, which new messages are not added to
+  let held = []; // messages that arrived meanwhile
+  let reply, events, loading = false, loads = 0, readThrough = 0;
+  let busy = false, pending = false, retry;
+  /** What is being written in each chat. This tab keeps it, also over a visit to another page. */
+  const DRAFTS = "zorro:drafts";
+  const drafts = new Map();
+  try {
+    for (const [id, draft] of Object.entries(JSON.parse(globalThis.sessionStorage?.getItem(DRAFTS) ?? "{}"))) drafts.set(id, draft);
+  } catch {
+    // Storage is blocked or holds something else: the drafts start empty.
+  }
+  function keepDraft(id, draft) {
+    if (draft) drafts.set(id, draft);
+    else drafts.delete(id);
+    try {
+      globalThis.sessionStorage?.setItem(DRAFTS, JSON.stringify(Object.fromEntries(drafts)));
+    } catch {
+      // They last until the page closes.
+    }
+  }
+  const announce = (type, detail) => globalThis.dispatchEvent?.(new CustomEvent(type, { detail }));
+  const post = (path, body = {}) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const get = async (path, params) => {
+    const query = Object.entries(params).filter(([, value]) => value !== undefined);
+    const response = await fetch(`${path}?${query.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&")}`);
+    if (!response.ok) throw Object.assign(new Error(await response.text()), { status: response.status });
+    return response.json();
+  };
+  const say = (message, bad = false) => { state.className = bad ? "bad" : ""; state.textContent = message; };
+
+  // ---- Markdown: everything is escaped first, so nothing the model writes can become markup of its own. ----
+
+  const URL_PART = String.raw`(?:https?:\/\/|\/(?![\/\\]))(?:[^\s()\\]|\([^\s()\\]*\))*`;
+  const LINK = new RegExp(String.raw`(!?)\[([^\]]*)\]\((${URL_PART})\)`, "g");
+  const ONLY_LINK = new RegExp(String.raw`^\s*\[([^\]]+)\]\((${URL_PART})\)\s*$`);
+  const LIST = /^(\s*)([-*+]|\d+[.)]) +(.*)$/;
+  const RULE = /^ *([-*_])( *\1){2,} *$/;
+  const TABLE = /^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$/;
+  const CHOICES = /^\s*(?:\[\[[^[\]]+\]\]\s*)+$/;
+  const escaped = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const anchor = (label, url) => `<a href="${url}" target="_blank" rel="noreferrer">${label}</a>`;
+  /** Only files from here are loaded into the page: fetching a remote picture would tell its server something. */
+  const embed = (label, url) => {
+    if (!url.startsWith("/")) return anchor(label || url, url);
+    if (/\.(mp4|webm|mov)(\?|$)/i.test(url)) return `<video controls preload="metadata" src="${url}" aria-label="${label}"></video>`;
+    if (/\.(mp3|m4a|wav|ogg|opus)(\?|$)/i.test(url)) return `<audio controls preload="metadata" src="${url}" aria-label="${label}"></audio>`;
+    return `<a href="${url}" target="_blank" rel="noreferrer"><img src="${url}" alt="${label}" loading="lazy"></a>`;
+  };
+
+  function markdown(source) {
+    const notes = new Map(); // footnote key to { number, html, url }
+    let task = 0, quoting = 0;
+
+    function inline(s) {
+      const kept = [];
+      const keep = (html) => `\u0000${kept.push(html) - 1}\u0000`;
+      const restore = (s) => s.replace(/\u0000(\d+)\u0000/g, (_, i) => restore(kept[i]));
+      const strong = (s) => s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+      return restore(strong(s
+        .replace(/`([^`]+)`/g, (_, code) => keep(`<code>${code}</code>`))
+        .replace(LINK, (_, image, label, url) => keep(image ? embed(label, url) : anchor(strong(label || url), url)))
+        .replace(/\[\^([\w-]+)\]/g, (all, key) => {
+          const note = notes.get(key);
+          return note ? keep(`<sup>${note.url ? anchor(note.number, note.url) : note.number}</sup>`) : all;
+        })
+        .replace(/https?:\/\/(?:(?!&(?:quot|gt|lt);)[^\s<\u0000])+/g, (all) => {
+          const url = all.replace(all.includes("(") ? /[.,;:!?'*_\]]+$/ : /[.,;:!?'*_\])]+$/, "");
+          return keep(anchor(url, url)) + all.slice(url.length);
+        }))
+        .replace(/~~([^~]+)~~/g, "<del>$1</del>")
+        .replace(/(^|[^\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?![\w*])/g, "$1<em>$2</em>")
+        .replace(/(^|[^\w])_([^_\s](?:[^_]*[^_\s])?)_(?!\w)/g, "$1<em>$2</em>"));
+    }
+    const cells = (line) => line.trim().replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/).map((cell) => cell.trim().replaceAll("\\|", "|"));
+    function table(lines) {
+      const sides = cells(lines[1]).map((c) => (/^:.*:$/.test(c) ? "center" : c.endsWith(":") ? "right" : ""));
+      const row = (line, tag) => {
+        const values = cells(line);
+        return `<tr>${sides.map((side, i) => `<${tag}${side ? ` style="text-align:${side}"` : ""}>${inline(values[i] ?? "")}</${tag}>`).join("")}</tr>`;
+      };
+      return `<div class="table" role="region" aria-label="Table" tabindex="0"><table><thead>${row(lines[0], "th")}</thead><tbody>${lines.slice(2).map((l) => row(l, "td")).join("")}</tbody></table></div>`;
+    }
+    function list(lines) {
+      const depth = LIST.exec(lines[0])[1].length;
+      const groups = [];
+      for (const line of lines) {
+        const found = LIST.exec(line);
+        if (!found || found[1].length > depth + 1) { groups.at(-1).entries.at(-1).more.push(line); continue; }
+        const ordered = /\d/.test(found[2]);
+        if (groups.at(-1)?.ordered !== ordered) groups.push({ ordered, start: parseInt(found[2], 10), entries: [] });
+        groups.at(-1).entries.push({ marker: found[2], text: found[3], more: [] });
+      }
+      const entry = ({ marker, text, more }) => {
+        const box = marker !== "+" && /^\[([ xX])\] (.+)$/.exec(text);
+        // Numbered as the server numbers them; those inside a quote are not a checklist.
+        const own = !box ? inline(text)
+          : `<label><input type="checkbox"${box[1] === " " ? "" : " checked"}${quoting ? " disabled" : ` data-item="${task++}"`}><span>${inline(box[2])}</span></label>`;
+        const indent = Math.min(...more.filter((l) => l.trim()).map((l) => /^\s*/.exec(l)[0].length));
+        return `<li${box ? ' class="task"' : ""}>${own}${more.length ? blocks(more.map((l) => l.slice(indent))) : ""}</li>`;
+      };
+      return groups.map(({ ordered, start, entries }) => ordered
+        ? `<ol${start === 1 ? "" : ` start="${start}"`}>${entries.map(entry).join("")}</ol>` : `<ul>${entries.map(entry).join("")}</ul>`).join("");
+    }
+    function quote(lines) {
+      quoting++;
+      const inner = lines.map((l) => l.replace(/^\s*&gt; ?/, ""));
+      const card = ONLY_LINK.exec(inner[0]);
+      const html = card ? `<div class="card">${anchor(inline(card[1]), card[2])}${blocks(inner.slice(1))}</div>` : `<blockquote>${blocks(inner)}</blockquote>`;
+      quoting--;
+      return html;
+    }
+    function blocks(lines) {
+      let html = "", i = 0;
+      const take = (test) => { const from = i; do i++; while (i < lines.length && test(lines[i])); return lines.slice(from, i); };
+      const isTable = (at) => lines[at].includes("|") && lines[at + 1]?.includes("-") && TABLE.test(lines[at + 1]);
+      const starts = (at) => /^#{1,6} /.test(lines[at]) || /^\s*&gt;/.test(lines[at]) || RULE.test(lines[at])
+        || LIST.test(lines[at]) || CHOICES.test(lines[at]) || isTable(at);
+      while (i < lines.length) {
+        const line = lines[i];
+        const heading = /^(#{1,6}) +(.*)$/.exec(line);
+        if (!line.trim()) i++;
+        else if (heading) {
+          const level = Math.min(6, heading[1].length + 2);
+          html += `<h${level}>${inline(heading[2])}</h${level}>`;
+          i++;
+        } else if (RULE.test(line)) { html += "<hr>"; i++; }
+        else if (/^\s*&gt;/.test(line)) html += quote(take((l) => /^\s*&gt;/.test(l)));
+        else if (isTable(i)) html += table(take((l) => l.includes("|")));
+        else if (LIST.test(line)) html += list(take((l) => LIST.test(l) || /^\s{2,}\S/.test(l) || (!l.trim() && LIST.test(lines[i + 1] ?? ""))));
+        else if (CHOICES.test(line)) {
+          const options = take((l) => CHOICES.test(l)).join(" ").match(/\[\[[^[\]]+\]\]/g);
+          html += `<div class="choices">${options.map((o) => `<button type="button" data-choice>${o.slice(2, -2).trim()}</button>`).join("")}</div>`;
+        } else {
+          const from = i++;
+          while (i < lines.length && lines[i].trim() && !starts(i)) i++;
+          html += `<p>${inline(lines.slice(from, i).join("\n")).replaceAll("\n", "<br>")}</p>`;
+        }
+      }
+      return html;
+    }
+
+    const parts = escaped(source.replace(/\u0000/g, "").replace(/\r\n?/g, "\n")).split(/^[ \t]*```[^\n`]*(?:\n|$)/m);
+    const prose = parts.map((part, i) => i % 2 ? part : part.replace(/^\[\^([\w-]+)\]:[ \t]*(.+)$/gm, (_, key, note) => {
+      const url = new RegExp(LINK.source).exec(note)?.[3] ?? /https?:\/\/(?:(?!&(?:quot|gt|lt);)[^\s()<])+/.exec(note)?.[0];
+      if (!notes.has(key)) notes.set(key, { number: notes.size + 1, note, url });
+      return "";
+    }));
+    const body = prose.map((part, i) => i % 2 ? `<pre tabindex="0"><code>${part.replace(/\n$/, "")}</code></pre>` : blocks(part.split("\n"))).join("");
+    const sources = [...notes.values()].map(({ note }) => `<li>${inline(note)}</li>`).join("");
+    return body + (sources ? `<ol class="sources" aria-label="Sources">${sources}</ol>` : "");
+  }
+
+  // ---- Messages ----
+
+  const make = (tag, className, content) => Object.assign(document.createElement(tag), { className, textContent: content ?? "" });
+  const tool = (act, label, content) => {
+    const button = make("button", "plain", content);
+    button.type = "button";
+    button.dataset.act = act;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    return button;
+  };
+  function paint(row, item) {
+    const hidden = marks.hidden.includes(item.id), reaction = marks.reactions[item.id], checks = marks.checks[item.id];
+    const replyTo = item.replyTo && !marks.deleted.includes(item.replyTo.id) ? item.replyTo : undefined;
+    const look = JSON.stringify([hidden, reaction, checks, !!replyTo]);
+    if (row.look === look) return;
+    row.look = look;
+    const when = row.querySelector("time");
+    row.className = item.role + (hidden ? " hidden" : "");
+    const body = make("div", item.role === "owner" ? "bubble" : "body");
+    if (item.role === "owner") body.textContent = item.text;
+    else body.innerHTML = markdown(item.text);
+    if (replyTo) {
+      const quote = make("button", "plain quote", `${replyTo.role === "owner" ? "You" : "Zorro"}: ${replyTo.text}`);
+      quote.type = "button";
+      quote.dataset.act = "quote";
+      body.prepend(quote);
+    }
+    if (item.attachments?.length) {
+      const files = make("div", "attachments");
+      // media.js can turn these into previews.
+      files.append(...item.attachments.map((id, i) => {
+        const file = make("span", "", `Attachment ${i + 1}`);
+        file.dataset.attachment = id;
+        return file;
+      }));
+      body.append(files);
+    }
+    for (const [index, checked] of Object.entries(checks ?? {})) {
+      const box = body.querySelector(`[data-item="${index}"]`);
+      if (box) box.checked = checked;
+    }
+    const tools = make("div", "tools");
+    if (hidden) tools.append(make("span", "", "Hidden from Zorro"));
+    if (reaction) {
+      const button = tool("menu", `You reacted ${reaction}. Change`, reaction);
+      button.classList.add("reaction");
+      tools.append(button);
+    }
+    if (!hidden) tools.append(tool("reply", "Reply to this message", "Reply"));
+    tools.append(tool("menu", "Message options", "⋯"));
+    row.replaceChildren(...(when ? [when] : []), body, tools);
+  }
+  function build(item, previousAt) {
+    const row = make("div", item.role);
+    row.dataset.id = item.id;
+    if (item.role === "note") row.textContent = item.text;
+    else {
+      row.dataset.message = item.id;
+      paint(row, item);
+      stamp(row, item, previousAt);
+    }
+    return row;
+  }
+  /** Shows the time on the first message after a while. */
+  function stamp(row, item, previousAt) {
+    row.querySelector("time")?.remove();
+    if (!item.at || item.at - previousAt <= 30 * 60e3) return;
+    row.prepend(make("time", "", new Date(item.at).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })));
+  }
+  const rowOf = (id) => log.querySelector(`[data-id="${id}"]`);
+  const lastAt = () => [...items.values()].findLast((item) => item.at)?.at ?? 0;
+  const lastMessage = () => [...items.values()].findLast((item) => item.role !== "note");
+  function rows(list, previousAt) {
+    return list.map((item) => {
+      const row = build(item, previousAt);
+      previousAt = item.at ?? previousAt;
+      return row;
+    });
+  }
+  /** Options can be tapped until the conversation moves on. */
+  function settleChoices() {
+    const newest = lastMessage()?.id;
+    for (const button of log.querySelectorAll("[data-choice]"))
+      button.disabled = pending || button.closest("[data-message]")?.dataset.message !== newest;
+  }
+  function show(list, older) {
+    for (const row of log.querySelectorAll("[data-id]")) row.remove();
+    items = new Map(list.map((item) => [item.id, item]));
+    live.before(...rows(list, 0));
+    $("older").hidden = !older;
+    $("welcome").hidden = list.length > 0;
+    settleChoices();
+  }
+  function append(list) {
+    const fresh = list.filter((item) => !items.has(item.id));
+    live.before(...rows(fresh, lastAt()));
+    for (const item of fresh) items.set(item.id, item);
+    settleChoices();
+  }
+  function applyMarks(next) {
+    marks = next;
+    for (const id of marks.deleted) if (items.delete(id)) rowOf(id)?.remove();
+    for (const row of log.querySelectorAll("[data-message]")) paint(row, items.get(row.dataset.message));
+    if (reply && [...marks.deleted, ...marks.hidden].includes(reply)) setReply(undefined);
+    $("welcome").hidden = items.size > 0;
+    settleChoices();
+  }
+
+  // ---- Moving through history ----
+
+  const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  const toEnd = () => { log.scrollTop = log.scrollHeight; };
+  const keepEnd = (change) => { const stick = atLatest && atEnd(); change(); if (stick) toEnd(); scrolled(); };
+  function scrolled() {
+    $("latest").hidden = atLatest && atEnd();
+    if (!atLatest || !atEnd() || document.hidden) return;
+    const newest = [...items.values()].findLast((item) => item.role === "zorro")?.id;
+    if (!newest || Number(newest) <= readThrough) return;
+    readThrough = Number(newest);
+    post("/threads/read", { id: thread, through: newest }).catch(() => { readThrough = 0; });
+  }
+  /** Loads one page at a time. A jump, or another chat, makes the result of an earlier request void. */
+  async function load(params, use, jumping = false) {
+    if (loading && !jumping) return false;
+    loading = true;
+    const mine = ++loads;
+    try {
+      const page = await get("/history", { thread, limit: 50, ...params });
+      if (mine === loads) use(page);
+      return true;
+    } catch (error) {
+      if (mine !== loads) return true;
+      say(error.status === 404 ? "That chat no longer exists." : "Couldn’t load messages. Try again.", true);
+      return false;
+    } finally {
+      if (mine === loads) loading = false;
+    }
+  }
+  const older = () => load({ before: items.keys().next().value }, (page) => {
+    const height = log.scrollHeight, top = log.scrollTop, [first] = items.values();
+    log.querySelector("[data-id]")?.before(...rows(page.messages, 0));
+    items = new Map([...page.messages.map((item) => [item.id, item]), ...items]);
+    if (first && first.role !== "note") stamp(rowOf(first.id), first, page.messages.findLast((item) => item.at)?.at ?? 0);
+    $("older").hidden = !page.older;
+    log.scrollTop = top + log.scrollHeight - height;
+  });
+  function reachLatest() {
+    atLatest = true;
+    append(held);
+    held = [];
+  }
+  const newer = () => load({ after: [...items.keys()].at(-1) }, (page) => {
+    append(page.messages);
+    if (!page.newer) reachLatest();
+    scrolled();
+  });
+  function latest() {
+    if (atLatest) return toEnd();
+    atLatest = true;
+    held = [];
+    items = new Map(); // so that the history that comes with the connection replaces what is shown
+    connect();
+  }
+  function flash(id) {
+    const row = rowOf(id);
+    if (!row) return false;
+    row.scrollIntoView({ block: "center" });
+    row.classList.remove("found");
+    void row.offsetWidth;
+    row.classList.add("found");
+    return true;
+  }
+  async function jump(id) {
+    if (flash(id)) return;
+    atLatest = false;
+    const loaded = await load({ around: id }, (page) => {
+      marks = page.marks;
+      show(page.messages, page.older);
+      if (!page.newer) reachLatest();
+      if (!flash(id)) say("That message is no longer here.", true);
+      scrolled();
+    }, true);
+    if (!loaded) latest();
+  }
+  /** Goes to a chat, and to a message in it, so that Back returns here. */
+  function visit(id, message) {
+    const hash = `#thread/${id}${message ? `/message/${message}` : ""}`;
+    if (location.hash === hash) openThread(id, message);
+    else location.hash = hash;
+  }
+  function openThread(id, message) {
+    if (id !== thread) {
+      keepDraft(thread, text.value);
+      setReply(undefined);
+      thread = id;
+      text.value = drafts.get(id) ?? "";
+      held = [];
+      busy = false;
+      loading = false;
+      loads++;
+      readThrough = 0;
+      live.innerHTML = "";
+      say("");
+      show([], false);
+      $("welcome").hidden = true;
+      // voice.js takes higher ids than it has seen for new messages. This keeps it from reading out another chat's past.
+      window.dispatchEvent(new CustomEvent("zorro-event", { detail: { type: "history", messages: [{ id: String(Number.MAX_SAFE_INTEGER), role: "owner", text: "" }] } }));
+      atLatest = !message;
+      connect();
+      button();
+      window.dispatchEvent(new CustomEvent("zorro-thread"));
+    }
+    if (message) void jump(message);
+  }
+
+  // ---- What the server sends ----
+
+  const doing = { web_search: "Searching the web", web_read: "Reading a page", memory_search: "Looking through memory",
+    memory_forget: "Forgetting", goal_save: "Updating goals", schedule_add: "Setting a reminder", schedule_cancel: "Cancelling",
+    delegate: "Asking a specialist" };
+  function receive(event) {
+    if (event.type === "history") {
+      // A reconnect must not move what the owner is reading: only what was missed is added.
+      const newest = Number([...items.keys()].at(-1) ?? 0);
+      if (!atLatest) return applyMarks(event.marks);
+      if (newest && Number(event.messages[0]?.id ?? Infinity) <= newest) {
+        applyMarks(event.marks);
+        return append(event.messages.filter((item) => Number(item.id) > newest));
+      }
+      marks = event.marks;
+      show(event.messages, event.older);
+      requestAnimationFrame(() => { toEnd(); scrolled(); });
+    } else if (event.type === "message") {
+      if (event.message.role !== "owner") live.innerHTML = "";
+      if (atLatest) append([event.message]);
+      else held.push(event.message);
+    } else if (event.type === "marks") applyMarks(event.marks);
+    else if (event.type === "live") {
+      busy = event.busy;
+      live.innerHTML = event.text ? markdown(event.text) : "";
+      settleChoices();
+      const steps = event.tools.map((t) => doing[t] ?? t).join(", ");
+      const thinking = busy && !event.text && !steps && !event.error && !event.waiting && !event.compacting;
+      say(event.error ? `That didn't work: ${event.error}`
+        : event.waiting ? `Waiting for an answer or a set time: ${steps}`
+        : steps ? `${steps}…`
+        : event.compacting ? "Summarising earlier messages…"
+        : thinking ? "Thinking…" : "", !!event.error);
+      state.classList.toggle("thinking", thinking);
+      const now = event.waiting ? "waiting" : busy ? "working" : "idle";
+      $("status").dataset.state = now;
+      $("status").textContent = now[0].toUpperCase() + now.slice(1);
+      button();
+    }
+  }
+  function connect() {
+    events?.close();
+    const source = new EventSource(thread === "main" ? "/events" : `/events?thread=${thread}`);
+    events = source;
+    source.onerror = () => {
+      if (source !== events) return;
+      say("Reconnecting…");
+      // The browser retries a dropped connection by itself, but not one that was refused.
+      if (source.readyState !== 2) return;
+      setTimeout(async () => {
+        const gone = thread !== "main" && (await get("/history", { thread, limit: 1 }).then(() => false, (error) => error.status === 404));
+        if (source !== events) return;
+        if (gone) visit("main");
+        else connect();
+      }, 3000);
+    };
+    source.onmessage = ({ data }) => {
+      if (source !== events) return;
+      const event = JSON.parse(data);
+      window.dispatchEvent(new CustomEvent("zorro-event", { detail: event }));
+      keepEnd(() => receive(event));
+    };
+  }
+
+  // ---- Writing ----
+
+  const attached = () => [...(globalThis.zorroAttachments ?? [])];
+  /** The button stops or sends. With nothing to stop or send it is hidden. */
+  function button() {
+    const nothing = !text.value.trim() && !attached().length, stop = busy && nothing;
+    go.textContent = go.title = stop ? "Stop" : "Send";
+    go.className = stop ? "stop" : "";
+    // A file that is still uploading counts too: sending then says what it waits for.
+    const hide = nothing && !stop && !$("media-list")?.childElementCount;
+    if (hide && document.activeElement === go) text.focus();
+    go.hidden = hide;
+  }
+  // media.js, which has run by then, lists the files for the next message but does not announce changes.
+  document.addEventListener?.("DOMContentLoaded", () => {
+    const files = $("media-list");
+    if (files) new MutationObserver(button).observe(files, { childList: true, subtree: true });
+  });
+  function setReply(id) {
+    reply = id;
+    const bar = $("replying");
+    if (!bar) return;
+    const item = items.get(id);
+    bar.hidden = !item;
+    if (!item) return;
+    bar.querySelector(".quote").textContent = `Replying to ${item.role === "owner" ? "yourself" : "Zorro"}: ${item.text}`;
+    text.focus();
+  }
+  /** Sends a message to the open chat. Returns what went wrong, or nothing. The same message sent again keeps its id. */
+  async function deliver(value, { replyTo, attachments = [] } = {}) {
+    const message = { text: value, thread: thread === "main" ? undefined : thread, replyTo, attachments: attachments.length ? attachments : undefined };
+    const key = JSON.stringify(message);
+    const id = retry?.key === key ? retry.id : crypto.randomUUID();
+    const unsure = "Send unconfirmed. Check the chat before retrying.";
+    announce("zorro-sending", { id, thread, text: value, attachments: attachments.length }); // nav.js shows it meanwhile
+    const problem = await post("/send", { ...message, id }).then(
+      async (r) => (r.ok ? "" : (r.status < 500 && (await r.text().catch(() => ""))) || unsure), () => unsure);
+    retry = problem ? { key, id } : undefined;
+    announce(problem ? "zorro-unsent" : "zorro-accepted", { id });
+    return problem;
+  }
+  text.oninput = () => {
+    keepDraft(thread, text.value);
+    button();
+  };
+  text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); } };
+  $("form").onsubmit = async (e) => {
+    e.preventDefault();
+    const value = text.value.trim(), attachments = attached(), nothing = !value && !attachments.length;
+    if (pending || (nothing && !busy)) return;
+    pending = go.disabled = true;
+    if (nothing) {
+      const stopped = await post("/stop", { thread }).then((r) => r.ok, () => false);
+      if (!stopped) say("Couldn’t stop Zorro. Try again.", true);
+      pending = go.disabled = false;
+      return;
+    }
+    const from = thread, replyTo = reply;
+    text.value = "";
+    keepDraft(from, "");
+    setReply(undefined);
+    button();
+    const problem = await deliver(value, { replyTo, attachments });
+    if (!problem) globalThis.dispatchEvent?.(new CustomEvent("zorro-sent"));
+    else if (from === thread) {
+      text.value = value + (text.value ? "\n" + text.value : "");
+      keepDraft(from, text.value);
+      if (replyTo) setReply(replyTo);
+      say(problem, true);
+    } else keepDraft(from, [value, drafts.get(from)].filter(Boolean).join("\n"));
+    pending = go.disabled = false;
+    button();
+    if (!problem && from === thread && !atLatest) latest();
+    log.scrollTop = log.scrollHeight;
+  };
+  log.onclick = async ({ target }) => {
+    const id = target.closest("[data-message]")?.dataset.message;
+    if (!id) return;
+    const act = target.closest("[data-act]")?.dataset.act;
+    if (act === "reply") setReply(id);
+    else if (act === "quote") void jump(items.get(id).replyTo.id);
+    else if (act === "menu") window.dispatchEvent(new CustomEvent("zorro-menu", { detail: id }));
+    else if (target.closest("[data-choice]") && !pending) {
+      pending = go.disabled = true;
+      settleChoices();
+      const problem = await deliver(target.closest("[data-choice]").textContent, { replyTo: id });
+      if (problem) say(problem, true);
+      pending = go.disabled = false;
+      settleChoices();
+    }
+  };
+  log.onchange = async ({ target }) => {
+    const id = target.closest("[data-message]")?.dataset.message, index = Number(target.dataset.item);
+    if (!id || !Number.isInteger(index)) return;
+    const saved = await post("/messages/check", { thread, id, index, checked: target.checked }).then((r) => r.ok, () => false);
+    if (saved) return;
+    target.checked = !target.checked;
+    say("Couldn’t save that. Try again.", true);
+  };
+  log.onscroll = () => {
+    if (log.scrollTop < 200 && !$("older").hidden) void older();
+    if (!atLatest && items.size && atEnd()) void newer();
+    scrolled();
+  };
+  document.onvisibilitychange = () => scrolled();
+  globalThis.onhashchange = () => { const [, id = "main", message] = place(); openThread(id, message); };
+  if (drafts.has(thread)) text.value = drafts.get(thread);
+  button();
+  connect();
+  if (place()[2]) void jump(place()[2]);
+</script>
+</body>
+</html>

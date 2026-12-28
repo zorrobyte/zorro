@@ -1,0 +1,221 @@
+# Running Zorro as a service
+
+Run the backend and the app as two services on one always-on Linux or macOS machine, under your ordinary user account. First follow [First start](../README.md#first-start), so that `~/.zorro/config.yaml` and `~/.zorro/secrets.env` exist and Zorro has worked once in a terminal. Stop that copy before you go on.
+
+These instructions assume the project is in `~/zorro`. Install what it needs to run:
+
+```sh
+cd ~/zorro
+npm ci --omit=dev
+```
+
+## Environment files
+
+| File | Read by | Use for |
+| --- | --- | --- |
+| `~/.zorro/secrets.env` | Backend, by itself | Model key, `COMPOSIO_API_KEY`, ntfy and other tokens |
+| `~/.zorro/backend.env` | Backend service, optional | `ZORRO_HOME`, `ZORRO_ORIGIN` |
+| `~/.zorro/app.env` | App service, optional | `ZORRO_ORIGIN`, `ZORRO_ACCESS_KEY`, ports |
+
+Give each of them mode 0600. Write plain `NAME=value` lines with full paths, since `~` and `$HOME` are not expanded. The app never sees `secrets.env`, so the access key belongs in `app.env`.
+
+If you change `port` in `config.yaml`, set `ZORRO_BACKEND_PORT` in `app.env` to the same number.
+
+## Linux (systemd)
+
+The units look for `node` and `uvx` in `~/.local/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`. If yours are elsewhere, for example with nvm, set a full `PATH=` line in both `backend.env` and `app.env`.
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp ~/zorro/deploy/zorro-*.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now zorro-backend zorro-app
+loginctl enable-linger "$USER"
+```
+
+The last command keeps the services running after you log out and starts them at boot.
+
+| Task | Command |
+| --- | --- |
+| Status | `systemctl --user status zorro-backend zorro-app` |
+| Logs | `journalctl --user -u zorro-backend -f` |
+| Restart | `systemctl --user restart zorro-backend` |
+| Stop both | `systemctl --user stop zorro-app zorro-backend` |
+
+## macOS (launchd)
+
+These commands write two launch agents. The shell fills in your home folder. The `PATH` covers Homebrew and `~/.local/bin`. Change it if `node` or `uvx` is elsewhere.
+
+```sh
+mkdir -p ~/Library/LaunchAgents
+
+cat > ~/Library/LaunchAgents/zorro.backend.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>zorro.backend</string>
+  <key>WorkingDirectory</key><string>$HOME/zorro</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/env</string>
+    <string>node</string>
+    <string>--env-file-if-exists=$HOME/.zorro/backend.env</string>
+    <string>src/main.ts</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>ZORRO_API_ONLY</key><string>1</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ExitTimeOut</key><integer>60</integer>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>$HOME/.zorro/backend.log</string>
+  <key>StandardErrorPath</key><string>$HOME/.zorro/backend.log</string>
+</dict>
+</plist>
+EOF
+
+cat > ~/Library/LaunchAgents/zorro.app.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>zorro.app</string>
+  <key>WorkingDirectory</key><string>$HOME/zorro</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/env</string>
+    <string>node</string>
+    <string>--env-file-if-exists=$HOME/.zorro/app.env</string>
+    <string>app/main.ts</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>$HOME/.zorro/app.log</string>
+  <key>StandardErrorPath</key><string>$HOME/.zorro/app.log</string>
+</dict>
+</plist>
+EOF
+
+plutil -lint ~/Library/LaunchAgents/zorro.*.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/zorro.backend.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/zorro.app.plist
+```
+
+| Task | Command |
+| --- | --- |
+| Status | `launchctl print gui/$(id -u)/zorro.backend` |
+| Logs | `tail -f ~/.zorro/backend.log ~/.zorro/app.log` |
+| Restart | `launchctl kickstart -k gui/$(id -u)/zorro.backend` |
+| Stop | `launchctl bootout gui/$(id -u)/zorro.backend` |
+| Start again | `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/zorro.backend.plist` |
+
+Use `zorro.app` in place of `zorro.backend` for the app.
+
+- Launch agents run only while you are logged in. After a reboot, Zorro starts when you log in.
+- Nothing runs while the Mac sleeps. Turn off automatic sleep on a Mac that should always be reachable.
+- The first Calendar, Reminders or Mail action can bring up a macOS permission prompt on the Mac's own screen.
+- The two log files are not rotated.
+
+## Check that it works
+
+```sh
+curl -fsS http://127.0.0.1:7800/health
+```
+
+The answer `{"ok":true}` shows only that the backend is up. Then check the rest:
+
+1. Open the app and send a message. An answer shows that the model server works.
+2. Open `/knowledge`. If memory is offline, read `~/.zorro/hindsight.err.log`. The first start can take a while because it downloads Hindsight.
+3. If you use Composio, open `/connections` and `/channels`. Both show the last problem.
+4. If you turned on `mail`, open the Inbox tab of Zorro's panel. It reads Gmail each time and says what is missing.
+5. From another device, sign in, send a message and try the microphone. Browsers allow the microphone only on HTTPS or on the machine itself.
+
+The automated tests use stand-ins for all outside services, so they do not replace these checks. [docs/coverage.md](../docs/coverage.md) lists what they cover and what still needs a live check.
+
+| Symptom | Likely cause |
+| --- | --- |
+| "Zorro backend unavailable" | The backend is down, or `ZORRO_BACKEND_PORT` does not match `port` |
+| `Hindsight could not start: spawn uvx ENOENT` in the log | `uvx` is not in the service's `PATH` |
+| "Expected a configured model in provider/model format" | `model` names something that is not under `providers` |
+| 403 with an empty page | The address you opened is not `ZORRO_ORIGIN`, or the proxy changes the `Host` header. In remote mode localhost does not work either |
+| "Invalid origin" | The proxy or a script leaves out the `Origin` header |
+| The app stops at once in remote mode | `ZORRO_ORIGIN` or `ZORRO_ACCESS_KEY` is not valid. The log says so |
+
+## Access from other devices
+
+The app must be behind a proxy that provides HTTPS and keeps the `Host` header. Preferably make that proxy reachable only on a private network such as a VPN.
+
+1. Create a key with `openssl rand -hex 32`.
+2. Put it in `~/.zorro/app.env`, with mode 0600:
+
+   ```ini
+   ZORRO_ORIGIN=https://zorro.example.com
+   ZORRO_ACCESS_KEY=replace-with-the-key
+   ```
+
+   The origin is the exact HTTPS address without a slash at the end. The key needs at least 32 characters.
+3. Set up the proxy to pass requests to `127.0.0.1:7802`. [Caddyfile.example](Caddyfile.example) does this for Caddy, streams answers without delay and allows large uploads. With another proxy, turn off response buffering and raise the upload limits in the same way.
+4. If Zorro's own browser is on, put the same `ZORRO_ORIGIN` line in `~/.zorro/backend.env`, so that the browser cannot reach the app.
+5. Restart the app, and the backend if you changed its file.
+
+A sign-in lasts seven days. Sessions are kept in memory, so restarting the app signs everyone out. To shut out all devices, change the key and restart the app. There is no limit on sign-in attempts, so use a random key and not a password.
+
+Only the app may be behind the proxy. The backend on 7800 and Hindsight on 7801 have no sign-in.
+
+### Browser, desktop and phone
+
+The web client is hosted once, by the app, and every device opens the same address. The Electron and Expo wrappers are being added around it. They do not replace the backend, the app or the proxy. For their setup, see [desktop/README.md](../desktop/README.md) and [mobile/README.md](../mobile/README.md).
+
+- A device other than the one running Zorro always needs the HTTPS address above. In local mode the app listens on 127.0.0.1 and accepts only `localhost` and `127.0.0.1` as host names.
+- In remote mode every client must open exactly `ZORRO_ORIGIN`, also on the machine that runs Zorro.
+- The access key is the same for all devices. There is no list of signed-in devices and no way to sign out just one from elsewhere.
+- Published Spaces need this sign-in too. A snapshot link does not give anyone else access.
+
+## Backups
+
+Stop both services first. A copy made while Zorro runs can be incomplete. `npm run backup` makes a checked backup and refuses while Zorro is running. See [Backup and restore](../README.md#backup-and-restore). A plain archive also works:
+
+```sh
+(umask 077 && tar -C ~ -czf ~/zorro-backup-$(date +%F).tgz .zorro)
+```
+
+Start the services again afterwards. The archive holds your chats, files, facts and keys, so keep it private. If you use another `ZORRO_HOME`, archive that folder as well.
+
+| In `~/.zorro` | Contents |
+| --- | --- |
+| `zorro.sqlite` and files beginning with that name | Chats, tasks, goals, approvals and records of files |
+| `media/`, `library/`, `workspace/`, `spaces/` | Files. They belong with the database, so restore them together |
+| `hindsight/` | Facts |
+| `computer/` | The browser's logins and downloads |
+| `config.yaml`, `persona.md`, `preferences.json`, `*.env` | Settings and keys |
+| `action-relay.sqlite` | Only on a Mac that runs the relay |
+
+To restore such an archive, stop the services, move the present `~/.zorro` aside and unpack the archive in your home folder. `hindsight/` works only on the same operating system and processor type. See [recovery.md](recovery.md#between-different-kinds-of-system).
+
+## Upgrades
+
+1. Stop both services and make a backup.
+2. Update the project folder to the new version.
+3. Run `npm ci --omit=dev`.
+4. On Linux, copy the unit files again and run `systemctl --user daemon-reload`. On macOS, compare your launch agents with the ones above.
+5. Start the services and [check that it works](#check-that-it-works).
+
+To test a new version before using it, run `npm ci`, `npm run check` and `npm test` in a separate copy of the project.
+
+There is no downgrade step. To go back, restore the old project version and the backup made with it.
+
+Notes for older installations:
+
+- Specialist jobs moved into `zorro.sqlite`. An old `specialists.sqlite` is read once and then no longer used. Keep it until the log says that its jobs were taken over.
+- `intelligence.memoryMinutes` is ignored. Facts now come from Hindsight only. Older intelligence notes about people and facts stay in the database but are not used.
+- `proactive.everyMinutes` still works and adds an interval to the review times. Remove it if you want the review times only.
+- The Hindsight version is fixed in the code. An upgrade that changes it downloads the new one at the next start.

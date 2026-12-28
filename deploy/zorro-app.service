@@ -1,0 +1,17 @@
+[Unit]
+Description=Zorro web application
+Wants=zorro-backend.service
+After=zorro-backend.service
+
+[Service]
+WorkingDirectory=%h/zorro
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.zorro/app.env
+ExecStart=/usr/bin/env node app/main.ts
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

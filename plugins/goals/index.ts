@@ -1,64 +1,191 @@
 /** What the owner is working towards, always in view of the assistant. */
-import { defineDoc, defineTool, section } from "@earendil-works/pi-durable";
-import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import type { Context } from "@earendil-works/chord/context";
+import { defineDoc, defineTool, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { type Plugin, say } from "../../src/plugin.ts";
+import {
+  type Change,
+  describeGoals,
+  type Failure,
+  type Goal,
+  Goals,
+  LINK_KINDS,
+  type LinkKind,
+  linkGoal,
+  type Moment,
+  type Origin,
+  resolveGoal,
+  STATUSES,
+  type Status,
+  saveGoal,
+  unlinkGoal,
+  viewGoals,
+} from "./model.ts";
 
-export type Goal = {
-  title: string;
-  status: "active" | "done" | "dropped";
-  why?: string;
-  next?: string;
-  notes: string[];
-};
+export { type Goal, Goals } from "./model.ts";
 
-const Goals = defineDoc<{ goals: Record<string, Goal> }>({
-  kind: "zorro.goals",
+type Outcome = { id: string } | Failure;
+
+/** What a tool call did, so running it again after a restart changes nothing. */
+const GoalSave = defineDoc<{ saved?: true; id?: string }>({
+  kind: "zorro.goals.save",
   version: 1,
-  scope: "session",
-  initial: () => ({ goals: {} }),
-  checkpointWhen: () => true,
+  scope: "task",
+  initial: () => ({}),
+  checkpointWhen: () => false,
 });
 
+const OWNER: Origin = { by: "owner" };
+const refuse = ({ error, status }: Failure) => Response.json({ error }, { status });
+const invalid = () => refuse({ error: "Invalid goal", status: 400 });
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isOptionalText = (value: unknown): value is string | undefined => value === undefined || isText(value);
+const isStatus = (value: unknown): value is Status => STATUSES.some((status) => status === value);
+const isLinkKind = (value: unknown): value is LinkKind => LINK_KINDS.some((kind) => kind === value);
+
+async function readBody(request: Request): Promise<Record<string, unknown> | undefined> {
+  const body: unknown = await request.json().catch(() => undefined);
+  return typeof body === "object" && body !== null && !Array.isArray(body)
+    ? (body as Record<string, unknown>)
+    : undefined;
+}
+
 const plugin: Plugin = (zorro) => {
+  const moment = (): Moment => ({ at: Date.now(), label: zorro.now() });
+
+  /** Applies one change by the owner and answers with the goal as it is now. */
+  const change = async (work: (goals: Record<string, Goal>) => Outcome) => {
+    const result = await zorro.harness.commit(async (tx) => work((await tx.doc(Goals)).goals), zorro.ctx);
+    if ("error" in result) return refuse(result);
+    const saved = await zorro.harness.snapshot(Goals, zorro.ctx);
+    return Response.json({ ok: true, goal: viewGoals(saved?.goals).find((goal) => goal.id === result.id) });
+  };
+
+  /** Applies one change by Zorro, once per tool call. */
+  const changeOnce = async (
+    api: ToolExecutionApi,
+    ctx: Context,
+    work: (goals: Record<string, Goal>, origin: Origin) => Outcome,
+  ) => {
+    const result = await api.commit(async (tx): Promise<Outcome> => {
+      const save = await tx.doc(GoalSave, api.taskId);
+      if (save.saved) return { id: save.id ?? "" };
+      const { conversationId } = api;
+      const origin: Origin =
+        conversationId === undefined ? { by: "zorro" } : { by: "zorro", conversation: conversationId };
+      const done = work((await tx.doc(Goals)).goals, origin);
+      if ("error" in done) return done;
+      save.saved = true;
+      save.id = done.id;
+      return done;
+    }, ctx);
+    if ("error" in result) return { ...say(result.error), isError: true };
+    return say(result.id ? `Saved. The goal's id is ${result.id}.` : "Saved.");
+  };
+
   return {
+    routes: {
+      "GET /goals": async () =>
+        Response.json({ goals: viewGoals((await zorro.harness.snapshot(Goals, zorro.ctx))?.goals) }),
+
+      "POST /goals": async (request) => {
+        const body = await readBody(request);
+        if (!body) return invalid();
+        const { id, title, why, next, summary, note, status, parent, create } = body;
+        if (
+          !isOptionalText(id) ||
+          !isOptionalText(title) ||
+          !isOptionalText(why) ||
+          !isOptionalText(next) ||
+          !isOptionalText(summary) ||
+          !isOptionalText(note) ||
+          !(status === undefined || isStatus(status)) ||
+          !(parent === null || isOptionalText(parent)) ||
+          !(create === undefined || typeof create === "boolean")
+        )
+          return invalid();
+        const main = parent === "" ? null : parent;
+        const wanted: Change = { title, why, next, summary, note, status, parent: main };
+        return change((goals) => saveGoal(goals, { id, create }, wanted, OWNER, moment()));
+      },
+
+      "POST /goals/link": async (request) => {
+        const body = await readBody(request);
+        if (!body || !isText(body.id) || !isText(body.ref) || !isLinkKind(body.kind)) return invalid();
+        const { id, ref, kind, title } = body;
+        if (!isOptionalText(title)) return invalid();
+        return change((goals) => linkGoal(goals, id, { kind, ref, title }, OWNER, moment()));
+      },
+
+      "POST /goals/unlink": async (request) => {
+        const body = await readBody(request);
+        if (!body || !isText(body.id) || !isText(body.ref) || !isLinkKind(body.kind)) return invalid();
+        const { id, ref, kind } = body;
+        return change((goals) => unlinkGoal(goals, id, { kind, ref }, OWNER, moment()));
+      },
+    },
     extension: {
       sections: [
         section("goals", async ({ read }, ctx) => {
-          const goals = (await read.snapshot(Goals, ctx))?.goals ?? {};
-          const active = Object.values(goals).filter((goal) => goal.status === "active");
-          const list = active.map((g) =>
-            [
-              `- ${g.title}`,
-              g.why && `  why: ${g.why}`,
-              g.next && `  next step: ${g.next}`,
-              ...g.notes.slice(-3).map((note) => `  note: ${note}`),
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          );
-          return `${zorro.config.owner}'s goals. Keep them current with goal_save: when they mention something they want to achieve, make progress, or change their mind.\n${list.join("\n") || "(none yet)"}`;
+          const list = describeGoals(viewGoals((await read.snapshot(Goals, ctx))?.goals));
+          return `${zorro.config.owner}'s goals. Keep them current with goal_save: when they mention something they want to achieve, make progress, or change their mind. A goal is only a record: saving one schedules nothing, so set a reminder or recurring job only when they ask for it.\n${list || "(none yet)"}`;
         }),
       ],
       tools: [
         defineTool({
           name: "goal_save",
-          description: "Add a goal, or update the one with this title. Only the fields you give change.",
+          description:
+            "Add a goal, or update the one with this title. Only the fields you give change. It does not schedule any work.",
           parameters: obj({
             title: str({ description: "Short title; reuse the exact title to update" }),
+            id: opt(str({ description: "The goal's id. Only needed to give a goal a new title" })),
             why: opt(str()),
             next: opt(str({ description: "The next concrete step" })),
+            summary: opt(
+              str({
+                description:
+                  "Where the goal stands, in a few sentences. Replaces the summary; earlier ones are kept",
+              }),
+            ),
             note: opt(str({ description: "Progress or something learned, added to the goal's history" })),
-            status: opt(oneOf(["active", "done", "dropped"])),
+            status: opt(oneOf(STATUSES, { description: "done when achieved, dropped when given up" })),
+            parent: opt(
+              str({
+                description:
+                  "Id or title of the main goal this is a part of; empty to make it a goal of its own. Subgoals have no subgoals",
+              }),
+            ),
           }),
-          execute: async ({ title, note, ...change }) => {
-            await zorro.harness.commit(async (tx) => {
-              const { goals } = await tx.doc(Goals);
-              goals[title] ??= { title, status: "active", notes: [] };
-              Object.assign(goals[title], change);
-              if (note) goals[title].notes.push(`${zorro.now()}: ${note}`);
-            }, zorro.ctx);
-            return say("Saved.");
-          },
+          replay: "safe",
+          execute: ({ id, parent, ...fields }, api, ctx) =>
+            changeOnce(api, ctx, (goals, origin) => {
+              const main = parent ? resolveGoal(goals, parent) : null;
+              if (main === undefined) return { error: "The main goal does not exist.", status: 404 };
+              const wanted: Change = parent === undefined ? fields : { ...fields, parent: main };
+              return saveGoal(goals, { id }, wanted, origin, moment());
+            }),
+        }),
+        defineTool({
+          name: "goal_link",
+          description:
+            "Link something that already exists to a goal, or remove the link: a scheduled task, a document in the library or a space. It creates and deletes nothing else.",
+          parameters: obj({
+            goal: str({ description: "The goal's id or exact title" }),
+            kind: oneOf(LINK_KINDS),
+            ref: str({ description: "The id of the task, document or space" }),
+            title: opt(str({ description: "Its title" })),
+            remove: opt(bool()),
+          }),
+          replay: "safe",
+          execute: ({ goal, kind, ref, title, remove }, api, ctx) =>
+            changeOnce(api, ctx, (goals, origin) => {
+              const id = resolveGoal(goals, goal);
+              if (!id) return { error: "There is no goal with that id or title.", status: 404 };
+              return remove
+                ? unlinkGoal(goals, id, { kind, ref }, origin, moment())
+                : linkGoal(goals, id, { kind, ref, title }, origin, moment());
+            }),
         }),
       ],
     },

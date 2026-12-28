@@ -4,5 +4,5 @@
     "types": ["node"], "erasableSyntaxOnly": true, "strict": true, "noEmit": true, "skipLibCheck": true, "allowImportingTsExtensions": true,
     "noUncheckedIndexedAccess": true, "verbatimModuleSyntax": true
   },
-  "include": ["src", "plugins"]
+  "include": ["src", "plugins", "tests", "app/*.ts", "scripts/**/*.ts"]
 }

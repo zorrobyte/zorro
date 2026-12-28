@@ -1,0 +1,446 @@
+/** The frame around the app's pages: what they load, the rail, drafts, and messages that are on their way. */
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+import { clientRoutes } from "../app/assets.ts";
+
+const PUBLIC = join(import.meta.dirname, "../app/public");
+const read = (file: string) => readFileSync(join(PUBLIC, file), "utf8");
+const page = read("page.html");
+
+type Listener = (event: object) => void;
+
+/** Just enough of an element for the scripts to build and change the page. */
+class Element {
+  [property: string]: unknown;
+  readonly tag: string;
+  children: Element[] = [];
+  parent: Element | undefined;
+  hidden = false;
+  value = "";
+  textContent = "";
+  className = "";
+  style = {};
+  dataset: Record<string, string> = {};
+  attributes = new Map<string, string>();
+  listeners = new Map<string, Listener[]>();
+  classes = new Set<string>();
+  classList = {
+    add: (name: string) => void this.classes.add(name),
+    contains: (name: string) => this.classes.has(name),
+    toggle: (name: string, on: boolean) => void (on ? this.classes.add(name) : this.classes.delete(name)),
+  };
+  constructor(tag = "div") {
+    this.tag = tag;
+  }
+  append(...children: Element[]) {
+    for (const child of children) child.parent = this;
+    this.children.push(...children);
+  }
+  replaceChildren(...children: Element[]) {
+    this.children = [];
+    this.append(...children);
+  }
+  /** Moves the elements to right before this one. */
+  before(...elements: Element[]) {
+    for (const element of elements) element.remove();
+    for (const element of elements) element.parent = this.parent;
+    this.parent?.children.splice(this.parent.children.indexOf(this), 0, ...elements);
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
+  }
+  setAttribute(name: string, value: string) {
+    this.attributes.set(name, value);
+  }
+  getAttribute(name: string) {
+    return this.attributes.get(name) ?? null;
+  }
+  removeAttribute(name: string) {
+    this.attributes.delete(name);
+  }
+  addEventListener(type: string, listener: Listener) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  dispatchEvent(event: { type: string }) {
+    for (const listener of this.listeners.get(event.type) ?? []) listener(event);
+  }
+  querySelector() {
+    return new Element();
+  }
+  querySelectorAll() {
+    return [];
+  }
+  focus() {}
+  setSelectionRange() {}
+  all(): Element[] {
+    return this.children.flatMap((child) => [child, ...child.all()]);
+  }
+}
+
+class CustomEvent {
+  readonly type: string;
+  readonly detail: unknown;
+  constructor(type: string, { detail }: { detail?: unknown } = {}) {
+    this.type = type;
+    this.detail = detail;
+  }
+}
+
+function storage(initial: Record<string, string> = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    values,
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+    removeItem: (key: string) => void values.delete(key),
+  };
+}
+
+/** Runs shell.js at an address. `served` answers what the server has; anything else is a 404. */
+async function open(
+  address: string,
+  {
+    ids = [],
+    served = {},
+    session = storage(),
+    globals = {},
+  }: {
+    ids?: string[];
+    served?: Record<string, unknown>;
+    session?: ReturnType<typeof storage>;
+    globals?: Record<string, unknown>;
+  } = {},
+) {
+  const elements = new Map(["rail", ...ids].map((id) => [id, new Element()]));
+  const url = new URL(address, "http://localhost");
+  const went: string[] = [];
+  const window: Record<string, unknown> = { addEventListener() {}, ...globals };
+  const document = {
+    hidden: false,
+    body: new Element("body"),
+    getElementById: (id: string) => elements.get(id) ?? null,
+    createElement: (tag: string) => new Element(tag),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+  };
+  const { pathname, search, hash, href } = url;
+  runInNewContext(read("shell.js"), {
+    window,
+    document,
+    location: { pathname, search, hash, href, assign: (to: string) => went.push(to) },
+    sessionStorage: session,
+    localStorage: storage(),
+    navigator: { platform: "MacIntel" },
+    URL,
+    Event: CustomEvent,
+    fetch: async (path: string) =>
+      Object.hasOwn(served, path) ? Response.json(served[path]) : new Response(null, { status: 404 }),
+  });
+  await setTimeout(5);
+  const items = () =>
+    elements
+      .get("rail")!
+      .all()
+      .filter(({ className }) => className === "item")
+      .map((element) => {
+        let hidden = false;
+        for (let at: Element | undefined = element; at; at = at.parent) hidden ||= at.hidden;
+        return { element, hidden, label: element.getAttribute("aria-label")! };
+      });
+  return {
+    get: (id: string) => elements.get(id)!,
+    went,
+    session,
+    call: (name: string, ...args: unknown[]) => (window[name] as (...args: unknown[]) => void)(...args),
+    shown: () => items().flatMap(({ hidden, label }) => (hidden ? [] : [label])),
+    current: () =>
+      items().flatMap(({ element, label }) => (element.getAttribute("aria-current") ? [label] : [])),
+    item: (label: string) => items().find((item) => item.label === label)!.element,
+  };
+}
+
+const everything = {
+  "/intelligence": {},
+  "/goals": {},
+  "/network": {},
+  "/gallery": {},
+  "/spaces": {},
+  "/spaces/list": {
+    spaces: [
+      { id: "a&b", title: "Garden", icon: "🌱", updatedAt: 2 },
+      { id: "2", title: "trips", icon: "map", updatedAt: 1 },
+    ],
+  },
+};
+
+test("the pages load the parts of the shell in order, and the desk's own parts only on the desk", () => {
+  const deferred = (html: string) =>
+    Array.from(html.matchAll(/<script src="([^"]+)" defer><\/script>/g), ([, path]) => path);
+  const shared = ["/finder.js", "/agent.js", "/settings.js"];
+  const last = ["/call.js", "/shell.js"];
+  assert.deepEqual(deferred(page), ["/voice.js", "/nav.js", "/media.js", ...shared, ...last]);
+  assert.deepEqual(deferred(read("desk.html")), [...shared, "/outcomes.js", "/stream.js", ...last]);
+});
+
+test("a part without a file has no address, and the pages do not ask for it", async () => {
+  const routes = clientRoutes();
+  for (const name of ["finder", "agent", "settings", "outcomes", "stream", "call"]) {
+    const path = `/${name}.js`;
+    const present = existsSync(join(PUBLIC, path));
+    assert.equal(`GET ${path}` in routes, present, path);
+    const desk = await routes["GET /desk"]!().text();
+    assert.equal(desk.includes(`src="${path}"`), present, path);
+  }
+  for (const [path, type] of [
+    ["/shell.css", "text/css"],
+    ["/shell.js", "text/javascript"],
+    ["/", "text/html"],
+    ["/mark.svg", "image/svg+xml"],
+  ])
+    assert.equal(routes[`GET ${path}`]!().headers.get("content-type"), `${type}; charset=utf-8`);
+});
+
+test("the rail shows what the server has, with the spaces, and marks where the owner is", async () => {
+  const full = await open("/desk#goals?goal=7", { served: everything });
+  assert.deepEqual(full.shown(), [
+    "Zorro",
+    "Chat",
+    "Search",
+    "Feed",
+    "Ideas",
+    "Goals",
+    "Network",
+    "Library",
+    "Garden",
+    "trips",
+    "Add a space",
+    "Settings",
+    "Shortcuts",
+  ]);
+  assert.deepEqual(full.current(), ["Goals"]);
+  assert.equal(full.item("Library").href, "/gallery");
+  assert.equal(full.item("Garden").href, "/spaces?id=a%26b");
+  // The name of an icon is not a sign to show.
+  assert.deepEqual([full.item("Garden").textContent, full.item("trips").textContent], ["🌱", "T"]);
+
+  const bare = await open("/desk");
+  assert.deepEqual(bare.shown(), ["Zorro", "Chat", "Search", "Settings", "Shortcuts"]);
+  assert.deepEqual((await open("/desk", { served: everything })).current(), ["Feed"]);
+  assert.deepEqual((await open("/#thread/4", { served: everything })).current(), ["Chat"]);
+});
+
+test("the header offers a call and an invitation only when there is something behind them", async () => {
+  const ids = ["call", "invite", "agent", "agent-name"];
+  const without = await open("/", { ids });
+  assert.deepEqual([without.get("call").hidden, without.get("invite").hidden], [true, true]);
+
+  let calls = 0;
+  const served = { ...everything, "/preferences/state": { name: "Nova" } };
+  const shell = await open("/", { ids, served, globals: { zorroCall: () => calls++ } });
+  assert.deepEqual([shell.get("call").hidden, shell.get("invite").hidden], [false, false]);
+  assert.equal(shell.get("invite").href, "/network");
+  (shell.get("call").onclick as () => void)();
+  assert.equal(calls, 1);
+  assert.equal(shell.get("agent-name").textContent, "Nova");
+});
+
+test("the panel and settings use the parts that offer them, or else the desk", async () => {
+  const plain = await open("/", { ids: ["agent"] });
+  (plain.get("agent").onclick as () => void)();
+  plain.call("zorroSettings");
+  assert.deepEqual(plain.went, ["/desk#activity", "/desk#settings"]);
+
+  const opened: string[] = [];
+  const globals = {
+    zorroPanel: () => opened.push("panel"),
+    zorroSettings: () => opened.push("settings"),
+    zorroSearch: () => opened.push("search"),
+  };
+  const shell = await open("/", { ids: ["agent"], globals });
+  for (const label of ["Zorro", "Search", "Settings"]) (shell.item(label).onclick as () => void)();
+  assert.deepEqual(opened, ["panel", "search", "settings"]);
+  assert.deepEqual(shell.went, []);
+});
+
+test("a draft from another page waits unsent in the chat, after what was being written", async () => {
+  const desk = await open("/desk");
+  desk.call("zorroDraft", "  ");
+  assert.deepEqual(desk.went, []);
+  desk.call("zorroDraft", "Remind me to ");
+  assert.deepEqual(desk.went, ["/"]);
+  assert.equal(desk.session.values.get("zorro:draft"), "Remind me to ");
+
+  const chat = await open("/", { ids: ["form", "text"], session: desk.session });
+  assert.equal(chat.get("text").value, "Remind me to ");
+  assert.equal(desk.session.values.has("zorro:draft"), false);
+  let inputs = 0;
+  chat.get("text").addEventListener("input", () => inputs++);
+  chat.call("zorroDraft", "Second idea");
+  assert.equal(chat.get("text").value, "Remind me to\nSecond idea");
+  assert.equal(inputs, 1, "the page hears about it, as if it was typed");
+  assert.deepEqual(chat.went, []);
+});
+
+/** Runs the chat's own script, which nav.js shares its names with. */
+function chat(session: ReturnType<typeof storage>, hash = "", send = () => Promise.resolve(new Response())) {
+  const names = ["form", "text", "log", "live", "state", "go", "older", "welcome", "status", "latest"];
+  const elements = new Map(names.map((id) => [id, new Element()]));
+  const events: CustomEvent[] = [];
+  const dispatchEvent = (event: CustomEvent) => void events.push(event);
+  const context = {
+    document: { getElementById: (id: string) => elements.get(id), createElement: () => new Element() },
+    window: { dispatchEvent },
+    dispatchEvent,
+    location: { hash },
+    EventSource: class {
+      close() {}
+    },
+    CustomEvent,
+    crypto,
+    sessionStorage: session,
+    fetch: send,
+  };
+  runInNewContext(page.split("<script>")[1]!.split("</script>")[0]!, context);
+  const text = elements.get("text")!;
+  return {
+    text,
+    events,
+    go: elements.get("go")!,
+    openThread: (id: string) => (context as unknown as { openThread(id: string): void }).openThread(id),
+    receive: (event: object) => (context as unknown as { receive(event: object): void }).receive(event),
+    state: elements.get("state")!,
+    type(value: string) {
+      text.value = value;
+      (text.oninput as () => void)();
+    },
+    submit: () =>
+      (elements.get("form")!.onsubmit as (event: object) => Promise<void>)({ preventDefault() {} }),
+  };
+}
+
+test("each chat keeps its own draft, also when the page is loaded again", async () => {
+  const session = storage();
+  const first = chat(session);
+  first.type("for the main chat");
+  first.openThread("7");
+  assert.equal(first.text.value, "");
+  first.type("for the side chat");
+  first.openThread("main");
+  assert.equal(first.text.value, "for the main chat");
+
+  const second = chat(session, "#thread/7");
+  assert.equal(second.text.value, "for the side chat");
+  await second.submit();
+  assert.equal(second.text.value, "");
+  assert.equal(chat(session, "#thread/7").text.value, "");
+  assert.equal(chat(session).text.value, "for the main chat");
+  assert.equal(chat(storage({ "zorro:drafts": "not json" })).text.value, "");
+});
+
+test("the chat says when a message leaves and whether it was accepted", async () => {
+  const session = storage();
+  const good = chat(session, "#thread/7");
+  good.type("Hello");
+  await good.submit();
+  assert.deepEqual(
+    good.events.map(({ type }) => type),
+    ["zorro-sending", "zorro-accepted", "zorro-sent"],
+  );
+  const { id, ...message } = good.events[0]!.detail as { id: string };
+  assert.deepEqual(message, { thread: "7", text: "Hello", attachments: 0 });
+  assert.equal((good.events[1]!.detail as { id: string }).id, id);
+
+  const bad = chat(session, "", () => Promise.reject(new Error("offline")));
+  bad.type("Hello");
+  await bad.submit();
+  assert.deepEqual(
+    bad.events.map(({ type }) => type),
+    ["zorro-sending", "zorro-unsent"],
+  );
+  assert.equal(chat(session).text.value, "Hello", "what was not sent is still a draft");
+});
+
+test("the button stops a reply, and dots show only while there is nothing else to show", () => {
+  const { go, receive, state, type } = chat(storage());
+  const live = {
+    type: "live",
+    busy: true,
+    text: "",
+    tools: [] as string[],
+    waiting: false,
+    compacting: false,
+  };
+  receive(live);
+  assert.deepEqual([go.textContent, go.className], ["Stop", "stop"]);
+  assert.equal(state.textContent, "Thinking…");
+  assert.ok(state.classes.has("thinking"));
+  type("One more thing");
+  assert.deepEqual([go.textContent, go.className], ["Send", ""]);
+  for (const change of [{ tools: ["web_search"] }, { text: "Well" }, { busy: false }]) {
+    receive({ ...live, ...change });
+    assert.ok(!state.classes.has("thinking"), JSON.stringify(change));
+  }
+});
+
+test("a sent message shows at once and gives way to the server's copy, not to an older one", async () => {
+  const listeners = new Map<string, Listener[]>();
+  const elements = new Map<string, Element>();
+  const log = new Element();
+  const live = new Element();
+  log.append(live);
+  const context = {
+    document: {
+      body: new Element(),
+      getElementById: (id: string) => {
+        if (!elements.has(id)) elements.set(id, new Element());
+        return elements.get(id);
+      },
+      createElement: () => new Element(),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    window: {
+      addEventListener: (type: string, listener: Listener) =>
+        void listeners.set(type, [...(listeners.get(type) ?? []), listener]),
+    },
+    setInterval() {},
+    queueMicrotask,
+    get: () => new Promise(() => {}),
+    fetch: async () => new Response(null, { status: 404 }),
+    thread: "main",
+    items: new Map([["5", {}]]),
+    atLatest: true,
+    live,
+    log,
+  };
+  runInNewContext(read("nav.js"), context);
+  const tell = async (type: string, detail: object = {}) => {
+    for (const listener of listeners.get(type) ?? []) listener({ detail });
+    await setTimeout(0);
+  };
+  const shown = () => log.children.filter((row) => row !== live).map((row) => row.children[0]!.textContent);
+  const owner = (id: string, text: string) => ({ id, role: "owner", text });
+
+  await tell("zorro-sending", { id: "a", thread: "main", text: "Yes", attachments: 0 });
+  await tell("zorro-sending", { id: "b", thread: "main", text: "", attachments: 2 });
+  assert.deepEqual(shown(), ["Yes", "2 files"]);
+  assert.equal(log.children.at(-1), live, "they come before the answer being written");
+  await tell("zorro-accepted", { id: "a" });
+  assert.equal(log.children[0]!.children[1]!.children[0]!.textContent, "Sent");
+
+  // The same words, from before.
+  await tell("zorro-event", { type: "history", marks: {}, messages: [owner("4", "Yes")] });
+  assert.deepEqual(shown(), ["Yes", "2 files"]);
+  // What the page makes up when it opens another chat.
+  await tell("zorro-event", { type: "history", messages: [owner(String(Number.MAX_SAFE_INTEGER), "")] });
+  assert.deepEqual(shown(), ["Yes", "2 files"]);
+  await tell("zorro-event", { type: "message", message: owner("6", "Yes") });
+  assert.deepEqual(shown(), ["2 files"]);
+  await tell("zorro-unsent", { id: "b" });
+  assert.deepEqual(shown(), []);
+});

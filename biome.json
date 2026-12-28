@@ -1,5 +1,5 @@
 {
-  "files": { "includes": ["src/**", "plugins/**/*.ts"] },
+  "files": { "includes": ["src/**", "plugins/**/*.ts", "tests/**/*.ts", "app/*.ts", "scripts/**/*.ts"] },
   "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 110 },
   "linter": { "rules": { "style": { "noNonNullAssertion": "off" } } }
 }

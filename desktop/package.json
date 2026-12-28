@@ -1,0 +1,24 @@
+{
+  "name": "zorro-desktop",
+  "productName": "Zorro",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop window for Zorro's web client",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prestart": "npm run build",
+    "start": "electron .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test tests/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "45.2.1",
+    "typescript": "7.1.2"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

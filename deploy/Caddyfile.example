@@ -1,0 +1,19 @@
+zorro.example.com {
+  # Chat attachments. Keep this a little above plugins.chat.media.maxFileMiB, which is 200 unless you set it.
+  @attachments path /media/upload
+  request_body @attachments {
+    max_size 201MiB
+  }
+  # Library files can be 50 MiB and workspace files 100 MiB.
+  @files path /library/upload /workspace/upload
+  request_body @files {
+    max_size 101MiB
+  }
+  @other not path /media/upload /library/upload /workspace/upload
+  request_body @other {
+    max_size 5MB
+  }
+  reverse_proxy 127.0.0.1:7802 {
+    flush_interval -1
+  }
+}

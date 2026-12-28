@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "Zorro",
+    "slug": "zorro",
+    "version": "0.1.0",
+    "platforms": ["ios", "android"],
+    "orientation": "default",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "bundleIdentifier": "dev.zorro.app",
+      "supportsTablet": true,
+      "backgroundColor": "#0e0e10",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Talk with Zorro or dictate a message.",
+        "NSCameraUsageDescription": "Take a photo or video to attach to a message."
+      }
+    },
+    "android": {
+      "package": "dev.zorro.app",
+      "allowBackup": false,
+      "softwareKeyboardLayoutMode": "resize",
+      "permissions": ["android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS"],
+      "blockedPermissions": [
+        "android.permission.CAMERA",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION"
+      ]
+    },
+    "plugins": [["expo-secure-store", { "faceIDPermission": false }]]
+  }
+}

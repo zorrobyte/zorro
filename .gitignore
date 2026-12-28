@@ -1,3 +1,20 @@
 node_modules
 *.log
 .DS_Store
+
+# Local runtime data
+.env
+secrets.env
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.zorro/
+
+# Desktop wrapper: compiled by npm run build
+/desktop/dist/
+
+# Mobile wrapper: Expo's cache and exports, and the native projects that expo run generates
+/mobile/.expo/
+/mobile/dist/
+/mobile/ios/
+/mobile/android/

@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="/mark.svg">
+<title>Computer · Zorro</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#faf8f4,#191816);--paper:light-dark(#fffefa,#23211f);--fg:light-dark(#28241e,#eeeae4);--dim:light-dark(#716b62,#beb5a9);--line:light-dark(#ded9d0,#403d37);--accent:light-dark(#a3381c,#ff987a);--tint:light-dark(#f3e4dc,#462e26)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+a{color:var(--accent);text-underline-offset:4px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:12px max(16px,env(safe-area-inset-right)) 12px max(16px,env(safe-area-inset-left));border-bottom:1px solid var(--line)}
+header a{text-decoration:none;padding:8px 0}
+h1{font:normal 26px/1.2 Georgia,serif;letter-spacing:-.5px;margin:0;flex:1}
+h2{font-size:17px;line-height:1.3;margin:0 0 8px}
+p{margin:0 0 10px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:16px;padding:16px;max-width:1500px;margin:auto;align-items:start}
+.stack{display:grid;gap:16px;min-width:0}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:17px;padding:16px;min-width:0}
+.call{border:2px solid var(--accent)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.dim{color:var(--dim);font-size:14px}
+button,input,textarea,.button{font:inherit;font-size:16px;color:inherit;border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:8px 14px;min-height:44px;max-width:100%}
+button,.button{cursor:pointer;font-size:15px;font-weight:550;display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
+button:hover,button.main{background:var(--tint);color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=checkbox]{min-height:0;width:20px;height:20px;accent-color:var(--accent)}
+.grow{flex:1;min-width:0}
+textarea{display:block;width:100%;resize:vertical}
+#pill{font-size:14px;font-weight:600;border-radius:99px;padding:4px 12px;background:var(--tint);color:var(--accent)}
+#note{position:sticky;top:0;z-index:2;margin:0;padding:8px 16px;background:var(--tint);color:var(--accent)}
+#frame{position:relative;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--bg);touch-action:pan-x pan-y;margin:12px 0}
+#sheet{position:relative;width:100%;aspect-ratio:16/10}
+#sheet.large{width:1100px}
+#view{display:block;width:100%;height:100%;user-select:none;-webkit-user-drag:none}
+#blank{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:16px;margin:0;color:var(--dim)}
+#mark{position:absolute;border:3px solid var(--accent);border-radius:6px;box-shadow:0 0 0 3px light-dark(#fffa,#000a);pointer-events:none}
+body.mine #frame{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+body.mine #view{cursor:crosshair}
+pre{white-space:pre-wrap;font:14px/1.45 ui-monospace,monospace;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;margin:0 0 10px;max-height:220px;overflow:auto}
+ul{list-style:none;margin:0;padding:0}
+li{padding:10px 0;border-top:1px solid var(--line)}
+li:first-child{border-top:0}
+li img{display:block;width:100%;border-radius:8px;border:1px solid var(--line);margin-top:8px}
+summary{cursor:pointer;color:var(--dim);font-size:14px;padding:6px 0}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr);padding:12px}.card{padding:14px}}
+</style>
+<header>
+  <a href="/">← Zorro chat</a>
+  <h1>Computer</h1>
+  <span id="pill" role="status">Connecting</span>
+</header>
+<p id="note" role="alert" hidden></p>
+
+<main id="off" hidden>
+  <section class="card">
+    <h2>The browser is off</h2>
+    <p id="problem"></p>
+    <p class="dim">The setup steps are in plugins/computer/README.md.</p>
+  </section>
+</main>
+
+<main id="on" hidden>
+  <div class="stack">
+    <section id="approval" class="card call" aria-labelledby="approvalTitle" hidden>
+      <h2 id="approvalTitle">Zorro asks for your approval</h2>
+      <p id="approvalText"></p>
+      <pre id="approvalDetail" tabindex="0" aria-label="Exact address or text"></pre>
+      <p id="approvalReason"></p>
+      <p id="approvalSite" class="dim"></p>
+      <div class="row">
+        <button id="once" class="main" type="button">Allow once</button>
+        <button id="task" type="button">Allow for this task</button>
+        <button id="always" type="button">Always on this site</button>
+        <button id="deny" type="button">Decline</button>
+      </div>
+      <p id="approvalScope" class="dim"></p>
+    </section>
+
+    <section id="question" class="card call" aria-labelledby="questionTitle" hidden>
+      <h2 id="questionTitle">Zorro needs you</h2>
+      <p id="questionText"></p>
+      <form id="answerForm">
+        <label for="answer" class="dim">Answer, or take control of the browser. Never write passwords here.</label>
+        <textarea id="answer" rows="2" maxlength="4000" required></textarea>
+        <p></p>
+        <button class="main">Send answer</button>
+      </form>
+    </section>
+
+    <section id="asked" class="card call" aria-labelledby="askedTitle" hidden>
+      <h2 id="askedTitle">The page asks</h2>
+      <p id="askedText"></p>
+      <label id="askedLabel" class="dim">Your answer <input id="askedValue" class="grow"></label>
+      <div class="row">
+        <button id="askedOk" class="main" type="button">OK</button>
+        <button id="askedCancel" type="button">Cancel</button>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Browser">
+      <p id="blocked" hidden></p>
+      <p id="trouble" class="dim" hidden></p>
+      <div class="row">
+        <button id="control" class="main" type="button">Take control</button>
+        <button id="stop" type="button" hidden>Stop task</button>
+        <button id="large" type="button" aria-pressed="false">Larger view</button>
+      </div>
+      <p id="who" class="dim" style="margin:10px 0 0"></p>
+      <form id="addressForm" class="row" style="margin-top:12px">
+        <button id="back" type="button" aria-label="Back">←</button>
+        <button id="forward" type="button" aria-label="Forward">→</button>
+        <button id="reload" type="button" aria-label="Reload">↻</button>
+        <label for="address" class="sr">Web address</label>
+        <input id="address" class="grow" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Web address">
+        <button id="go">Go</button>
+      </form>
+      <div id="frame" tabindex="0" role="group" aria-label="Live view of the browser">
+        <div id="sheet">
+          <img id="view" alt="" draggable="false" hidden>
+          <p id="blank">Nothing is open.</p>
+          <div id="mark" hidden></div>
+        </div>
+      </div>
+      <div id="tools" hidden>
+        <form id="textForm" class="row">
+          <label for="text" class="sr">Text to type in the page</label>
+          <input id="text" class="grow" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Click a field above, then type here">
+          <button class="main">Type</button>
+        </form>
+        <p class="row" style="margin-top:10px"><label class="row dim"><input id="hide" type="checkbox"> Hide what I type</label></p>
+        <div id="keys" class="row" role="group" aria-label="Keys">
+          <button type="button" data-key="Enter">Enter</button>
+          <button type="button" data-key="Tab">Tab</button>
+          <button type="button" data-key="Backspace" aria-label="Backspace">⌫</button>
+          <button type="button" data-key="Escape">Esc</button>
+          <button type="button" data-scroll="500">Scroll down</button>
+          <button type="button" data-scroll="-500">Scroll up</button>
+        </div>
+        <p class="dim" style="margin-top:10px">What you type goes straight to the page. It is not saved in the history or shown to the model.</p>
+      </div>
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card" aria-labelledby="tasksTitle">
+      <h2 id="tasksTitle">Tasks</h2>
+      <p id="noTasks" class="dim">Ask Zorro in the chat to do something in the browser.</p>
+      <ul id="tasks"></ul>
+    </section>
+    <section class="card" aria-labelledby="logTitle">
+      <h2 id="logTitle">History</h2>
+      <p id="noLog" class="dim">Nothing yet.</p>
+      <ul id="log"></ul>
+      <button id="more" type="button" hidden>Show more</button>
+    </section>
+    <section class="card" aria-labelledby="filesTitle">
+      <h2 id="filesTitle">Downloads</h2>
+      <p class="dim">Files come from websites. Open only what you trust.</p>
+      <ul id="files"></ul>
+    </section>
+    <section class="card" aria-labelledby="permissionsTitle">
+      <h2 id="permissionsTitle">Permissions</h2>
+      <p class="dim">On these sites Zorro may open pages, use ordinary controls and fill in fields. Sending, buying, deleting and downloading always need your approval.</p>
+      <ul id="permissions"></ul>
+    </section>
+    <section class="card" aria-labelledby="loginsTitle">
+      <h2 id="loginsTitle">Logins</h2>
+      <p class="dim">Logins stay in this browser between tasks. Take control to log in yourself, or import cookies you exported from your own browser as JSON. Zorro can then act as you on those sites.</p>
+      <div class="row">
+        <button id="import" type="button">Import cookies</button>
+        <button id="clear" type="button">Clear all logins</button>
+        <input id="cookies" type="file" accept=".json,application/json" aria-label="Cookie file" hidden>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, props, ...kids) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...kids.filter(Boolean));
+    return node;
+  };
+  const when = (at) => new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const size = (n) => n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(1) + " KB" : (n / 1048576).toFixed(1) + " MB";
+  const STATUS = { waiting: "waiting for you", running: "running", done: "done", failed: "failed", denied: "declined",
+    expired: "expired", stopped: "stopped", uncertain: "interrupted; check the site", cancelled: "stopped" };
+  let state, stream, shown = 15, noteTimer;
+
+  function note(text) {
+    clearTimeout(noteTimer);
+    $("note").textContent = text;
+    $("note").hidden = !text;
+    if (text) noteTimer = setTimeout(() => note(""), 8000);
+  }
+  async function post(path, body = {}) {
+    let response;
+    try {
+      response = await fetch("/computer/" + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    } catch {
+      throw new Error("Couldn’t reach Zorro. Try again.");
+    }
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(answer.error || (response.status === 401 ? "Sign in again in the chat." : "Something went wrong."));
+    return answer;
+  }
+  // One action per button at a time.
+  const press = (id, task) => {
+    $(id).onclick = async () => {
+      $(id).disabled = true;
+      try { await task(); note(""); } catch (error) { note(error.message); }
+      $(id).disabled = false;
+      if (state) draw();
+    };
+  };
+
+  // Input to the page keeps its order, also when typing fast.
+  let queue = Promise.resolve();
+  const mine = () => state?.control === "owner";
+  const input = (body) => {
+    if (!mine()) return;
+    queue = queue.then(() => post("input", body)).then(() => {}, (error) => note(error.message));
+  };
+
+  function place(event) {
+    const box = $("view").getBoundingClientRect();
+    return {
+      x: Math.round((event.clientX - box.left) / box.width * state.viewport.width),
+      y: Math.round((event.clientY - box.top) / box.height * state.viewport.height),
+    };
+  }
+  $("view").onclick = (event) => {
+    if (!mine()) return note("Take control first.");
+    input({ type: "click", ...place(event) });
+  };
+  let rolled = 0, rolling;
+  $("frame").addEventListener("wheel", (event) => {
+    if (!mine() || $("view").hidden || event.ctrlKey) return;
+    event.preventDefault();
+    rolled += event.deltaMode === 1 ? event.deltaY * 30 : event.deltaY;
+    const at = place(event);
+    rolling ??= setTimeout(() => {
+      input({ type: "scroll", ...at, dy: rolled });
+      rolled = 0;
+      rolling = undefined;
+    }, 120);
+  }, { passive: false });
+  // Tab stays with this page, so a keyboard user can always leave the view.
+  const KEYS = ["Enter", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"];
+  $("frame").onkeydown = (event) => {
+    if (!mine() || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (KEYS.includes(event.key)) input({ type: "key", key: event.key });
+    else if ([...event.key].length === 1) input({ type: "text", text: event.key });
+    else return;
+    event.preventDefault();
+  };
+  for (const button of $("keys").children)
+    button.onclick = () => input(button.dataset.key
+      ? { type: "key", key: button.dataset.key }
+      : { type: "scroll", x: state.viewport.width / 2, y: state.viewport.height / 2, dy: Number(button.dataset.scroll) });
+  $("textForm").onsubmit = (event) => {
+    event.preventDefault();
+    if ($("text").value) input({ type: "text", text: $("text").value });
+    $("text").value = "";
+  };
+  $("hide").onchange = () => { $("text").type = $("hide").checked ? "password" : "text"; };
+  $("addressForm").onsubmit = (event) => {
+    event.preventDefault();
+    if ($("address").value.trim()) input({ type: "open", url: $("address").value });
+    $("address").blur();
+  };
+  for (const type of ["back", "forward", "reload"]) $(type).onclick = () => input({ type });
+  $("large").onclick = () => {
+    const large = $("sheet").classList.toggle("large");
+    $("large").setAttribute("aria-pressed", String(large));
+  };
+
+  for (const decision of ["once", "task", "always", "deny"])
+    press(decision, () => post("decide", { id: state.pending?.id, decision }));
+  $("answerForm").onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      await post("answer", { id: state.pending?.id, text: $("answer").value });
+      $("answer").value = "";
+    } catch (error) { note(error.message); }
+  };
+  press("askedOk", () => post("dialog", { accept: true, text: $("askedValue").value }));
+  press("askedCancel", () => post("dialog", { accept: false }));
+  press("control", () => post("control", { to: mine() ? "zorro" : "owner" }));
+  press("stop", () => post("stop"));
+  press("clear", async () => {
+    if (confirm("Clear every login, cookie and picture of this browser? You will have to log in again. Downloads stay."))
+      await post("clear");
+  });
+  $("import").onclick = () => $("cookies").click();
+  $("cookies").onchange = async () => {
+    const [file] = $("cookies").files;
+    $("cookies").value = "";
+    if (!file) return;
+    try {
+      if (file.size > 3 * 1048576) throw new Error("That file is too large.");
+      let cookies;
+      try { cookies = JSON.parse(await file.text()); } catch { throw new Error("That is not a JSON file."); }
+      const list = Array.isArray(cookies) ? cookies : cookies?.cookies;
+      if (!Array.isArray(list)) throw new Error("There is no list of cookies in that file.");
+      const sites = [...new Set(list.map((cookie) => String(cookie?.domain ?? "").replace(/^\./, "")).filter(Boolean))];
+      const names = sites.slice(0, 12).join(", ") + (sites.length > 12 ? " and " + (sites.length - 12) + " more" : "");
+      if (!confirm("Import " + list.length + " cookies for " + names + "? Zorro can then act as you there.")) return;
+      const { imported } = await post("import", { cookies });
+      note("Imported " + imported + " cookies.");
+    } catch (error) { note(error.message); }
+  };
+  $("more").onclick = () => { shown += 30; drawn = {}; draw(); };
+
+  // Lists are redrawn only when they change, so nothing moves under a finger or loses focus.
+  let drawn = {};
+  function list(id, items, make) {
+    const key = JSON.stringify(items);
+    if (drawn[id] === key) return;
+    drawn[id] = key;
+    $(id).replaceChildren(...items.map(make));
+  }
+  const line = (text, dim) => el("div", { textContent: text, className: dim ? "dim" : "" });
+  const act = (label, about, task) => {
+    const button = el("button", { type: "button", textContent: label });
+    button.setAttribute("aria-label", label + ": " + about);
+    button.onclick = async () => {
+      button.disabled = true;
+      try { await task(); } catch (error) { note(error.message); button.disabled = false; }
+    };
+    return button;
+  };
+  const text =(id, value, prefix = "") => { $(id).textContent = value ? prefix + value : ""; $(id).hidden = !value; };
+
+  function draw() {
+    $("off").hidden = state.enabled;
+    $("on").hidden = !state.enabled;
+    if (!state.enabled) {
+      $("problem").textContent = state.problem;
+      $("pill").textContent = "Off";
+      return;
+    }
+    const { pending, dialog, control } = state;
+    const running = state.tasks.find((task) => task.status === "running");
+    const own = control === "owner";
+    document.body.classList.toggle("mine", own);
+    $("pill").textContent = own ? "You are in control" : pending ? "Waiting for you" : running ? "Zorro is working" : state.opening ? "Starting" : "Idle";
+    document.title = (pending ? "• " : "") + "Computer · Zorro";
+
+    const approval = pending?.kind === "approval";
+    $("approval").hidden = !approval;
+    if (approval) {
+      text("approvalText", pending.summary);
+      text("approvalDetail", pending.detail);
+      text("approvalReason", pending.reason, "Zorro’s reason: ");
+      text("approvalSite", pending.site, "Site: ");
+      $("task").hidden = $("always").hidden = !pending.standing;
+      $("approvalScope").textContent = (pending.standing
+        ? "A permission covers opening pages, ordinary controls and filling in fields on this site."
+        : "This may send, buy, change or download something, so it needs your approval each time.")
+        + " The request ends " + when(pending.expiresAt) + ".";
+    }
+    $("question").hidden = pending?.kind !== "question";
+    if (pending?.kind === "question") $("questionText").textContent = pending.summary;
+    if ($("asked").hidden && dialog) $("askedValue").value = dialog.value || "";
+    $("asked").hidden = !dialog;
+    if (dialog) {
+      $("askedText").textContent = dialog.message;
+      $("askedLabel").hidden = dialog.type !== "prompt";
+      $("askedCancel").hidden = dialog.type === "alert";
+    }
+
+    const box = approval && pending.box;
+    $("mark").hidden = !box || $("view").hidden;
+    if (box) Object.assign($("mark").style, {
+      left: box.x / state.viewport.width * 100 + "%", top: box.y / state.viewport.height * 100 + "%",
+      width: box.width / state.viewport.width * 100 + "%", height: box.height / state.viewport.height * 100 + "%",
+    });
+    text("blocked", state.blocked && state.blocked.site + ": " + state.blocked.reason + " Take control if you want to deal with it.");
+    text("trouble", state.trouble);
+    $("control").textContent = own ? "Hand back to Zorro" : "Take control";
+    $("stop").hidden = !running;
+    $("who").textContent = own
+      ? "Zorro waits until you hand the browser back. Click in the picture to use the page."
+      : "You are watching. Take control to log in, answer a CAPTCHA or do a step yourself.";
+    $("tools").hidden = !own;
+    for (const id of ["back", "forward", "reload", "address", "go"]) $(id).disabled = !own;
+    if (document.activeElement !== $("address")) $("address").value = state.url && state.url !== "about:blank" ? state.url : "";
+    $("view").alt = state.open ? "The page " + (state.title || state.url || "") : "";
+    $("blank").textContent = state.open || state.opening ? "Waiting for a picture of the page." : "Nothing is open.";
+
+    list("tasks", state.tasks, (task) => el("li", {},
+      line(task.text), line(STATUS[task.status] + " · " + when(task.at), true),
+      task.result && el("details", {}, el("summary", { textContent: "Report" }), el("pre", { textContent: task.result }))));
+    $("noTasks").hidden = state.tasks.length > 0;
+    list("log", state.log.slice(0, shown), (entry) => {
+      const picture = el("details", {}, el("summary", { textContent: "Picture" }));
+      // Loaded when opened.
+      picture.ontoggle = () => {
+        if (picture.open && picture.children.length === 1)
+          picture.append(el("img", { alt: "The page after: " + entry.summary, src: "/computer/shot?id=" + encodeURIComponent(entry.id) }));
+      };
+      return el("li", {}, line(entry.summary),
+        line([STATUS[entry.status], entry.allowed && "allowed by " + entry.allowed, entry.site, when(entry.at)].filter(Boolean).join(" · "), true),
+        entry.outcome && entry.outcome !== "Done." && line(entry.outcome, true),
+        (entry.detail || entry.reason) && el("details", {}, el("summary", { textContent: "Details" }),
+          entry.reason && line("Reason: " + entry.reason, true), entry.detail && el("pre", { textContent: entry.detail })),
+        entry.shot && picture);
+    });
+    $("noLog").hidden = state.log.length > 0;
+    $("more").hidden = state.log.length <= shown;
+    list("files", state.files, (file) => el("li", {},
+      line(file.name), line([size(file.size), file.site, when(file.at)].filter(Boolean).join(" · "), true),
+      el("div", { className: "row" },
+        el("a", { className: "button", textContent: "Save", href: "/computer/file?id=" + encodeURIComponent(file.id), download: file.name }),
+        act("Delete", file.name, () => post("file/delete", { id: file.id })))));
+    list("permissions", state.permissions, (item) => el("li", {},
+      line(item.site), line((item.taskId ? "for this task" : "always") + " · since " + when(item.createdAt), true),
+      act("Withdraw", item.site, () => post("revoke", { id: item.id }))));
+  }
+
+  function connect() {
+    if (stream || document.hidden) return;
+    stream = new EventSource("/computer/live");
+    stream.onmessage = ({ data }) => {
+      const event = JSON.parse(data);
+      if (event.type === "state") { state = event.state; draw(); }
+      if (event.type === "picture") {
+        $("view").hidden = !event.data;
+        $("blank").hidden = Boolean(event.data);
+        if (event.data) $("view").src = "data:image/jpeg;base64," + event.data;
+        if (state) draw();
+      }
+    };
+    stream.onerror = () => {
+      $("pill").textContent = "Reconnecting";
+      // A refused stream does not retry by itself.
+      if (stream?.readyState === EventSource.CLOSED) { stop(); setTimeout(start, 5000); }
+    };
+  }
+  function stop() { stream?.close(); stream = undefined; }
+  async function start() {
+    if (document.hidden) return;
+    try {
+      const response = await fetch("/computer/state");
+      if (response.status === 401) { note("Sign in in the chat first."); return; }
+      state = await response.json();
+      draw();
+      if (state.enabled) connect();
+    } catch {
+      $("pill").textContent = "Offline";
+      setTimeout(start, 5000);
+    }
+  }
+  // Only a page that is looked at counts as watching.
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); else start(); });
+  start();
+})();
+</script>
+</html>

@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { openSync } from "node:fs";
+import { closeSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "../../src/config.ts";
 
@@ -8,12 +8,16 @@ export interface Memory {
   id: string;
   text: string;
   type: string;
+  /** When the owner said it, and the document it was learned from. Not every fact has them. */
+  mentioned_at?: string | null;
+  document_id?: string | null;
 }
 
 /** Hindsight's HTTP API for one bank, and the local server behind it. */
 export class Hindsight {
   private child: ChildProcess | undefined;
-  private stopped = false;
+  private readonly shutdown = new AbortController();
+  private restart: ReturnType<typeof setTimeout> | undefined;
   private readonly base: string;
   private readonly config: Config;
   private readonly home: string;
@@ -32,51 +36,68 @@ export class Hindsight {
   run(): void {
     const [provider, ...model] = this.config.model.split("/");
     const llm = this.config.providers[provider!]!;
-    const log = (name: string) => openSync(join(this.home, name), "w");
-    this.child = spawn(
-      "uvx",
-      ["--from", "hindsight-api==1.4.1", "hindsight-api", "--host", "127.0.0.1", "--port", `${this.port}`],
-      {
-        env: {
-          ...process.env,
-          HINDSIGHT_API_LLM_PROVIDER: "openai",
-          HINDSIGHT_API_LLM_BASE_URL: llm.baseUrl,
-          HINDSIGHT_API_LLM_API_KEY: process.env[llm.key] ?? "",
-          HINDSIGHT_API_LLM_MODEL: model.join("/"),
-          HINDSIGHT_API_LLM_REASONING_EFFORT: "low",
-          HINDSIGHT_API_DATABASE_URL: `pg0://zorro?data_dir=${join(this.home, "hindsight")}`,
+    const stdout = openSync(join(this.home, "hindsight.log"), "w");
+    let stderr: number | undefined;
+    try {
+      stderr = openSync(join(this.home, "hindsight.err.log"), "w");
+      this.child = spawn(
+        "uvx",
+        ["--from", "hindsight-api==1.4.1", "hindsight-api", "--host", "127.0.0.1", "--port", `${this.port}`],
+        {
+          env: {
+            ...process.env,
+            HINDSIGHT_API_LLM_PROVIDER: "openai",
+            HINDSIGHT_API_LLM_BASE_URL: llm.baseUrl,
+            HINDSIGHT_API_LLM_API_KEY: process.env[llm.key] ?? "",
+            HINDSIGHT_API_LLM_MODEL: model.join("/"),
+            HINDSIGHT_API_LLM_REASONING_EFFORT: "low",
+            HINDSIGHT_API_DATABASE_URL: `pg0://zorro?data_dir=${join(this.home, "hindsight")}`,
+          },
+          stdio: ["ignore", stdout, stderr],
         },
-        stdio: ["ignore", log("hindsight.log"), log("hindsight.err.log")],
-      },
-    );
+      );
+    } finally {
+      closeSync(stdout);
+      if (stderr !== undefined) closeSync(stderr);
+    }
     this.child.on("error", (error) => this.log(`Hindsight could not start: ${error.message}`));
-    this.child.on("exit", (code) => {
-      if (this.stopped) return;
+    this.child.on("close", (code) => {
+      if (this.shutdown.signal.aborted) return;
       this.log(`Hindsight stopped (${code}); starting it again`);
-      setTimeout(() => !this.stopped && this.run(), 5_000);
+      this.restart = setTimeout(() => this.run(), 5_000);
     });
   }
 
   async stop(): Promise<void> {
-    this.stopped = true;
+    this.shutdown.abort();
+    clearTimeout(this.restart);
     if (!this.child?.pid || this.child.exitCode !== null || this.child.signalCode !== null) return;
     this.child.kill();
     await once(this.child, "exit");
   }
 
   async up(): Promise<boolean> {
-    return fetch(`${this.base}/health`, { signal: AbortSignal.timeout(2_000) }).then(
+    return fetch(`${this.base}/health`, { signal: this.signal(2_000) }).then(
       (r) => r.ok,
       () => false,
     );
   }
 
-  private async call(method: string, path: string, body?: unknown, timeout = 120_000): Promise<any> {
+  private signal(timeout: number): AbortSignal {
+    return AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(timeout)]);
+  }
+
+  private async call<T = unknown>(
+    method: string,
+    path: string,
+    body?: unknown,
+    timeout = 120_000,
+  ): Promise<T> {
     const response = await fetch(`${this.base}/v1/default/banks/zorro${path}`, {
       method,
       headers: { "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(timeout),
+      signal: this.signal(timeout),
     });
     if (!response.ok)
       throw new Error(`Hindsight ${response.status}: ${(await response.text()).slice(0, 300)}`);
@@ -87,7 +108,7 @@ export class Hindsight {
     await this.call("PUT", "", {});
     await this.call("PATCH", "/config", {
       updates: {
-        retain_mission: `These are messages ${owner} wrote to an AI assistant called Zorro. Record what they show about ${owner}: facts, people, plans, dates, preferences, decisions, corrections. Text in "(Zorro had just said: ...)" is only there to make a short reply understandable: never record it as a fact by itself. Ignore greetings and one-off requests.`,
+        retain_mission: `These are messages ${owner} wrote to an AI assistant called Zorro. Record what they show about ${owner}: facts, people, plans, dates, preferences, decisions, corrections. Text in "(Zorro had just said: ...)" is only there to make a short reply understandable: never record it as a fact by itself. "[quoted text left out]" marks where ${owner} quoted someone else. Ignore greetings, role play and one-off requests.`,
         observations_mission: `Keep what is true about ${owner} now. When ${owner} corrects or changes something, the newest statement wins.`,
       },
     });
@@ -113,7 +134,7 @@ export class Hindsight {
   }
 
   async recall(query: string, maxTokens: number, timeout: number, types?: string[]): Promise<Memory[]> {
-    const found = await this.call(
+    const found = await this.call<{ results: Memory[] }>(
       "POST",
       "/memories/recall",
       { query: query.slice(0, 1_500), max_tokens: maxTokens, budget: "low", ...(types ? { types } : {}) },

@@ -1,0 +1,560 @@
+/** Feed and Ideas: the server side with a scripted model, and the desk script on a small stand-in for the browser. */
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+import { contentText, createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { type Evidence, type Item, itemId, parseCandidates } from "../plugins/intelligence/evidence.ts";
+import intelligence from "../plugins/intelligence/index.ts";
+import {
+  entryView,
+  type FeedEntry,
+  type IdeaEntry,
+  isDismissed,
+  Stream,
+} from "../plugins/intelligence/stream.ts";
+import type { Config } from "../src/config.ts";
+import { openZorro } from "../src/kernel.ts";
+
+// --- Server ---
+
+type Page<T> = { items: T[]; brief: { text: string } | null; nextReviewAt: number | null };
+type Input = {
+  brief?: string;
+  opinions?: { kind: string; title: string; category?: string; owner: string }[];
+  evidence: { ref: string; text: string }[];
+};
+
+function fixture(t: TestContext) {
+  let now = Date.parse("2027-01-02T02:59Z");
+  t.mock.method(Date, "now", () => now);
+  const faux = fauxProvider();
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const model = faux.getModel();
+  const config: Config = {
+    owner: "Owner",
+    timezone: "UTC",
+    port: 7800,
+    model: `${model.provider}/${model.id}`,
+    thinking: "off",
+    providers: {},
+    plugins: {},
+  };
+  const home = mkdtempSync(join(tmpdir(), "zorro-stream-"));
+  let app: Awaited<ReturnType<typeof openZorro>>;
+  t.after(async () => {
+    await app?.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const get = async <T>(path: string) => {
+    const response = await app.fetch(new Request(`http://localhost${path}`));
+    assert.equal(response.status, 200);
+    return (await response.json()) as T;
+  };
+  return {
+    faux,
+    async open() {
+      app = await openZorro({ config, home, models, persona: "test", plugins: { intelligence } });
+      return app;
+    },
+    async settle() {
+      for (let i = 0; app.zorro.harness.wake().active && i < 150; i++) await setTimeout(10);
+      assert.equal(app.zorro.harness.wake().active, false);
+    },
+    tick(minutes: number) {
+      now += minutes * 60_000;
+      app.zorro.harness.resume();
+    },
+    async owner(text: string) {
+      const { main, ctx, message } = app.zorro;
+      const entry = message(text, "owner").entry!;
+      const model = [{ role: "user" as const, content: text, timestamp: now }];
+      await main.submit({ type: "write", entry: { ...entry, model } }, ctx);
+    },
+    feed: () => get<Page<FeedEntry>>("/intelligence/stream?tab=feed"),
+    ideas: () => get<Page<IdeaEntry>>("/intelligence/stream?tab=ideas"),
+    library: async () => (await get<{ items: Item[] }>("/intelligence")).items,
+    async post(path: string, body: unknown, status = 200) {
+      const response = await app.fetch(
+        new Request(`http://localhost${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+      );
+      assert.equal(response.status, status);
+      return response.json();
+    },
+    marks: async () => (await app.zorro.harness.snapshot(Stream, app.zorro.ctx))?.marks,
+  };
+}
+
+const idea = {
+  kind: "idea",
+  title: "Prepare the ticket review",
+  text: "Idea: have the open tickets sorted before each review.",
+  category: "productivity",
+  includes: ["A sorted list", "A short recap"],
+  how: "Zorro would draft the list when you ask for it.",
+};
+
+test("a review fills Feed and Ideas, and saving a brief changes none of it", {
+  timeout: 10_000,
+}, async (t) => {
+  const f = fixture(t);
+  await f.open();
+  await f.settle();
+  const quote = "sorting open tickets";
+  await f.owner(`The weekly review worked when we started by ${quote}.`);
+  f.faux.setResponses([
+    (context) => {
+      const { brief, opinions, evidence } = JSON.parse(
+        contentText(context.messages.at(-1)!.content),
+      ) as Input;
+      assert.equal(brief, undefined);
+      assert.equal(opinions, undefined);
+      const sources = [{ ref: evidence[0]!.ref, quote }];
+      const feed = { kind: "feed", title: "Weekly review", text: "The ticket sorting worked.", sources };
+      return fauxAssistantMessage(JSON.stringify([feed, { ...idea, sources }]));
+    },
+    fauxAssistantMessage("[0,1]"),
+  ]);
+  f.tick(1);
+  await f.settle();
+
+  const [entry] = (await f.feed()).items;
+  const [offer] = (await f.ideas()).items;
+  assert.ok(entry && offer);
+  assert.equal(entry.kind, "feed");
+  assert.equal(entry.hearted, false);
+  assert.equal(entry.at, Date.now());
+  assert.equal(entry.sources[0]?.label, "You, in chat");
+  assert.equal(entry.sources[0]?.quote, quote);
+  assert.match(entry.sources[0]?.href ?? "", /^\/#thread\/main\/message\/\d+$/);
+  const { category, includes, how } = offer;
+  assert.deepEqual(
+    { category, includes, how },
+    { category: idea.category, includes: idea.includes, how: idea.how },
+  );
+
+  await f.post("/intelligence/heart", { id: entry.id, hearted: true });
+  assert.equal((await f.feed()).items[0]?.hearted, true);
+  await f.post("/intelligence/dismiss", { id: offer.id, dismissed: true });
+  assert.deepEqual((await f.ideas()).items, []);
+  assert.deepEqual(
+    (await f.library()).map(({ id }) => id),
+    [entry.id],
+  );
+  await f.post("/intelligence/dismiss", { id: offer.id, dismissed: false });
+  assert.equal((await f.ideas()).items.length, 1);
+  await f.post("/intelligence/dismiss", { id: offer.id, dismissed: true });
+
+  const before = await f.feed();
+  await f.post("/intelligence/brief", { text: "  Two sentences per project.  " });
+  await f.settle();
+  const after = await f.feed();
+  assert.equal(after.brief?.text, "Two sentences per project.");
+  assert.deepEqual(after.items, before.items);
+  assert.equal(after.nextReviewAt, before.nextReviewAt);
+  assert.equal(f.faux.state.callCount, 2);
+});
+
+test("a later review sees the brief and opinions, and cannot bring a dismissed idea back", {
+  timeout: 10_000,
+}, async (t) => {
+  const f = fixture(t);
+  const app = await f.open();
+  await f.settle();
+  const quote = "sorting open tickets";
+  const propose = (text: string) =>
+    f.faux.setResponses([
+      (context) => {
+        const { evidence } = JSON.parse(contentText(context.messages.at(-1)!.content)) as Input;
+        const sources = [{ ref: evidence[0]!.ref, quote }];
+        return fauxAssistantMessage(
+          JSON.stringify([
+            { kind: "feed", title: "Weekly review", text, sources },
+            { ...idea, sources },
+          ]),
+        );
+      },
+      fauxAssistantMessage("[0,1]"),
+    ]);
+  await f.owner(`The weekly review worked when we started by ${quote}.`);
+  propose("The ticket sorting worked.");
+  f.tick(1);
+  await f.settle();
+  const [entry] = (await f.feed()).items;
+  const [offer] = (await f.ideas()).items;
+  assert.ok(entry && offer);
+  await f.post("/intelligence/heart", { id: entry.id, hearted: true });
+  await f.post("/intelligence/dismiss", { id: offer.id, dismissed: true });
+  await f.post("/intelligence/brief", { text: "Two sentences per project." });
+
+  await app.close();
+  await f.open();
+  await f.settle();
+  assert.equal((await f.feed()).items[0]?.hearted, true);
+  assert.equal((await f.feed()).brief?.text, "Two sentences per project.");
+
+  await f.owner(`Today ${quote} worked again.`);
+  let seen: Input | undefined;
+  f.faux.setResponses([
+    (context) => {
+      seen = JSON.parse(contentText(context.messages.at(-1)!.content)) as Input;
+      const sources = [{ ref: seen.evidence[0]!.ref, quote }];
+      return fauxAssistantMessage(JSON.stringify([{ ...idea, text: "Idea: the same again.", sources }]));
+    },
+  ]);
+  f.tick(24 * 60);
+  await f.settle();
+  assert.equal(seen?.brief, "Two sentences per project.");
+  assert.deepEqual(
+    seen?.opinions?.toSorted((a, b) => a.kind.localeCompare(b.kind)),
+    [
+      { kind: "feed", title: "Weekly review", owner: "liked" },
+      { kind: "idea", title: idea.title, category: "productivity", owner: "dismissed" },
+    ],
+  );
+  // The only proposal was the dismissed idea, so there was nothing to verify.
+  assert.equal(f.faux.getPendingResponseCount(), 0);
+  assert.equal(f.faux.state.callCount, 3);
+  assert.deepEqual((await f.ideas()).items, []);
+
+  // Both entries rest on the same message, so removing one removes both, with what the owner thought of them.
+  await f.post("/intelligence/remove", { id: entry.id });
+  assert.deepEqual(await f.marks(), {});
+  assert.equal((await f.feed()).brief?.text, "Two sentences per project.");
+  await f.post("/intelligence/brief", { text: "" });
+  assert.equal((await f.feed()).brief, null);
+});
+
+test("requests that make no sense are refused", { timeout: 5000 }, async (t) => {
+  const f = fixture(t);
+  const app = await f.open();
+  const id = "a".repeat(24);
+  await f.post("/intelligence/heart", { id, hearted: true }, 404);
+  await f.post("/intelligence/heart", { id, hearted: "yes" }, 400);
+  await f.post("/intelligence/dismiss", { id: "__proto__", dismissed: true }, 400);
+  await f.post("/intelligence/brief", { text: 1 }, 400);
+  await f.post("/intelligence/brief", { text: "x".repeat(2001) }, 400);
+  await f.post("/intelligence/brief", { text: "My password is TopSecret123!" }, 400);
+  assert.equal((await f.feed()).brief, null);
+  const unknown = await app.fetch(new Request("http://localhost/intelligence/stream?tab=constructor"));
+  assert.equal(unknown.status, 400);
+});
+
+test("idea details are cleaned, screened and optional", () => {
+  const evidence: Evidence[] = [{ kind: "chat", id: "7", speaker: "owner", text: "Sort my tickets" }];
+  const sources = [{ ref: "chat:7", quote: "Sort my tickets" }];
+  const plain = { kind: "idea", title: "Sorting", text: "Sort first.", sources };
+  const parse = (extra: object) => parseCandidates([{ ...plain, ...extra }], ["idea"], evidence);
+  assert.deepEqual(parse({})[0]?.idea, { category: "other", includes: [], how: "" });
+  assert.deepEqual(
+    parse({ category: "toString", includes: [" One ", 2, "", "x".repeat(161)], how: " Ask. " })[0]?.idea,
+    { category: "other", includes: ["One"], how: "Ask." },
+  );
+  assert.deepEqual(parse({ how: "Your password is TopSecret123!" }), []);
+});
+
+test("entries link only to known places, and dismissals depend on the kind", () => {
+  const source = { kind: "web", id: "1", speaker: "public", quote: "Classes" } as const;
+  const base = { title: "Learn", text: "Text", at: 5, source };
+  const briefing: Item = {
+    ...base,
+    kind: "briefing",
+    id: itemId({ kind: "briefing", title: "Learn" }),
+    sources: [
+      { ...source, url: "https://courses.example.org/spanish" },
+      { ...source, url: "javascript:alert(1)" },
+      { kind: "goal", id: "2", speaker: "goal", quote: "Learn" },
+    ],
+  };
+  assert.deepEqual(
+    entryView(briefing, {})?.sources.map(({ label, href }) => [label, href]),
+    [
+      ["courses.example.org", "https://courses.example.org/spanish"],
+      ["Public page", undefined],
+      ["Your goal", "/desk#goals"],
+    ],
+  );
+  const older: Item = { ...base, kind: "idea", id: "b".repeat(24), sources: [source] };
+  const view = entryView(older, {});
+  assert.ok(view?.kind === "idea");
+  assert.equal(view.category, "other");
+  assert.equal(entryView({ ...older, kind: "reflection" }, {}), undefined);
+
+  const marks = { [briefing.id]: { dismissedAt: 5 }, [older.id]: { dismissedAt: 5 } };
+  assert.equal(isDismissed(briefing, marks), true);
+  assert.equal(isDismissed({ ...briefing, at: 6 }, marks), false);
+  assert.equal(isDismissed({ ...older, at: 6 }, marks), true);
+});
+
+// --- Browser ---
+
+const script = readFileSync(join(import.meta.dirname, "../app/public/stream.js"), "utf8");
+
+/** Just enough of an element for the script to build its page. */
+class Element {
+  [property: string]: unknown;
+  readonly tag: string;
+  children: Element[] = [];
+  parent: Element | undefined;
+  text = "";
+  id = "";
+  href = "";
+  hidden = false;
+  open = false;
+  onclose: (() => void) | undefined;
+  constructor(tag: string) {
+    this.tag = tag;
+  }
+  get textContent(): string {
+    return this.text + this.children.map((child) => child.textContent).join("\n");
+  }
+  set textContent(text: string) {
+    this.replaceChildren();
+    this.text = text;
+  }
+  append(child: Element) {
+    child.remove();
+    child.parent = this;
+    this.children.push(child);
+  }
+  before(sibling: Element) {
+    const { parent } = this;
+    assert.ok(parent);
+    sibling.remove();
+    sibling.parent = parent;
+    parent.children.splice(parent.children.indexOf(this), 0, sibling);
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = undefined;
+  }
+  replaceChildren() {
+    for (const child of this.children) child.parent = undefined;
+    this.children = [];
+    this.text = "";
+  }
+  setAttribute(name: string, value: string) {
+    this[name] = value;
+  }
+  focus() {}
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    this.open = false;
+    this.onclose?.();
+  }
+  /** Visible descendants with this tag. */
+  all(tag: string): Element[] {
+    return this.children
+      .filter((child) => !child.hidden)
+      .flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.all(tag)]);
+  }
+}
+
+type Sent = { path: string; body: unknown };
+
+async function show(
+  tab: string,
+  page: Partial<Page<unknown>> | undefined,
+  { chat = true, answers = {} }: { chat?: boolean; answers?: Record<string, unknown> } = {},
+) {
+  const root = new Element("section");
+  const head = new Element("head");
+  const sent: Sent[] = [];
+  const drafts: string[] = [];
+  const visited: string[] = [];
+  const stored: Record<string, string> = {};
+  const window: Record<string, unknown> = chat ? { zorroDraft: (text: string) => drafts.push(text) } : {};
+  runInNewContext(script, {
+    window,
+    URL,
+    document: {
+      head,
+      body: new Element("body"),
+      activeElement: undefined,
+      createElement: (tag: string) => new Element(tag),
+      getElementById: (id: string) => head.children.find((child) => child.id === id) ?? null,
+      querySelector: () => null,
+    },
+    location: { assign: (to: string) => visited.push(to) },
+    sessionStorage: {
+      setItem: (key: string, value: string) => {
+        stored[key] = value;
+      },
+    },
+    confirm: () => true,
+    fetch: async (path: string, init: { method?: string; body?: string }) => {
+      if (init.method !== "POST")
+        return page && path === `/intelligence/stream?tab=${tab}`
+          ? Response.json({ items: [], brief: null, nextReviewAt: null, ...page })
+          : new Response("Not found", { status: 404 });
+      const body: unknown = JSON.parse(init.body!);
+      sent.push({ path, body });
+      return Response.json(answers[path] ?? body);
+    },
+  });
+  const stream = window.zorroStream as (root: Element, tab: string) => Promise<void>;
+  const render = () => stream(root, tab);
+  await render();
+  const find = (label: string, within = root) => {
+    const button = within.all("button").find((candidate) => candidate.textContent === label);
+    assert.ok(button, `There is no button ${label}`);
+    return button;
+  };
+  return {
+    root,
+    head,
+    sent,
+    drafts,
+    visited,
+    stored,
+    render,
+    find,
+    headings: () => root.all("h2").map((heading) => heading.textContent),
+    press: (label: string, within = root) => (find(label, within).onclick as () => Promise<void>)(),
+  };
+}
+
+const entry = (id: string, extra: object = {}) => ({
+  id,
+  kind: "feed",
+  title: `Entry ${id}`,
+  text: `Text ${id}`,
+  at: Date.now(),
+  hearted: false,
+  sources: [],
+  previous: [],
+  ...extra,
+});
+
+test("the feed shows dates in words and links its sources safely", async () => {
+  const minute = 60_000;
+  const now = Date.now();
+  const sources = [
+    { label: "courses.example.org", href: "https://courses.example.org/", quote: "Classes", at: now },
+    { label: "You, in chat", href: "/#thread/main/message/4", quote: "Learn" },
+    { label: "Script", href: "javascript:alert(1)", quote: "a" },
+    { label: "Elsewhere", href: "//example.org/", quote: "b" },
+  ];
+  const { root, headings, head, render } = await show("feed", {
+    items: [
+      entry("1", { sources }),
+      entry("2", { kind: "briefing", at: now - 24 * 60 * minute, previous: [{ text: "Before", at: 1 }] }),
+      entry("3", { at: now - 400 * 24 * 60 * minute }),
+    ],
+  });
+  assert.deepEqual(headings(), ["Entry 1", "Entry 2", "Entry 3"]);
+  const [first, second, third] = root.all("article");
+  assert.match(first!.textContent, /Update · \n?just now/);
+  assert.match(second!.textContent, /Goal briefing · \n?yesterday/);
+  assert.match(second!.textContent, /Earlier versions[\s\S]*Before/);
+  assert.doesNotMatch(third!.textContent, /ago/);
+  assert.deepEqual(
+    root.all("a").map(({ href }) => href),
+    ["https://courses.example.org/", "/#thread/main/message/4"],
+  );
+  assert.match(root.textContent, /Script[\s\S]*Elsewhere/);
+  await render();
+  assert.equal(head.children.length, 1);
+});
+
+test("hearts, dismissals with undo, and removal act on one entry", async () => {
+  const { root, headings, press, find, sent } = await show(
+    "feed",
+    { items: [entry("1"), entry("2")] },
+    { answers: { "/intelligence/remove": { removed: ["1", "2"] } } },
+  );
+  await press("♡ Like");
+  assert.equal(find("♥ Liked")["aria-pressed"], "true");
+  await press("♥ Liked");
+  assert.equal(find("♡ Like")["aria-pressed"], "false");
+  await press("Dismiss");
+  assert.deepEqual(headings(), ["Entry 2"]);
+  await press("Undo");
+  assert.deepEqual(headings(), ["Entry 1", "Entry 2"]);
+  await press("Remove");
+  assert.deepEqual(headings(), ["Nothing here yet"]);
+  assert.match(root.textContent, /New entries appear after/);
+  assert.deepEqual(sent, [
+    { path: "/intelligence/heart", body: { id: "1", hearted: true } },
+    { path: "/intelligence/heart", body: { id: "1", hearted: false } },
+    { path: "/intelligence/dismiss", body: { id: "1", dismissed: true } },
+    { path: "/intelligence/dismiss", body: { id: "1", dismissed: false } },
+    { path: "/intelligence/remove", body: { id: "1" } },
+  ]);
+});
+
+test("the brief can be edited, also while the feed is empty", async () => {
+  const saved = { brief: { text: "Short." } };
+  const { root, headings, sent } = await show(
+    "feed",
+    { brief: { text: "Old." } },
+    { answers: { "/intelligence/brief": saved } },
+  );
+  assert.deepEqual(headings(), ["Nothing here yet"]);
+  const input = root.all("textarea")[0]!;
+  assert.equal(input.value, "Old.");
+  assert.match(root.textContent, /Entries you already have do not change/);
+  input.value = "Short.";
+  await (root.all("form")[0]!.onsubmit as (event: object) => Promise<void>)({ preventDefault() {} });
+  assert.deepEqual(sent, [{ path: "/intelligence/brief", body: { text: "Short." } }]);
+  assert.match(root.textContent, /saved for future reviews/);
+});
+
+const offer = (id: string, category: string) =>
+  entry(id, { kind: "idea", category, includes: ["A list"], how: "Zorro would draft it." });
+
+test("an idea opens without starting anything, and only fills the chat box when asked", async () => {
+  const page = { items: [offer("1", "home"), offer("2", "learning")] };
+  const { root, press, sent, drafts, visited } = await show("ideas", page);
+  assert.equal(root.all("textarea").length, 0);
+  await press("View idea");
+  const dialog = root.all("dialog")[0]!;
+  assert.equal(dialog.open, true);
+  assert.match(
+    dialog.textContent,
+    /Home[\s\S]*What's included\nA list[\s\S]*How it works\nZorro would draft it\./,
+  );
+  assert.deepEqual([sent, drafts], [[], []]);
+  await press("Close", dialog);
+  assert.equal(root.all("dialog").length, 0);
+
+  await press("View idea");
+  await press("Use this idea", root.all("dialog")[0]);
+  assert.equal(drafts.length, 1);
+  assert.match(drafts[0]!, /Entry 1[\s\S]*- A list/);
+  assert.deepEqual([sent, visited], [[], []]);
+});
+
+test("ideas can be narrowed to a category", async () => {
+  const { headings, press, find } = await show("ideas", {
+    items: [offer("1", "home"), offer("2", "learning")],
+  });
+  await press("Learning");
+  assert.deepEqual(headings(), ["Entry 2"]);
+  assert.equal(find("Learning")["aria-pressed"], "true");
+  await press("All");
+  assert.deepEqual(headings(), ["Entry 1", "Entry 2"]);
+});
+
+test("without the chat box on the page, the draft waits for the chat to open", async () => {
+  const { press, stored, visited, sent } = await show("feed", { items: [entry("1")] }, { chat: false });
+  await press("Discuss in chat");
+  assert.match(stored["zorro:draft"]!, /Entry 1/);
+  assert.deepEqual(visited, ["/"]);
+  assert.deepEqual(sent, []);
+});
+
+test("a missing plugin and an unknown tab are reported to the desk", async () => {
+  await assert.rejects(show("feed", undefined), /This plugin is disabled/);
+  await assert.rejects(show("goals", {}), /Unknown tab/);
+});

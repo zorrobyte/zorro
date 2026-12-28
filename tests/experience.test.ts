@@ -1,0 +1,425 @@
+/** The app as the owner sees it: the real pages in the installed Chrome. browser-fixture.ts says what is isolated. */
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import {
+  backToChat,
+  bubble,
+  composer,
+  fixture,
+  follow,
+  heading,
+  morePages,
+  options,
+  send,
+  status,
+} from "./browser-fixture.ts";
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+test("the app opens only with the access key, until the owner signs out", options, async (t) => {
+  const { clean, context, openChat, origin, page, signIn } = await fixture(t);
+  await signIn("wrong key");
+  await page.getByText("Invalid access key").waitFor();
+  assert.equal((await context.request.get(`${origin}/threads`)).status(), 401);
+
+  await openChat();
+  assert.equal((await context.request.get(`${origin}/threads`)).status(), 200);
+  const cookie = (await context.cookies()).find(({ name }) => name === "__Host-zorro");
+  assert.deepEqual([cookie?.secure, cookie?.httpOnly], [true, true]);
+
+  await follow(page, "Settings");
+  await heading(page, "Settings");
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByLabel("Access key").waitFor();
+  assert.equal((await context.request.get(`${origin}/threads`)).status(), 401);
+  clean();
+});
+
+test("a message is sent, answered, formatted and kept, and Stop ends a reply", options, async (t) => {
+  const { clean, openChat, page, requests } = await fixture(t, {
+    "shopping list": "Here is **your list**:\n\n- [ ] Milk\n- [ ] Eggs",
+    "long story": async (signal) => {
+      if (!signal.aborted) await once(signal, "abort");
+      return "Once upon a time";
+    },
+    "Still there": "Yes, still here.",
+  });
+  await openChat();
+
+  await composer(page).fill("Write a shopping list");
+  await composer(page).press("Enter");
+  await bubble(page, "owner", "Write a shopping list").waitFor();
+  const answer = bubble(page, "zorro", "your list");
+  await answer.waitFor();
+  assert.equal(await answer.locator("strong").textContent(), "your list");
+  assert.equal(await composer(page).inputValue(), "");
+  assert.match(requests[0]!, /Write a shopping list/);
+
+  const saved = page.waitForResponse((response) => response.url().endsWith("/messages/check"));
+  await answer.getByRole("checkbox", { name: "Eggs" }).check();
+  assert.equal((await saved).status(), 200);
+  await page.reload();
+  await answer.waitFor();
+  assert.equal(await answer.getByRole("checkbox", { name: "Eggs" }).isChecked(), true);
+  assert.equal(await answer.getByRole("checkbox", { name: "Milk" }).isChecked(), false);
+
+  await send(page, "Tell me a long story");
+  await status(page, "Working");
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await status(page, "Idle");
+  await send(page, "Still there?");
+  await bubble(page, "zorro", "Yes, still here.").waitFor();
+  assert.equal(await bubble(page, "zorro", "Once upon a time").count(), 0);
+  clean();
+});
+
+test("attached files reach the model and open from the chat", options, async (t) => {
+  const { clean, openChat, page, requests } = await fixture(t, { "these files": "I read both." });
+  await openChat();
+  const note = "The boat leaves at noon.";
+  await page.getByLabel("Files to attach").setInputFiles([
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from(note) },
+    { name: "dot.png", mimeType: "image/png", buffer: PNG },
+  ]);
+  // The size takes the place of the progress once the server has read the file.
+  for (const [name, size] of [
+    ["notes.txt", note.length],
+    ["dot.png", PNG.length],
+  ] as const)
+    await page.locator("#media-list li", { hasText: name }).getByText(`${size} B`, { exact: true }).waitFor();
+
+  await send(page, "Look at these files");
+  await bubble(page, "zorro", "I read both.").waitFor();
+  assert.equal(await page.locator("#media-list li").count(), 0);
+  assert.match(requests[0]!, /The boat leaves at noon\./);
+  assert.match(requests[0]!, /"type":"image"/);
+
+  const sent = bubble(page, "owner", "Look at these files");
+  await sent.getByRole("img", { name: "dot.png" }).waitFor();
+  await page.waitForFunction("document.querySelector('.media-shown img').naturalWidth === 1");
+  const downloading = page.waitForEvent("download");
+  await sent.getByRole("link", { name: "notes.txt" }).click();
+  const download = await downloading;
+  assert.equal(download.suggestedFilename(), "notes.txt");
+  assert.equal(readFileSync(await download.path(), "utf8"), note);
+
+  await page.reload();
+  await sent.waitFor();
+  assert.equal(await sent.locator("[data-attachment]").count(), 2);
+  clean();
+});
+
+test("threads work side by side, and can be renamed, searched and linked to", options, async (t) => {
+  const finish = Promise.withResolvers<string>();
+  const { clean, context, openChat, origin, page, requests } = await fixture(t, {
+    "Compare ferries": () => finish.promise,
+    "quick question": "Quick answer.",
+  });
+  await openChat();
+  const chats = page.locator("#threads");
+
+  await page.getByRole("button", { name: "New chat", exact: true }).click();
+  await page.waitForURL(/#thread\/\d+$/);
+  await page.getByText("What’s on your mind?").waitFor();
+  await send(page, "Compare ferries");
+  // A chat is named after its first message.
+  await heading(page, "Compare ferries");
+  await status(page, "Working");
+  const thread = new URL(page.url()).hash;
+  const row = chats.locator("li", { has: page.locator(`a[href="${thread}"]`) });
+
+  await chats.getByRole("link", { name: /Main chat/ }).click();
+  await heading(page, "Main chat");
+  await send(page, "A quick question");
+  await bubble(page, "zorro", "Quick answer.").waitFor();
+  assert.equal(await bubble(page, "owner", "Compare ferries").count(), 0);
+  assert.doesNotMatch(requests.find((request) => request.includes("quick question"))!, /Compare ferries/);
+  await row.getByText(/Working…/).waitFor();
+  finish.resolve("The morning ferry is cheaper.");
+  assert.equal(await row.locator(".badge").textContent(), "1");
+
+  await row.getByRole("link").click();
+  await bubble(page, "zorro", "The morning ferry is cheaper.").waitFor();
+  assert.equal(await bubble(page, "owner", "A quick question").count(), 0);
+  await row.locator(".badge").waitFor({ state: "detached" });
+
+  await row.getByRole("button", { name: "Options for Compare ferries" }).click();
+  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("Island trip");
+  await page.getByRole("button", { name: "Save" }).click();
+  await heading(page, "Island trip");
+  await page.goBack();
+  await heading(page, "Main chat");
+  await bubble(page, "zorro", "Quick answer.").waitFor();
+
+  await page.getByRole("searchbox", { name: "Search messages" }).fill("morning cheaper");
+  const hit = page.locator("#results a");
+  await hit.waitFor();
+  assert.match((await hit.textContent()) ?? "", /Zorro in Island trip/);
+  await hit.click();
+  await heading(page, "Island trip");
+  await page.locator("#log .found", { hasText: "The morning ferry is cheaper." }).waitFor();
+
+  const second = await context.newPage();
+  await second.goto(`${origin}/${thread}`);
+  await heading(second, "Island trip");
+  await bubble(second, "zorro", "The morning ferry is cheaper.").waitFor();
+  clean();
+});
+
+test("every page opens from the chat, shows its content and leads back", options, async (t) => {
+  const { clean, openChat, origin, page } = await fixture(t);
+  await openChat();
+  // In the order of the menu. The text only shows once a page's script has run and its own request was answered.
+  const pages = [
+    ["Desk", "Feed", "Nothing here yet"],
+    ["Actions", "Actions", "No approvals waiting"],
+    ["Tasks", "Tasks", "Nothing is scheduled."],
+    ["Files", "Files", "Nothing here yet."],
+    ["Goals", "Goals", "New goal"],
+    ["Knowledge", "What Zorro knows about you", "Long-term memory is offline."],
+    ["Workspace", "Workspace", "Nothing here yet."],
+    ["Computer", "Computer", "The browser is switched off."],
+    ["Connections", "Connections", "restart Zorro."],
+    ["Channels", "Channels", "Not connected in Composio"],
+    ["Preferences", "Preferences", "How it talks and behaves"],
+    ["Settings", "Settings", "Phone alerts"],
+  ] as const;
+  /** Every part starts in the chat, also after one that failed halfway. */
+  const part = (name: string, run: () => Promise<void>) =>
+    t.test(name, async () => {
+      if (new URL(page.url()).pathname !== "/") await page.goto(origin);
+      await composer(page).waitFor();
+      await run();
+    });
+
+  await part("the menu lists these pages, most of them folded away", async () => {
+    const links = await page.locator("#pages a").allTextContents();
+    // Feedback has a test of its own.
+    assert.deepEqual(
+      links.filter((link) => link !== "Feedback"),
+      pages.map(([link]) => link),
+    );
+    const workspace = morePages(page).locator("a", { hasText: "Workspace" });
+    assert.equal(await workspace.isVisible(), false);
+    await morePages(page).locator("summary").click();
+    await workspace.waitFor();
+    await morePages(page).locator("summary").click();
+    await workspace.waitFor({ state: "hidden" });
+  });
+
+  for (const [link, title, content] of pages)
+    await part(link, async () => {
+      await follow(page, link);
+      await heading(page, title);
+      await page.getByText(content).first().waitFor();
+      await backToChat(page);
+    });
+
+  await part("Channels, from the desk", async () => {
+    await follow(page, "Desk");
+    await heading(page, "Feed");
+    await follow(page, "Channels");
+    await heading(page, "Channels");
+    await page.getByRole("switch").first().waitFor();
+    await backToChat(page);
+  });
+
+  await part("on a phone, from the menu", async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tasks = page.locator("#pages").getByRole("link", { name: "Tasks", exact: true });
+    const menu = page.getByRole("button", { name: "Chats and pages" });
+    await tasks.waitFor({ state: "hidden" });
+    await menu.click();
+    await tasks.click();
+    await heading(page, "Tasks");
+    await backToChat(page);
+    await menu.click();
+    await follow(page, "Workspace");
+    await heading(page, "Workspace");
+  });
+  clean();
+});
+
+test("desk tabs load, a new goal and file are kept, and old desk links still work", options, async (t) => {
+  const { clean, openChat, origin, page } = await fixture(t);
+  await openChat();
+  await page.goto(`${origin}/desk`);
+  const tabs = page.getByRole("navigation", { name: "Desk" });
+  const names = await tabs.getByRole("link").allTextContents();
+  assert.deepEqual(names, [
+    "Feed",
+    "Ideas",
+    "Goals",
+    "Actions",
+    "Permissions",
+    "Watches",
+    "Reflections and skills",
+    "Activity",
+    "Settings",
+  ]);
+  for (const name of names) {
+    await tabs.getByRole("link", { name, exact: true }).click();
+    await heading(page, name);
+    await page.locator("#status", { hasText: "Loading…" }).waitFor({ state: "detached" });
+    await page.locator("section > *").first().waitFor();
+    assert.equal(await page.locator("#status").textContent(), "", name);
+  }
+  // Preferences still links to this tab by its old name.
+  await page.goto(`${origin}/desk#memory`);
+  await heading(page, "Reflections and skills");
+
+  await tabs.getByRole("link", { name: "Goals" }).click();
+  await page.getByLabel("Title", { exact: true }).fill("Learn to sail");
+  await page.getByRole("button", { name: "Save" }).click();
+  const goal = page.locator("article h2", { hasText: "Learn to sail" });
+  await goal.waitFor();
+  await page.reload();
+  await goal.waitFor();
+
+  await page.goto(`${origin}/files`);
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.locator("#name").fill("Packing list");
+  await page.getByRole("textbox", { name: "Content" }).fill("- Rope\n- Life jacket");
+  const preview = page.waitForResponse((response) => response.url().includes("/library/view?"));
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Saved.").waitFor();
+  assert.match(await (await preview).text(), /<li[^>]*>Life jacket/);
+
+  // The library was a tab of the desk before it became the Files page.
+  await page.goto(`${origin}/desk#library`);
+  await page.waitForURL(`${origin}/files`);
+  await heading(page, "Files");
+  await page.locator("#list").getByRole("button", { name: "Packing list" }).click();
+  await page.locator("#detail h2", { hasText: "Packing list" }).waitFor();
+  await page.locator("#meta", { hasText: "Markdown" }).waitFor();
+  clean();
+});
+
+test("preferences change how Zorro answers, are kept, and go back to the defaults", options, async (t) => {
+  const { app, asked, clean, openChat, page } = await fixture(t, { "Good morning": "Morning has broken." });
+  const instructions = async () => (await app.zorro.main.agent(app.zorro.ctx)).instructions ?? "";
+  const name = page.getByLabel("Name", { exact: true });
+  const persona = page.getByLabel("Persona", { exact: true });
+  const model = page.getByLabel("Model", { exact: true });
+  const thinking = page.getByLabel("Thinking", { exact: true });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  const reset = page.getByRole("button", { name: "Use defaults" });
+  await openChat();
+  await follow(page, "Preferences");
+  await page.waitForURL(/\/preferences$/);
+  await save.waitFor();
+  assert.deepEqual(
+    [
+      await name.inputValue(),
+      await persona.inputValue(),
+      await model.inputValue(),
+      await thinking.inputValue(),
+    ],
+    ["Zorro", "test", "faux/plain", "off"],
+  );
+  assert.equal(await save.isDisabled(), true, "there is nothing to save yet");
+  assert.equal(await reset.isVisible(), false);
+
+  await name.fill("Nova");
+  await persona.fill("Speak in rhyme.");
+  await model.selectOption("faux/thinker");
+  await thinking.selectOption("high");
+  await save.click();
+  await page.getByText("Saved.", { exact: true }).waitFor();
+  assert.match(await instructions(), /Your name is Nova\..*Speak in rhyme\.$/s);
+
+  await page.reload();
+  // It shows together with the saved values.
+  await reset.waitFor();
+  assert.deepEqual(
+    [
+      await name.inputValue(),
+      await persona.inputValue(),
+      await model.inputValue(),
+      await thinking.inputValue(),
+    ],
+    ["Nova", "Speak in rhyme.", "faux/thinker", "high"],
+  );
+  await backToChat(page);
+  await send(page, "Good morning");
+  await bubble(page, "zorro", "Morning has broken.").waitFor();
+  assert.equal(asked.at(-1), "thinker");
+
+  await follow(page, "Preferences");
+  await reset.waitFor();
+  page.once("dialog", (dialog) => void dialog.accept());
+  await reset.click();
+  await page.getByText("Back to the defaults.", { exact: true }).waitFor();
+  assert.deepEqual([await name.inputValue(), await model.inputValue()], ["Zorro", "faux/plain"]);
+  assert.equal(await reset.isVisible(), false);
+  assert.equal(await instructions(), "test");
+  clean();
+});
+
+test("feedback keeps ratings, commitments, mutes and limits", options, async (t) => {
+  const { app, clean, openChat, page } = await fixture(t);
+  // The menu leaves out pages that nothing serves, so without this the reason would be a missing link.
+  const served = await app.fetch(new Request("http://localhost/feedback", { method: "HEAD" }));
+  assert.equal(served.status, 200, "the proactive plugin serves /feedback");
+  await openChat();
+  const queued = await app.zorro.services.initiative?.enqueue({
+    id: "test:library-books",
+    title: "Library books are due",
+    detail: "Two books go back on Friday.",
+    source: "library desk",
+    requested: true,
+  });
+  assert.equal(queued, true);
+  await bubble(page, "zorro", "Library books are due").waitFor();
+  await follow(page, "Feedback");
+  await page.waitForURL(/\/feedback$/);
+  await heading(page, "Feedback");
+  const saved = page.getByText("Saved.", { exact: true });
+
+  const nudge = page.locator("#nudges > li", { hasText: "Library books are due" });
+  await nudge.getByText("Why did I get this?").click();
+  await nudge.getByText(/You asked for this kind of notice/).waitFor();
+  await nudge.getByRole("button", { name: "Useful", exact: true }).click();
+  const rated = nudge.locator('button[aria-pressed="true"]', { hasText: /^Useful$/ });
+  await rated.waitFor();
+
+  await page.getByText("Add a commitment").click();
+  await page.getByLabel("What is it?").fill("Return the ladder");
+  await page.getByLabel("Who with? (optional)").fill("Ada");
+  await page.getByLabel("What shows it?").fill("I will bring the ladder back.");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  const commitment = page.locator("#commitments > li", { hasText: "Return the ladder" });
+  await commitment.getByText(/With Ada/).waitFor();
+  await commitment.getByText("Evidence", { exact: true }).click();
+  await commitment.getByText("I will bring the ladder back.").waitFor();
+
+  const watches = page.locator("#categories > li", { hasText: "Page watches" });
+  await watches.getByRole("button", { name: "Mute", exact: true }).click();
+  await watches.getByRole("button", { name: "Unmute" }).waitFor();
+
+  await page.reload();
+  await rated.waitFor();
+  await commitment.waitFor();
+  await watches.getByRole("button", { name: "Unmute" }).waitFor();
+
+  await page.getByLabel("Messages a day", { exact: true }).fill("3");
+  await page.getByRole("button", { name: "Save limits" }).click();
+  await saved.waitFor();
+  await page.getByText(/of 3 messages/).waitFor();
+  await commitment.getByRole("button", { name: "Done", exact: true }).click();
+  await page.getByText("No open commitments.").waitFor();
+
+  await page.reload();
+  await page.getByText(/of 3 messages/).waitFor();
+  assert.equal(await page.getByLabel("Messages a day", { exact: true }).inputValue(), "3");
+  await page.getByText("Closed commitments").click();
+  await page.locator("#closed > li", { hasText: "Return the ladder" }).waitFor();
+  await backToChat(page);
+  clean();
+});
