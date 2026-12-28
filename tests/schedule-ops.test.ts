@@ -258,6 +258,25 @@ test("a retry continues after an action with a clear result instead of asking fo
   assert.equal((await zorro.prompts()).length, 1);
 });
 
+test("an unanswered attempt keeps its refusal when the retry finishes after restart", async (t) => {
+  const zorro = fixture(t);
+  await zorro.open();
+  const id = await zorro.add(daily);
+  const rule = { kind: "browser_open", connector: "local", attended: "ask", unattended: "deny" };
+  assert.equal((await zorro.post("/actions/rule", rule)).status, 200);
+  await zorro.run(id, [
+    uses("browser_open", { url: "https://example.com/page", why: "Requested by task." }),
+    failing(),
+  ]);
+  await zorro.reaches("retrying");
+  zorro.faux.setResponses([fauxAssistantMessage("Finished.")]);
+  await zorro.reopenAfter(5_000);
+  await zorro.reaches("blocked");
+  const [run] = (await zorro.first()).runs;
+  assert.equal(run!.attempts, 2);
+  assert.match(run!.error!, /was refused/);
+});
+
 test("an attempt that may have done something is not repeated without the owner", async (t) => {
   const zorro = fixture(t);
   await zorro.open();

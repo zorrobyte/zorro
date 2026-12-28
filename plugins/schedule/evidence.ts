@@ -14,9 +14,7 @@ export type Evidence = {
   changed: boolean;
   /** Something may have been changed, and nothing shows whether it was. */
   unclear: boolean;
-  /** How the last call that was more than a look ended. */
-  last?: "ok" | "refused" | "failed" | "unknown";
-  problem?: string;
+  issue?: Run["issue"];
 };
 
 const nothing = (unclear = false): Evidence => ({
@@ -27,25 +25,28 @@ const nothing = (unclear = false): Evidence => ({
   unclear,
 });
 
+// A later success cannot resolve a different action. Preserve the first reason at the highest severity.
+const priority = { uncertain: 3, blocked: 2, failed: 1 };
+function noteIssue(target: Pick<Evidence, "issue">, issue: NonNullable<Run["issue"]>) {
+  if (!target.issue || priority[issue.outcome] > priority[target.issue.outcome]) target.issue = issue;
+}
+
 function weigh(seen: Evidence, name: string, result: ToolResult) {
   if (result.failed) seen.failedCalls++;
   if (isRead(name)) return;
-  delete seen.problem;
   const { outcome, record } = effectOf(name, result);
+  // Immediate connector reads return app data. A change always has a durable request, even under a standing grant.
+  if (name === "connection_run" && outcome === "done" && !record) return;
   if (outcome === "done" || outcome === "proposed" || outcome === "submitted") {
     seen.changed = true;
-    seen.last = "ok";
     if (outcome !== "done" && record) seen.requests.push(record);
     return;
   }
-  seen.problem = excerpt(result.text);
-  if (outcome === "uncertain") {
-    seen.last = "unknown";
-    seen.unclear = true;
-  } else if (outcome === "failed") {
-    seen.last = "failed";
-    if (!isAsk(name)) seen.unclear = true;
-  } else seen.last = "refused";
+  if (outcome === "uncertain" || (outcome === "failed" && !isAsk(name))) seen.unclear = true;
+  noteIssue(seen, {
+    outcome: outcome === "uncertain" || outcome === "failed" ? outcome : "blocked",
+    error: excerpt(result.text),
+  });
 }
 
 /** Reads the calls between the start of the attempt and its answer, or the end of the chat when there is none. */
@@ -96,23 +97,20 @@ export async function inspectAttempt(
 
   if ([...open.values()].some((name) => !isRead(name))) {
     seen.unclear = true;
-    seen.last = "unknown";
-    seen.problem = "A step has no recorded result.";
+    noteIssue(seen, { outcome: "uncertain", error: "A step has no recorded result." });
   }
   return seen;
 }
 
 /** Adds what one attempt did to the record of its run. */
 export function addEvidence(run: Run, seen: Evidence) {
+  if (seen.issue) noteIssue(run, seen.issue);
   if (seen.calls) run.calls = (run.calls ?? 0) + seen.calls;
   if (seen.failedCalls) run.failedCalls = (run.failedCalls ?? 0) + seen.failedCalls;
   if (seen.requests.length) run.requests = [...(run.requests ?? []), ...seen.requests].slice(-MAX_REQUESTS);
 }
 
 /** How a run that ended with an answer went. An answer alone does not mean that the work succeeded. */
-export function verdict(run: Run, seen: Evidence): Outcome {
-  if (seen.last === "unknown") return "uncertain";
-  if (seen.last === "failed") return "failed";
-  if (seen.last === "refused") return "blocked";
-  return run.requests?.length ? "submitted" : "done";
+export function verdict(run: Run): Outcome {
+  return run.issue?.outcome ?? (run.requests?.length ? "submitted" : "done");
 }

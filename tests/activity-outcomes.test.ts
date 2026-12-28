@@ -216,6 +216,23 @@ test("a cloud read is done, and a call the owner's rules refuse is blocked", opt
   assert.deepEqual(calls, ["GMAIL_FETCH_EMAILS"]);
 });
 
+test("an inbox lookup cannot erase a blocked scheduled email send", options, async (t) => {
+  const { calls, plugin } = composio();
+  const app = await start(
+    t,
+    { connections: plugin },
+    { connections: { userId: "owner-1", toolkits: ["gmail"] } },
+  );
+  await app.ask("/connections/policy", { toolkit: "gmail", changes: "deny" });
+  const send = uses("connection_run", { tool: "GMAIL_SEND_EMAIL", arguments: { body: "Simulated" } });
+  const read = uses("connection_run", { tool: "GMAIL_FETCH_EMAILS", arguments: {} });
+  const run = await app.run("blocked", send, read, fauxAssistantMessage("All done."));
+  assert.deepEqual([run.calls, run.failedCalls], [2, 1]);
+  assert.match(run.error!, /permissions at \/connections do not allow this/);
+  assert.equal((await app.latest()).outcome, "done", "the lookup itself succeeded");
+  assert.deepEqual(calls, ["GMAIL_FETCH_EMAILS"], "the denied tool never ran");
+});
+
 test("a local action is proposed, submitted or blocked, as the owner's rules say", options, async (t) => {
   const actions = createActionsPlugin({
     available: () => true,

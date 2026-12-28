@@ -10,7 +10,7 @@ export type Outcome =
   | "submitted"
   /** Answered, but the owner's rules refused the action. */
   | "blocked"
-  /** Answered, but its last action failed; or it failed while the job was paused. */
+  /** An action failed, or the job failed while paused. */
   | "failed"
   /** It may have changed something before it broke off, so it is not repeated without the owner. */
   | "uncertain"
@@ -99,6 +99,8 @@ export type Run = {
   calls?: number;
   failedCalls?: number;
   requests?: Request[];
+  /** Most consequential unresolved action across attempts. Folded into outcome and error when the run ends. */
+  issue?: { outcome: "blocked" | "failed" | "uncertain"; error: string };
 };
 export type Change = {
   id: string;
@@ -184,6 +186,7 @@ export function endRun(
   const run = runOf(log, job, now, start);
   run.outcome = outcome;
   run.endedAt = now;
+  delete run.issue;
   delete run.error;
   if (note.reply) run.reply = excerpt(note.reply);
   if (note.error) run.error = excerpt(note.error);

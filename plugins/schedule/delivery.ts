@@ -157,9 +157,9 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
               const answer = last?.answer;
               const entry = answer === undefined ? undefined : await tx.entry(answer);
               const reply = entry && toMessage(entry)?.text;
-              return settle(verdict(record, seen), {
+              return settle(verdict(record), {
                 ...(reply ? { reply } : {}),
-                ...(seen.problem ? { error: seen.problem } : {}),
+                ...(record.issue ? { error: record.issue.error } : {}),
               });
             }
             const error = failure(last);

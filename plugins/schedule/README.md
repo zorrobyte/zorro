@@ -52,13 +52,13 @@ The last 500 runs and 300 changes are kept. Jobs saved by earlier versions need 
 |---|---|
 | `done` | Zorro answered, and no action it took was refused, failed or left waiting |
 | `submitted` | Zorro answered, but something it asked for waits for approval or still runs. `requests` says where its outcome is recorded |
-| `blocked` | Zorro answered, but the owner's rules refused its last action |
-| `failed` | Zorro answered, but its last action failed. Also a run that failed while the task was paused |
+| `blocked` | At least one action was refused |
+| `failed` | An action failed, or the run failed while the task was paused |
 | `uncertain` | It broke off after an action without a clear result, so the action may have happened |
 | `exhausted` | Every allowed attempt failed |
 | `stopped`, `cancelled` | The owner stopped it, or changed the task before it ended |
 
-The outcome comes from the recorded tool results, not from what Zorro says. A failed look-up does not count as a failed action.
+Recorded tool results determine the outcome across attempts. An unresolved action takes precedence over a refusal, which takes precedence over a failure. A later lookup or successful step cannot erase an earlier problem. The activity list shows the individual results.
 
 After `blocked`, `failed`, `uncertain` or `exhausted`, a one-time task stays in the list until it is retried, edited or deleted. A repeating task goes on with its next time, until `maxFailedRuns` runs in a row went wrong. Then it waits for the owner to retry or resume it.
 
