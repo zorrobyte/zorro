@@ -162,10 +162,17 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
               : "Its scheduled time came.";
           const from = Number((await tx.latestEntryId(main.id)) ?? 0);
           const wait = sleep(undefined, true);
+          const text = prompt(job, now, requested, late);
+          // The id tells other plugins whose work this is, also once the attempt has ended or the job is gone.
+          const data = { text, source: "schedule", at: Date.now(), job: job.id };
           const id = await main.admit(tx, {
             ...(resume
               ? { type: "continue" }
-              : { ...zorro.message(prompt(job, now, requested, late), "schedule"), whenBusy: "reject" }),
+              : {
+                  ...zorro.message(text, "schedule"),
+                  entry: { kind: "zorro.message", data },
+                  whenBusy: "reject",
+                }),
             notify: { taskId: task.id, key: wait.key },
           });
           const record = runOf(log, job, now, { manual: requested, reason });

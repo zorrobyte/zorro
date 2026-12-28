@@ -108,6 +108,16 @@
   </form>
 </dialog>
 
+<dialog id="scopes" aria-labelledby="scopes-title">
+  <h2 id="scopes-title">App permissions</h2>
+  <p class="dim">This task follows your rules for each app. Here you can make it stricter, or let it read for a while where you are otherwise asked. What you deny for an app stays denied. A rule that asks or denies stays until you reset it; one that allows ends after its days, or when the task or the account changes.</p>
+  <p id="scopes-note" role="status"></p>
+  <div id="scopes-list"></div>
+  <details id="scopes-history" hidden><summary>History</summary><ul class="lines"></ul></details>
+  <p><a href="/connections">All connections and requests</a></p>
+  <div class="row"><button id="scopes-reset" type="button" class="warn">Reset all</button><button id="scopes-close" type="button" class="main">Close</button></div>
+</dialog>
+
 <dialog id="ask" aria-labelledby="ask-text">
   <p id="ask-text"></p>
   <div class="row"><button id="ask-no" type="button">Keep it</button><button id="ask-yes" type="button" class="main">Delete</button></div>
@@ -247,6 +257,7 @@
         state === "running" ? "" : button(id + ":edit", "Edit", () => edit(task)),
         task.paused || (task.held && task.cron) ? button(id + ":pause", "Resume", post("resume", "Resumed."))
           : task.held ? "" : button(id + ":pause", "Pause", post("pause", "Paused.")),
+        button(id + ":scopes", "App permissions", () => openScopes(id)),
         button(id + ":delete", "Delete", () => remove(task), "warn")));
   }
 
@@ -374,6 +385,98 @@
   }
   $("ask-no").onclick = () => $("ask").close();
   $("ask-yes").onclick = () => { $("ask").close(); act("/tasks/delete", { id: doomed.id }, "Deleted."); };
+
+  // What this task may do in connected apps. The connections plugin keeps and checks it; it can be off.
+  const MODES = { allow: "Allow", ask: "Ask me", deny: "Deny", none: "None" };
+  const WHAT = { reads: "Reading", changes: "Changing anything", everything: "Everything" };
+  const DECIDED = { allowed: "Ran at once", asked: "Asked you", refused: "Refused", granted: "Approved by your permission" };
+  const appName = (toolkit) => toolkit === "*" ? "Every app" : toolkit;
+  let scoped;
+  const scopesNote = (text, bad) => { $("scopes-note").textContent = text; $("scopes-note").className = bad ? "bad" : "dim"; };
+  async function changeScopes(path, body, done) {
+    for (const control of $("scopes").querySelectorAll("button, select, input")) control.disabled = true;
+    try {
+      await call(path, body);
+      await drawScopes();
+      scopesNote(done);
+    } catch (error) {
+      // Draw it again: a choice that was not saved must not stay on the page.
+      await drawScopes().catch(() => {});
+      scopesNote(error.message, true);
+    }
+    for (const control of $("scopes").querySelectorAll("button, select, input")) control.disabled = false;
+  }
+  function scopeSelect(label, toolkit, what, chosen, modes) {
+    const select = el("select", {}, el("option", { value: "", textContent: "As for the app" }),
+      ...modes.map((mode) => el("option", { value: mode, textContent: mode === "allow" ? "Allow for 30 days" : MODES[mode] })));
+    select.value = chosen ?? "";
+    select.onchange = () => changeScopes("/connections/scopes", { task: scoped.id, version: scoped.version, toolkit, what,
+      mode: select.value || null, ...(select.value === "allow" ? { days: 30 } : {}) }, "Saved.");
+    return el("label", {}, label, select);
+  }
+  function appCard({ toolkit, settings, inherited }) {
+    const lines = settings.flatMap((row) => {
+      const rule = scoped.rules.find((entry) => entry.toolkit === toolkit && entry.what === row.what);
+      const kinds = row.what === "changes" ? ["ask", "deny"] : ["allow", "ask", "deny"];
+      const lapsed = rule && rule.state !== "active" ? " Your rule for the task no longer applies: " + rule.state + "." : "";
+      const ends = rule?.expiresAt && !lapsed ? " Until " + when(rule.expiresAt) + "." : "";
+      return [
+        Object.hasOwn(WHAT, row.what) ? scopeSelect(WHAT[row.what], toolkit, row.what, row.task, kinds)
+          : el("div", { className: "top" }, el("p", { textContent: row.what + ": " + MODES[row.task] }),
+            el("button", { type: "button", textContent: "Reset", onclick: () => changeScopes("/connections/scopes", { task: scoped.id, toolkit, what: row.what, mode: null }, "Reset.") })),
+        el("p", { className: "dim", textContent: "Now: " + MODES[row.effective] + ". " + row.why + "." + ends + lapsed }),
+      ];
+    });
+    const own = inherited.length ? el("p", { className: "dim", textContent: "Your rules for single tools: "
+      + inherited.map(({ tool, mode }) => tool + " " + MODES[mode].toLowerCase()).join(", ") + "." }) : "";
+    const name = el("input", { ariaLabel: "Tool name in " + toolkit, placeholder: "Tool name", autocomplete: "off", spellcheck: false });
+    const mode = el("select", { ariaLabel: "Rule for that tool" }, ...["ask", "deny", "allow"].map((value) =>
+      el("option", { value, textContent: value === "allow" ? "Allow reading for 30 days" : MODES[value] })));
+    const add = el("button", { type: "button", textContent: "Add", onclick: () => name.value.trim()
+      ? changeScopes("/connections/scopes", { task: scoped.id, version: scoped.version, toolkit, what: name.value.trim(), mode: mode.value,
+        ...(mode.value === "allow" ? { days: 30 } : {}) }, "Saved.")
+      : scopesNote("Enter the name of a tool.", true) });
+    return el("div", { className: "card" }, el("h3", { textContent: toolkit }), ...lines, own,
+      el("details", {}, el("summary", { textContent: "Rule for one tool" }), name, mode, el("div", { className: "row" }, add)));
+  }
+  function grantCard(grant) {
+    return el("div", { className: "card" }, el("h3", { textContent: grant.slug + ", exactly this request" }),
+      el("p", { className: "dim", textContent: "Used " + grant.uses + " of " + grant.maxUses + ", until " + when(grant.expiresAt)
+        + (grant.state === "active" ? "." : ". No longer applies: " + (grant.state === "uncertain" ? "its last outcome is unknown" : grant.state) + ".") }),
+      el("details", {}, el("summary", { textContent: "Arguments" }), el("p", { className: "pre", textContent: JSON.stringify(JSON.parse(grant.payload), null, 2) })),
+      grant.state === "active" ? el("button", { type: "button", textContent: "Revoke", onclick: () => changeScopes("/connections/scopes/revoke", { grant: grant.id }, "Revoked.") }) : "");
+  }
+  async function drawScopes() {
+    const { tasks, changes, decisions } = await call("/connections/scopes?task=" + encodeURIComponent(scoped.id));
+    scoped = tasks[0];
+    $("scopes-title").textContent = "App permissions for “" + scoped.title + "”";
+    const every = (what) => scoped.rules.find((rule) => rule.toolkit === "*" && rule.what === what)?.mode;
+    $("scopes-list").replaceChildren(
+      el("div", { className: "card" }, el("h3", { textContent: "Every app without a rule below" }),
+        scopeSelect("Reading", "*", "reads", every("reads"), ["ask", "deny"]),
+        scopeSelect("Changing anything", "*", "changes", every("changes"), ["ask", "deny"])),
+      ...scoped.apps.map(appCard), ...scoped.grants.map(grantCard));
+    const events = [
+      ...changes.map((entry) => ({ at: entry.at, text: "You changed " + appName(entry.toolkit) + ", " + (WHAT[entry.what] ?? entry.what) + ": "
+        + (MODES[entry.from] ?? entry.from) + " → " + (entry.to === "none" ? "reset" : MODES[entry.to]) + (entry.revoked ? ". Requests withdrawn: " + entry.revoked : "") })),
+      ...decisions.map((entry) => ({ at: entry.at, text: entry.tool + ": " + DECIDED[entry.outcome] + ". " + entry.why })),
+    ].sort((a, b) => b.at - a.at).slice(0, 50);
+    $("scopes-history").hidden = events.length === 0;
+    $("scopes-history").querySelector("ul").replaceChildren(...events.map(({ at, text }) => el("li", { className: "dim", textContent: when(at) + " · " + text })));
+    $("scopes-reset").hidden = !scoped.rules.length && !scoped.grants.some((grant) => grant.state !== "revoked");
+  }
+  async function openScopes(id) {
+    scoped = { id };
+    try {
+      await drawScopes();
+    } catch (error) {
+      return note(error.message === "Something went wrong." ? "Connected apps are not available." : error.message, true);
+    }
+    scopesNote("");
+    $("scopes").showModal();
+  }
+  $("scopes-reset").onclick = () => changeScopes("/connections/scopes/reset", { task: scoped.id }, "Reset. Your rules for each app apply.");
+  $("scopes-close").onclick = () => $("scopes").close();
 
   const later = (error) => note(error.message, true);
   const idle = () => !document.hidden && !busy && !document.querySelector("dialog[open]");

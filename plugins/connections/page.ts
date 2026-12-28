@@ -163,10 +163,22 @@ const SCRIPT = `
       el("h3", { textContent: request.name }),
       el("div", { className: "dim", textContent: request.slug + " · " + request.toolkit + (request.account ? " · account " + request.account : "") }),
       el("div", { className: "dim", textContent: pending ? "Expires " + when(request.expiresAt) : (RESULTS[request.status] || request.status) + " · " + when(request.updatedAt) }));
+    const from = request.task ? "From the task “" + request.task.title + "”" : request.source === "owner" ? "From your message"
+      : request.source ? "Not from a message of yours: " + request.source : "";
+    const facts = [from, request.grantId ? "Approved by your permission for this exact request" : request.why].filter(Boolean);
+    if (facts.length) row.append(el("div", { className: "dim", textContent: facts.join(" · ") }));
     if (request.error) row.append(el("div", { textContent: request.error }));
+    // Decides nothing about this request. It is about the next runs of the task.
+    const again = request.task && request.task.repeats && !request.grantId && ["pending", "succeeded"].includes(request.status)
+      ? [button("Allow in later runs", false, async () => {
+        if (!confirm("Let “" + request.task.title + "” make exactly this request again without asking? Once in each run, at most 30 times in the next 30 days. This does not approve the request shown here.")) return;
+        await call("/connections/scopes/grant", { request: request.id, digest: request.digest, days: 30, uses: 30 });
+        note("Saved. It is listed under Task permissions.");
+      })] : [];
     if (!pending) {
       row.append(el("details", {}, el("summary", { textContent: "Details" }), payload,
-        ...(request.result ? [el("pre", { textContent: request.result })] : [])));
+        ...(request.result ? [el("pre", { textContent: request.result })] : []),
+        ...(again.length ? [el("div", { className: "row" }, ...again)] : [])));
       return row;
     }
     const decide = (decision) => async () => {
@@ -174,10 +186,57 @@ const SCRIPT = `
       note(decision === "approve" ? "Approved." : "Denied.");
     };
     row.append(payload, el("div", { className: "row" },
-      button("Approve", true, decide("approve")), button("Deny", false, decide("deny"))));
+      button("Approve", true, decide("approve")), button("Deny", false, decide("deny")), ...again));
     return row;
   }
+  const appOf = (toolkit) => toolkit === "*" ? "Every app" : nameOf(toolkit);
+  const whatOf = (what) => SETTINGS[what] ? SETTINGS[what][0] : what;
+  const lapses = (entry) => entry.state === "active" ? (entry.expiresAt ? "until " + when(entry.expiresAt) : "until you reset it") : "no longer in force: " + entry.state;
+  function taskRow(task) {
+    const row = el("li", {}, el("h3", { textContent: task.title }));
+    if (task.gone) row.append(el("div", { className: "dim", textContent: "This task is gone. Its rules still cover work it left behind." }));
+    for (const rule of task.rules)
+      row.append(el("div", { className: "app" },
+        el("div", {}, appOf(rule.toolkit) + " · " + whatOf(rule.what) + ": " + MODES[rule.mode],
+          el("div", { className: "dim", textContent: lapses(rule) + (rule.current || task.gone ? "" : " · set before the task was edited") })),
+        button("Reset", false, async () => {
+          await call("/connections/scopes", { task: task.id, toolkit: rule.toolkit, what: rule.what, mode: null });
+          note("Reset. The app’s own rule applies again.");
+        })));
+    for (const grant of task.grants)
+      row.append(el("div", { className: "app" },
+        el("div", {}, grant.slug + ", exactly this request",
+          el("div", { className: "dim", textContent: "Used " + grant.uses + " of " + grant.maxUses + " · " + (grant.state === "uncertain" ? "stopped after an unknown outcome" : lapses(grant)) }),
+          el("details", {}, el("summary", { textContent: "Arguments" }), el("pre", { textContent: JSON.stringify(JSON.parse(grant.payload), null, 2) }))),
+        ...(grant.state === "active" ? [button("Revoke", false, async () => {
+          await call("/connections/scopes/revoke", { grant: grant.id });
+          note("Revoked.");
+        })] : [])));
+    row.append(el("div", { className: "row" }, button("Reset this task", false, async () => {
+      if (!confirm("Reset every rule and permission of “" + task.title + "”?")) return;
+      await call("/connections/scopes/reset", { task: task.id });
+      note("Reset.");
+    })));
+    return row;
+  }
+  const OUTCOMES = { allowed: "Ran at once", asked: "Asked you", refused: "Refused", granted: "Approved by your permission" };
+  const decisionRow = (entry) => el("li", {}, (entry.title || "Untraced work") + " · " + entry.tool + ": " + OUTCOMES[entry.outcome],
+    el("div", { className: "dim", textContent: when(entry.at) + " · " + entry.why }));
+  const scopeChangeRow = (change) => el("li", {},
+    change.title + " · " + (change.what === "everything" ? "All task permissions reset: " + change.from
+      : appOf(change.toolkit) + " · " + whatOf(change.what) + ": " + (MODES[change.from] || change.from) + " → " + (change.to === "none" ? "Reset" : MODES[change.to])),
+    el("div", { className: "dim", textContent: when(change.at) + (change.revoked ? " · requests withdrawn: " + change.revoked : "") }));
+  function drawScopes({ tasks, changes, decisions }) {
+    $("tasks").replaceChildren(...tasks.map(taskRow));
+    $("tasks-none").hidden = tasks.length > 0;
+    $("tasks-reset").hidden = tasks.length === 0;
+    $("decisions").replaceChildren(...decisions.slice(0, 50).map(decisionRow));
+    $("decided").hidden = decisions.length === 0;
+    $("scope-changes").replaceChildren(...changes.slice(0, 50).map(scopeChangeRow));
+    $("scope-changed").hidden = changes.length === 0;
+  }
   function draw() {
+    if (state.scopes) drawScopes(state.scopes);
     $("warning").hidden = !state.warning;
     $("warning").textContent = state.warning || "";
     $("apps").replaceChildren(...state.apps.map(appRow));
@@ -208,7 +267,11 @@ const SCRIPT = `
     else note("That request is no longer listed.");
   }
   let loading;
-  const refresh = () => (loading ??= call("/connections/state").then((next) => {
+  const load = async () => {
+    const [next, scopes] = await Promise.all([call("/connections/state"), call("/connections/scopes").catch(() => undefined)]);
+    return { ...next, scopes };
+  };
+  const refresh = () => (loading ??= load().then((next) => {
     // Redrawing an unchanged page could swallow a tap or close what is being read.
     const text = JSON.stringify(next);
     if (text === shown) return;
@@ -221,6 +284,11 @@ const SCRIPT = `
     if (!tool) throw new Error("Enter the name of a tool, such as GMAIL_FETCH_EMAILS.");
     await permit({ toolkit: $("exception-app").value, tool, mode: $("exception-mode").value });
     $("exception-tool").value = "";
+  }));
+  $("tasks-reset").append(button("Reset all tasks", false, async () => {
+    if (!confirm("Reset every rule and permission of every task? The apps’ own rules stay.")) return;
+    await call("/connections/scopes/reset", { all: true });
+    note("Every task permission is reset.");
   }));
   addEventListener("hashchange", () => { if (state) draw(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
@@ -252,6 +320,13 @@ export const PAGE = `<!doctype html>
     <label><span>Rule</span><select id="exception-mode"><option value="ask">Ask me</option><option value="deny">Deny</option><option value="allow">Allow, for reading only</option></select></label>
     <div id="exception-add" class="row"></div>
   </details>
+  <h2>Task permissions</h2>
+  <p class="dim">A scheduled task follows the rules above, and can have its own on top. They never loosen what you deny here. Set them at <a href="/tasks">Tasks</a>, under App permissions.</p>
+  <p id="tasks-none" class="dim">No task has its own.</p>
+  <ul id="tasks"></ul>
+  <div id="tasks-reset" class="row" hidden></div>
+  <details id="decided" hidden><summary>What was decided for tasks</summary><ul id="decisions"></ul></details>
+  <details id="scope-changed" hidden><summary>Changes to task permissions</summary><ul id="scope-changes"></ul></details>
   <section id="changed" hidden><h2>Permission changes</h2><ul id="changes"></ul></section>
   <section id="history" hidden><h2>Earlier requests</h2><ul id="past"></ul></section>
 </main>
