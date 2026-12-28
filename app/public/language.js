@@ -155,6 +155,12 @@
     "chat.message.delete": ["Delete message", "Eliminar mensaje", "Supprimer le message"],
     "chat.branch": ["Continue in side chat", "Continuar en un chat secundario", "Continuer dans une discussion secondaire"],
     "chat.branch.opening": ["Opening a side chat…", "Abriendo un chat secundario…", "Ouverture d’une discussion secondaire…"],
+    "chat.send.unsure": [
+      "Send unconfirmed. Check the chat before retrying.",
+      "No se ha confirmado el envío. Revisa el chat antes de volver a intentarlo.",
+      "Envoi non confirmé. Vérifiez la discussion avant de réessayer.",
+    ],
+    "chat.send.dismiss": ["Dismiss send warning", "Cerrar el aviso de envío", "Masquer l’avertissement d’envoi"],
     "chat.branch.unsure": [
       "Couldn’t confirm the side chat. Check the chat list before trying again.",
       "No se ha podido confirmar el chat secundario. Mira la lista de chats antes de intentarlo de nuevo.",

@@ -190,6 +190,9 @@
   #latest { align-self: center; margin: -52px 0 8px; font-size: 14px; border: 1px solid var(--line); background: var(--bg); z-index: 1; }
   #waiting { align-self: center; padding: 6px 14px; font-size: 14px; }
   #reply-lost { align-self: center; padding: 6px 16px; font-size: 14px; color: var(--dim); }
+  #send-warning { display: flex; align-items: center; gap: 8px; align-self: center; padding: 0 16px;
+    font-size: 14px; color: var(--bad); }
+  #send-warning button { flex: none; width: 44px; height: 44px; padding: 0; }
   #replying { display: flex; align-items: center; gap: 8px; max-width: 732px; width: 100%; margin: 0 auto; padding: 0 16px; }
   #replying .quote { flex: 1; min-width: 0; margin: 0; }
   form { display: flex; gap: 8px; width: 100%; }
@@ -319,6 +322,10 @@
   <button type="button" id="latest" class="plain" data-t="chat.latest" hidden>↓ Latest</button>
   <section id="approval-cards" data-t-aria-label="chat.approvals" aria-label="Waiting for your approval" hidden></section>
   <a id="waiting" href="/desk#actions" hidden></a>
+  <div id="send-warning" hidden>
+    <span role="status" data-t="chat.send.unsure">Send unconfirmed. Check the chat before retrying.</span>
+    <button type="button" class="plain" id="dismiss-send-warning" data-t-aria-label="chat.send.dismiss" aria-label="Dismiss send warning">✕</button>
+  </div>
   <div id="reply-lost" role="status" data-t="chat.reply.lost" hidden>The original message is unavailable. Your draft is now a new message.</div>
   <div id="replying" hidden><span class="quote" role="status"></span><button type="button" class="plain icon" data-t-aria-label="chat.reply.cancel" aria-label="Cancel reply">✕</button><button type="button" class="plain" id="retry-reply" data-t="action.retry" hidden>Try again</button></div>
   <form id="form">
@@ -355,9 +362,10 @@
   const drafts = new Map(), replyIds = new Map(); // keep only a reference to the original, never a copy of its text
   let preview, lookingUp, lookupFailed = false;
   /**
-   * Messages of all chats that the server has not confirmed, the newest first: { id, message, draft }. `message`
+   * Messages of all chats that the server has not confirmed, the newest first: { id, message, draft, warn }. `message`
    * is what was posted, so the same id only ever goes with the same words, chat, reply and files. `draft` is "sent" while
    * its words are on their way, "back" once they are in the message box again, and missing if they are not from there.
+   * Set `warn` to false after a definite refusal or dismissal. This keeps the id for a safe retry.
    * They are stored with the drafts, under a name that no chat has as its id.
    */
   const UNSURE = "unsure", MOST_UNSURE = 10, UNSURE_ROOM = 200_000;
@@ -939,6 +947,7 @@
   const attached = () => [...(globalThis.zorroAttachments ?? [])];
   /** The button stops or sends. With nothing to stop or send it is hidden. */
   function button() {
+    showSendWarning();
     const nothing = !text.value.trim() && !attached().length, stop = busy && nothing && !isChannel();
     go.textContent = go.title = stop ? word("chat.stop", "Stop") : word("chat.send", "Send");
     go.className = stop ? "stop" : "";
@@ -1023,8 +1032,20 @@
 
   // ---- Messages the server has not confirmed. Nothing here sends one: only the owner does. ----
 
-  const UNCONFIRMED = "Send unconfirmed. Check the chat before retrying.";
+  const UNCONFIRMED = Symbol("unconfirmed");
   const chatOf = (sent) => sent.message.thread ?? "main";
+  // Live agent updates, including an idle event on reconnect, are not receipts for a send.
+  const warnsHere = (sent) => sent !== leaving && sent.warn !== false && inBox(chatOf(sent));
+  function showSendWarning() {
+    const warning = $("send-warning");
+    if (warning) warning.hidden = !unsure.some(warnsHere);
+  }
+  if ($("dismiss-send-warning")) $("dismiss-send-warning").onclick = () => {
+    for (const sent of unsure) if (warnsHere(sent)) sent.warn = false;
+    saveDrafts();
+    showSendWarning();
+    text.focus();
+  };
   const draftOf = (id) => (inBox(id) ? text.value : drafts.get(id)) ?? "";
   /** What a draft has besides these words, or undefined when it does not begin with them. */
   const besides = (draft, words) =>
@@ -1056,6 +1077,7 @@
   function forget(sent) {
     unsure = unsure.filter((other) => other !== sent);
     saveDrafts();
+    showSendWarning();
   }
   /** Asks about those of the open chat. What did arrive leaves the message box, with its files and its reply. */
   async function checkUnsure() {
@@ -1078,12 +1100,11 @@
       }
       if (attachments) announce("zorro-sent", { attachments });
       if (id !== thread) continue;
-      if (state.textContent === UNCONFIRMED) say("");
       button();
     }
   }
   /**
-   * Sends a message to the open chat. Returns what went wrong, or nothing. The same message sent again keeps its id, and
+   * Sends a message to the open chat. Returns true on confirmation. The same message sent again keeps its id, and
    * is not posted when the server has it already. With `draft`, the words are from the message box and return to it.
    */
   async function deliver(value, { replyTo, attachments = [], draft } = {}) {
@@ -1114,10 +1135,15 @@
     leaving = undefined;
     if (!problem) forget(sent);
     else {
+      if (problem !== UNCONFIRMED) {
+        sent.warn = false;
+        if (inBox(from)) say(problem, true);
+      }
       if (draft) putBack(sent);
+      else saveDrafts();
       void checkUnsure(); // Perhaps only the answer was lost.
     }
-    return problem;
+    return !problem;
   }
   text.oninput = () => {
     if (isChannel()) return moveWords();
@@ -1144,12 +1170,11 @@
     keepDraft(from, "");
     setReply(undefined);
     button();
-    const problem = await deliver(value, { replyTo, attachments, draft: "sent" });
-    if (!problem) globalThis.dispatchEvent?.(new CustomEvent("zorro-sent", { detail: { attachments } }));
-    else if (inBox(from)) say(problem, true);
+    const confirmed = await deliver(value, { replyTo, attachments, draft: "sent" });
+    if (confirmed) announce("zorro-sent", { attachments });
     pending = go.disabled = false;
     button();
-    if (!problem && from === thread && !atLatest) latest();
+    if (confirmed && from === thread && !atLatest) latest();
     log.scrollTop = log.scrollHeight;
   };
   log.onclick = async ({ target }) => {
@@ -1162,8 +1187,7 @@
     else if (target.closest("[data-choice]") && !pending && !isChannel()) {
       pending = go.disabled = true;
       settleChoices();
-      const problem = await deliver(target.closest("[data-choice]").textContent, { replyTo: id });
-      if (problem && !isChannel()) say(problem, true);
+      await deliver(target.closest("[data-choice]").textContent, { replyTo: id });
       pending = go.disabled = false;
       button();
       settleChoices();

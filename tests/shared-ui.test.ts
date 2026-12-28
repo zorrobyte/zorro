@@ -121,12 +121,14 @@ test("each desktop chat keeps its place and unsent words, also when sending fail
   await sending.getByText("Sending…").waitFor();
   assert.equal(await composer(page).inputValue(), "");
   lost.resolve();
-  await page.locator("#state", { hasText: "Send unconfirmed" }).waitFor();
+  const warning = page.getByText("Send unconfirmed");
+  await warning.waitFor();
   await sending.waitFor({ state: "detached" });
   assert.equal(await composer(page).inputValue(), question, "the words are back");
   assert.equal(await bubble(page, "owner", question).count(), 0);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await bubble(page, "zorro", "There is one at nine.").waitFor();
+  assert.equal(await warning.isVisible(), false);
   assert.equal(await bubble(page, "owner", question).count(), 1);
   await heading(page, question);
 

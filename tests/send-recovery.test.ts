@@ -296,6 +296,68 @@ test(
   },
 );
 
+test(
+  "the warning of a lost send survives unrelated activity and stays in its own chat",
+  options,
+  async (t) => {
+    const {
+      app,
+      box,
+      button,
+      clean,
+      idle,
+      intercept,
+      newChat,
+      page,
+      posted,
+      reload,
+      settled,
+      stored,
+      visit,
+      write,
+    } = await open(t, { "Another device": "Seen elsewhere." });
+    const warning = page.getByText("Send unconfirmed");
+    const { passed } = await intercept(false, "cut off");
+    await write("Pick up the tickets");
+    await passed;
+    await idle();
+    await warning.waitFor();
+    // A different device sends while the owner is checking. Its live and idle events say nothing about our send.
+    await save(app, "/send", { text: "Another device" });
+    await bubble(page, "zorro", "Seen elsewhere.").waitFor();
+    await page.locator('#status[data-state="idle"]').waitFor();
+    assert.ok(await warning.isVisible(), "the other reply cannot confirm this message");
+    await newChat();
+    assert.equal(await warning.isVisible(), false);
+    await visit("main");
+    await warning.waitFor();
+    await page.setViewportSize({ width: 320, height: 640 });
+    assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    await page.getByRole("button", { name: "Dismiss send warning" }).click();
+    assert.equal(await warning.isVisible(), false);
+    assert.equal(await box(), "Pick up the tickets");
+    assert.equal(await reload(), 404);
+    assert.equal(await warning.isVisible(), false, "dismissal lasts across a reload");
+    await button.click();
+    await settled();
+    await idle();
+    assert.deepEqual(posted[1], posted[0], "dismissing keeps the original id for a safe retry");
+    assert.deepEqual(texts(await stored()), ["Another device", "Pick up the tickets"]);
+    clean();
+  },
+);
+
+test("a refused send shows its reason instead of a delivery warning", options, async (t) => {
+  const { box, clean, idle, page, write } = await open(t);
+  await page.route("**/send", (route) => route.fulfill({ status: 409, body: "Please reattach this file." }));
+  await write("Read the quote");
+  await idle();
+  await page.locator("#state.bad", { hasText: "Please reattach this file." }).waitFor();
+  assert.equal(await page.getByText("Send unconfirmed").isVisible(), false);
+  assert.equal(await box(), "Read the quote");
+  clean();
+});
+
 test("when only the answer is lost, the message leaves the box without a reload", options, async (t) => {
   const { box, clean, idle, intercept, page, posted, settled, stored, write } = await open(t);
   for (const [index, answer] of (["cut off", 502] as const).entries()) {
@@ -307,7 +369,7 @@ test("when only the answer is lost, the message leaves the box without a reload"
     await settled();
     await bubble(page, "owner", words).waitFor();
     assert.equal(await box(), "");
-    assert.equal(await page.locator("#state", { hasText: "Send unconfirmed" }).count(), 0);
+    assert.equal(await page.getByText("Send unconfirmed").isVisible(), false);
   }
   assert.equal(posted.length, 2);
   assert.deepEqual(texts(await stored()), ["Message 0", "Message 1"]);
