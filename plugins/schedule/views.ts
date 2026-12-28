@@ -61,14 +61,26 @@ const SERVICES: Record<string, { title: string; href: string }> = {
 type PastRun = Readonly<Omit<Run, "requests">> & { readonly requests?: readonly Readonly<Request>[] };
 type Past = { readonly runs: readonly PastRun[]; readonly changes: readonly Readonly<Change>[] };
 
-type Item = {
+/**
+ * The conversation something happened in. A side chat the owner can still open has its address. Private work and
+ * deleted chats are both "background", which tells nothing more about them.
+ */
+type Place = { chat: "main" | "background" } | { chat: "thread"; href: string };
+
+/** What a run is called when it is not for a job. */
+const RUNS: Record<Place["chat"], { title: string; detail: string }> = {
+  main: { title: "Answering in the chat", detail: "Chat" },
+  thread: { title: "Answering in a side chat", detail: "Side chat" },
+  background: { title: "Private background work", detail: "Background" },
+};
+
+type Item = Place & {
   id: string;
   at: number;
   what: string;
   detail: string;
   outcome: Outcome | "unfinished" | "proposed";
   result: string;
-  chat: "main" | "background";
   /** The proposal in Actions that has the real outcome. */
   actionId?: string;
 };
@@ -154,6 +166,15 @@ export function createViews(
     };
   };
 
+  /** Looks up the owner's chats once, to tell where each conversation belongs. The chat plugin can be off. */
+  const places = async () => {
+    const chats = new Set<number>(((await zorro.services.threads?.()) ?? []).map(({ id }) => id));
+    return (id: number): Place => {
+      if (id === zorro.main.id) return { chat: "main" };
+      return chats.has(id) ? { chat: "thread", href: `/#thread/${id}` } : { chat: "background" };
+    };
+  };
+
   const overview = async () => {
     const now = Date.now();
     const [schedule, history, inspection] = await Promise.all([
@@ -173,19 +194,20 @@ export function createViews(
         .filter(({ record }) => ["pi.generation", "pi.tool", "pi.compaction"].includes(record.kind))
         .map(({ record }) => record.conversationId),
     );
-    const running: { id: string; title: string; detail: string; since?: number }[] = [];
+    const running: (Place & { id: string; title: string; detail: string; since?: number })[] = [];
+    const placeOf = await places();
     for (const id of active) {
+      const place = placeOf(id);
       const live = await zorro.harness.snapshot(LiveDoc, id, zorro.ctx);
       const since = (taskId: number) => records.get(taskId)?.startedAt;
       const run = live?.run;
       if (run) {
         const job = jobs.find(({ sent }) => sent && run.inputs.includes(sent.id));
-        const main = id === zorro.main.id;
         running.push({
           id: `run:${id}:${run.inputs[0] ?? 0}`,
-          title: job ? job.title : main ? "Answering in the chat" : "Private background work",
-          detail: job ? "Task" : main ? "Chat" : "Background",
+          ...(job ? { title: job.title, detail: "Task" } : RUNS[place.chat]),
           since: job?.sent?.at ?? since(run.taskId),
+          ...place,
         });
       }
       for (const tool of [...(live?.tools ?? []), ...(live?.nestedTools ?? [])])
@@ -195,6 +217,7 @@ export function createViews(
             title: tool.name.replaceAll("_", " "),
             detail: "Step",
             since: since(tool.taskId),
+            ...place,
           });
       for (const { taskId } of live?.compactions ?? [])
         running.push({
@@ -202,6 +225,7 @@ export function createViews(
           title: "Condensing a long conversation",
           detail: "Upkeep",
           since: since(taskId),
+          ...place,
         });
     }
 
@@ -212,7 +236,7 @@ export function createViews(
     return { now, timezone, tasks, running, services };
   };
 
-  /** The chat first, then the newest private conversations, such as the one proactive reviews think in. */
+  /** The main chat first, then the newest others: side chats, and private ones such as those of reviews. */
   const conversations = async () => {
     const { items } = await zorro.harness.commit(
       (tx) => tx.scanConversations({ order: "descending" }, MAX_CONVERSATIONS),
@@ -238,13 +262,17 @@ export function createViews(
   /** What Zorro did, read from the transcripts themselves, with the runs of tasks and the owner's changes to them. */
   const activity = async (limit: number) => {
     const items: Item[] = [];
-    for (const conversation of await conversations()) {
-      const chat = conversation.id === zorro.main.id ? "main" : "background";
+    const read = await conversations();
+    // After the list, so that a chat deleted meanwhile gets no link.
+    const placeOf = await places();
+    for (const conversation of read) {
+      const place = placeOf(conversation.id);
       // Newest first, a result comes before its call. Some models use a call id again in a later turn.
       const results = new Map<string, { failed: boolean; text: string }>();
       let found = 0;
       for await (const entry of newestEntries(conversation)) {
-        if (found > limit) break;
+        // Past its own entries, a fork gives what its parent wrote. That is listed there.
+        if (found > limit || entry.conversationId !== conversation.id) break;
         const nudge = entry.data as { text?: unknown; at?: unknown } | undefined;
         if (entry.kind === "zorro.nudge" && typeof nudge?.text === "string" && typeof nudge.at === "number") {
           found++;
@@ -255,7 +283,7 @@ export function createViews(
             detail: "",
             outcome: "done",
             result: excerpt(nudge.text),
-            chat,
+            ...place,
           });
           continue;
         }
@@ -276,7 +304,7 @@ export function createViews(
             detail: subject(call.arguments),
             outcome: !result ? "unfinished" : result.failed ? "failed" : actionId ? "proposed" : "done",
             result: excerpt(result?.text ?? ""),
-            chat,
+            ...place,
             ...(actionId ? { actionId } : {}),
           });
         }

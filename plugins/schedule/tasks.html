@@ -277,6 +277,10 @@
         button(id + ":delete", "Delete", () => remove(task), "warn")));
   }
 
+  /** Where something happened: a link to a chat the owner can open, or words for private work and deleted chats. */
+  const place = ({ chat, href }) => chat === "main" ? el("a", { href: "/", textContent: "Open chat" })
+    : chat === "thread" ? el("a", { href, textContent: "Open side chat" }) : "Private background work";
+
   function draw() {
     const { now, ...rest } = data;
     const next = JSON.stringify(rest);
@@ -286,7 +290,8 @@
     redraw($("tasks"), data.tasks.length ? data.tasks.map(card)
       : [el("li", { className: "card" }, "Nothing is scheduled. ", el("a", { href: "/", textContent: "Ask Zorro in the chat" }), " to remind you of something or to do a job regularly.")]);
     redraw($("running"), data.running.length ? data.running.map((work) => el("li", { className: "top" },
-      el("div", {}, el("div", { textContent: work.title }), el("div", { className: "dim", textContent: work.detail + (work.since ? " · since " + when(work.since) : "") })),
+      el("div", {}, el("div", { textContent: work.title }), el("div", { className: "dim" }, work.detail + (work.since ? " · since " + when(work.since) : ""),
+        ...(work.chat === "thread" ? [" · ", place(work)] : []))),
       button(work.id, "Stop", () => act("/tasks/work/cancel", { id: work.id }, "Stopping."), "warn")))
       : [el("li", { className: "dim", textContent: "Nothing right now." })]);
     for (const [index, node] of [...$("running").querySelectorAll("button")].entries()) node.ariaLabel = "Stop " + data.running[index].title;
@@ -321,12 +326,11 @@
     shownActivity = next;
     redraw($("activity"), items.length ? items.map((item) => {
       const action = actions.get(item.actionId);
-      const chat = item.chat === "main" ? el("a", { href: "/", textContent: "Open chat" }) : "Private background work";
       const review = item.actionId ? el("a", { href: "/desk#actions", textContent: "Open in Actions" }) : "";
       return el("li", {},
         el("div", { className: "top" }, el("div", {}, el("strong", { textContent: item.what }), item.detail ? ": " + item.detail : ""),
           tag(action?.status ?? item.outcome, OUTCOMES)),
-        el("div", { className: "dim" }, when(item.at) + " · ", chat, review && " · ", review),
+        el("div", { className: "dim" }, when(item.at) + " · ", place(item), review && " · ", review),
         item.result ? fold("result:" + item.id, "Result", el("p", { className: "pre", textContent: action?.result ?? action?.error ?? item.result })) : "");
     }) : [el("li", { className: "dim", textContent: "Nothing yet." })]);
     $("more").hidden = !more || limit >= 500;

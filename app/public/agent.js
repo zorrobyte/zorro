@@ -213,9 +213,10 @@
     const result = action ? (action.error ?? action.result) : item.result;
     return {
       key: item.id, at: item.at, status: outcome, title: item.what, about: item.detail,
-      note: item.chat === "background" ? "Private background work." : undefined,
+      note: { thread: "In a side chat.", background: "Private background work." }[item.chat],
       steps: [
-        { id: "call", title: item.what, at: item.at, text: item.detail },
+        { id: "call", title: item.what, at: item.at, text: item.detail,
+          links: item.chat === "thread" ? [[item.href, "Open side chat"]] : [] },
         ...(action?.events ?? []).map((event, index) => ({ id: `event:${index}`, title: event.what, at: event.at })),
         ...(item.id.startsWith("change:") ? [] : [{
           id: "end", title: "Result", status: outcome, text: result ?? "",

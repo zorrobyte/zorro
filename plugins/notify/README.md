@@ -19,6 +19,8 @@ There are two separate switches, both off at first.
 | New messages from Zorro | Settings in the desk | `POST /notify` with `{ "enabled": true }` |
 | Actions waiting for approval | `/channels` | `POST /notify` with `{ "approvals": true }` |
 
+New messages are finished replies and messages Zorro sends on its own, in the main chat and in your side chats. The alert is the same for all of them and does not say which chat it was. Background work, such as that of specialists, scheduled jobs and the browser, and chats you deleted never cause one. Zorro does not check whether you have the chat open.
+
 Approval alerts need a plugin that offers the `pendingApprovals` service. You get one alert for each approval that starts waiting after you turn them on. Approvals that arrive close together can share an alert. Open Actions in Zorro to review them.
 
 ## Delivery

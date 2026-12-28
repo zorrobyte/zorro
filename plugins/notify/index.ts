@@ -10,13 +10,15 @@
  *       retrySeconds: 30                            # optional: wait before the first retry; it then doubles
  *
  * Nothing is sent without a url, nor before the owner switches it on with POST /notify. Alerts for new messages and
- * for actions that wait for approval have separate switches. Alerts go through a durable outbox: see outbox.ts for
- * what can happen to one and worker.ts for the sending.
+ * for actions that wait for approval have separate switches. New messages are those in the main chat and, see side.ts,
+ * in the owner's side chats. Alerts go through a durable outbox: see outbox.ts for what can happen to one and worker.ts
+ * for the sending.
  */
 import type { Cursor, EntryRecord } from "@earendil-works/pi-durable";
 import { toMessage } from "../../src/history.ts";
 import type { Plugin } from "../../src/plugin.ts";
 import { cancel, change, clear, enqueue, Notify, Outbox, requeue } from "./outbox.ts";
+import { watchSideChats } from "./side.ts";
 import { createWorker } from "./worker.ts";
 
 const DEFAULT_MESSAGE = "Zorro has a new message for you.";
@@ -87,6 +89,7 @@ const plugin: Plugin = (zorro, options) => {
   let opening: Promise<void> | undefined;
   let reopenTimer: ReturnType<typeof setTimeout> | undefined;
   let closeWatch: (() => unknown) | undefined;
+  let closeSide: (() => Promise<void>) | undefined;
 
   const deliveries = async () => (await zorro.harness.snapshot(Outbox, zorro.ctx))?.deliveries ?? [];
 
@@ -131,12 +134,8 @@ const plugin: Plugin = (zorro, options) => {
     }, approvalDelay);
   };
 
-  const observe = async (entries: readonly EntryRecord[]) => {
-    const fresh = entries.filter((entry) => entry.id > watermark);
-    if (!fresh.length) return;
-    const through = fresh.reduce((newest, entry) => Math.max(newest, entry.id), watermark);
-    watermark = through;
-    if (!enabled || !fresh.some(forOwner)) return;
+  /** Queues an alert for new messages. `through` is the newest entry of the main chat that it covers, if any. */
+  const alertChat = async (through = 0) => {
     try {
       // Together, so that an entry is queued once or not at all.
       await change(zorro, (box, state) => {
@@ -148,6 +147,14 @@ const plugin: Plugin = (zorro, options) => {
       return;
     }
     worker?.wake();
+  };
+
+  const observe = async (entries: readonly EntryRecord[]) => {
+    const fresh = entries.filter((entry) => entry.id > watermark);
+    if (!fresh.length) return;
+    const through = fresh.reduce((newest, entry) => Math.max(newest, entry.id), watermark);
+    watermark = through;
+    if (enabled && fresh.some(forOwner)) await alertChat(through);
   };
 
   const open = async () => {
@@ -256,6 +263,11 @@ const plugin: Plugin = (zorro, options) => {
       ({ enabled, watermark } = state);
       if (state.approvals)
         approvals = { since: state.approvals.since, alerted: [...state.approvals.alerted] };
+      closeSide = watchSideChats(
+        zorro,
+        (entry) => enabled && forOwner(entry),
+        () => alertChat(),
+      );
       await open();
       scheduleApprovals();
       // What was still waiting when Zorro last stopped.
@@ -271,7 +283,10 @@ const plugin: Plugin = (zorro, options) => {
         timer = setTimeout(resolve, STOP_TIMEOUT);
       });
       try {
-        await Promise.race([Promise.all([closeWatch?.(), opening, worker?.stop(), checking]), bound]);
+        await Promise.race([
+          Promise.all([closeWatch?.(), closeSide?.(), opening, worker?.stop(), checking]),
+          bound,
+        ]);
       } finally {
         clearTimeout(timer);
       }
