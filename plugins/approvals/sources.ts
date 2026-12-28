@@ -49,6 +49,11 @@ export type Source = {
   id: SourceId;
   name: string;
   links: { label: string; href: string }[];
+  /**
+   * Its plugin does not add its requests to the `pendingApprovals` service, so the approvals plugin does. Remove this
+   * when the plugin starts to call `addPendingApprovals` itself, or its requests count twice.
+   */
+  relayed?: true;
   read(read: Read, now: number): Promise<Item[] | "off" | "missing">;
 };
 
@@ -258,6 +263,7 @@ const workspace: Source = {
   id: "workspace",
   name: "Workspace commands",
   links: [{ label: "History, under Commands", href: "/workspace" }],
+  relayed: true,
   async read(read) {
     const found = await read<{ commands: Commands }>("/workspace/activity");
     if (!found) return "missing";
@@ -300,6 +306,7 @@ const computer: Source = {
   id: "computer",
   name: "Zorro’s browser",
   links: [{ label: "History and permissions", href: "/computer" }],
+  relayed: true,
   async read(read, now) {
     const found = await read<Computer>("/computer/state");
     if (!found) return "missing";

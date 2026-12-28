@@ -300,6 +300,29 @@ test("switching off during a request prevents its retry", async (t) => {
   assert.equal(sent.length, 1);
 });
 
+test("an approval reappearing after a source outage and restart has already alerted", {
+  timeout: 15_000,
+}, async (t) => {
+  const { open, sent, waiting } = fixture(t);
+  const app = await open();
+  await set(app, { enabled: true, approvals: true });
+  const first = { id: "workspace:one", createdAt: Date.now() };
+  waiting.push(first);
+  await until(() => sent.length === 1);
+  await settled(app, "sent");
+  waiting.splice(0, 1, { id: "computer:one", createdAt: Date.now() });
+  await until(() => sent.length === 2);
+  await settled(app, "sent");
+  await app.close();
+  waiting.push(first);
+  await open();
+  await quiet();
+  assert.deepEqual(
+    sent.map(({ body }) => body),
+    [APPROVAL, APPROVAL],
+  );
+});
+
 test("approval alerts are retried too, in the order they were queued", { timeout: 15_000 }, async (t) => {
   const { open, sent, net, waiting } = fixture(t);
   const app = await open();

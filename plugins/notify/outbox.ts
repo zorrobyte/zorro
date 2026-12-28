@@ -39,7 +39,7 @@ export type Outcome =
 
 type State = {
   enabled: boolean;
-  /** Present while approval alerts are on: when that began, and the waiting approvals already queued for an alert. */
+  /** Present while approval alerts are on: when that began, and the latest approvals already queued for an alert. */
   approvals?: { since: number; alerted: string[] };
   /** Newest chat entry that was history at startup or that an alert was queued for. Only goes up. */
   watermark: number;

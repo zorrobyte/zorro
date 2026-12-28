@@ -17,6 +17,18 @@ This plugin stores nothing and decides nothing.
   the log, because it can contain anything.
 - An approval is not an outcome. After a decision the page says so and links to the history, where the result is.
 
+## Phone alerts
+
+The notify plugin alerts for what `zorro.services.pendingApprovals` lists. Local actions and connected apps add their
+requests there themselves. This plugin adds those of the sources marked `relayed` in `sources.ts`, which are workspace
+commands and browser steps, with `addPendingApprovals`. It passes on only the id and the time, reads the state anew at
+each call and keeps no list. So a request leaves the service as soon as its plugin says it was decided or has expired.
+Questions in the browser are left out, because they need an answer and not an approval. A source that fails or takes
+longer than a third of the usual time counts as empty for that call and does not hold up the others.
+
+A plugin that starts to call `addPendingApprovals` itself has to lose its `relayed` mark in the same change. Otherwise its
+requests are counted twice.
+
 ## The count in the chat
 
 `approvals.js` runs before `nav.js` and is the only one that asks. It keeps `window.zorroApprovals` as

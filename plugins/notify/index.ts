@@ -25,6 +25,8 @@ const DEFAULT_MESSAGE = "Zorro has a new message for you.";
 const APPROVAL_MESSAGE = "Zorro needs your approval for an action.";
 const STOP_TIMEOUT = 2_000;
 const REOPEN_DELAY = 5_000;
+/** How many approvals are remembered as alerted. Far more than can wait at once. */
+const MAX_ALERTED = 500;
 
 /** The topic URL, or undefined when not configured. Errors never repeat the value: it may hold a password. */
 function parseEndpoint(value: unknown): URL | undefined {
@@ -111,9 +113,14 @@ const plugin: Plugin = (zorro, options) => {
   const checkApprovals = async () => {
     const current = approvals;
     if (!current) return;
-    const waiting = (await zorro.services.pendingApprovals?.()) ?? [];
-    const alerted = waiting.filter((item) => item.createdAt >= current.since).map((item) => item.id);
-    if (stopping || alerted.every((id) => current.alerted.includes(id))) return;
+    const waiting = ((await zorro.services.pendingApprovals?.()) ?? [])
+      .filter((item) => item.createdAt >= current.since)
+      .map((item) => item.id);
+    if (stopping || waiting.every((id) => current.alerted.includes(id))) return;
+    // Ids that are missing now stay for a while: a plugin that could not be read for a moment is no reason to alert twice.
+    const alerted = [...current.alerted.filter((id) => !waiting.includes(id)), ...waiting].slice(
+      -MAX_ALERTED,
+    );
     const queued = await change(zorro, (box, state) => {
       if (state.approvals?.since !== current.since) return false;
       state.approvals.alerted = [...alerted];

@@ -234,6 +234,12 @@ test("four sources with the same id stay apart, and each decision goes to the pl
     ["actions:same", "connections:same", "workspace:same", "computer:same"],
   );
   const [local, remote, shell, step] = data.items as [Item, Item, Item, Item];
+  // These two plugins rely on the approval inbox to register their alert sources.
+  // A shared id must not suppress a second notification or expose payloads to the phone.
+  assert.deepEqual(await app.zorro.services.pendingApprovals!(), [
+    { id: "workspace:same", createdAt: NOW - 2_000 },
+    { id: "computer:same", createdAt: NOW - 1_000 },
+  ]);
 
   assert.match(local.consequence, /Sends this email to ann@example\.com\. It cannot be taken back/);
   assert.deepEqual([local.origin, local.quote], ["From your request", "Ask Ann to lunch"]);
@@ -430,6 +436,21 @@ test("a changed connector and a question in the browser leave only what is possi
   assert.match(changed.consequence, /only be declined/);
   assert.deepEqual(question.decisions, []);
   assert.equal(question.href, "/computer");
+  assert.deepEqual(await app.zorro.services.pendingApprovals!(), []);
+});
+
+test("expired, disabled and decided browser and workspace steps leave no alert", async (t) => {
+  const { app } = await start(t, {
+    workspace: serving({
+      "/workspace/activity": commandsView(
+        true,
+        command("closed", { status: "denied" }),
+        command("old", { status: "expired" }),
+      ),
+    }),
+    computer: serving({ "/computer/state": computerView("gone", { expiresAt: NOW - 1 }) }),
+  });
+  assert.deepEqual(await app.zorro.services.pendingApprovals!(), []);
 });
 
 // ---- The real plugins, with fakes only for what lies outside Zorro ----
@@ -555,6 +576,12 @@ test("the real plugins list, decide and refuse through the inbox", {
     return found.length === 4 && new Map(found.map((item) => [item.source, item]));
   });
   assert.equal(items.get("computer")!.quote, "Look at the shop.");
+  const alerts = await app.zorro.services.pendingApprovals!();
+  assert.equal(alerts.length, 4);
+  for (const source of ["workspace", "computer"] as const) {
+    const requested = items.get(source)!;
+    assert.ok(alerts.some(({ id, createdAt }) => id === requested.key && createdAt === requested.createdAt));
+  }
   assert.deepEqual([ran, sent, visited], [[], [], []]);
 
   const local = items.get("actions")!;
@@ -581,6 +608,7 @@ test("the real plugins list, decide and refuse through the inbox", {
   assert.equal((await press(app, items.get("computer")!, "Approve this step")).status, 409);
   assert.deepEqual(visited, []);
   assert.deepEqual((await dataOf(app)).items, []);
+  assert.deepEqual(await app.zorro.services.pendingApprovals!(), []);
 });
 
 test("the page allows only the client's script and can be asked for without running anything", async (t) => {
