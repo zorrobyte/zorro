@@ -1125,7 +1125,8 @@ test("the chat download reads every page of every chat", async () => {
   });
   await page.settings("data");
   await page.control("Download chats").click();
-  assert.equal(page.status(), "Your chats are downloaded.");
+  // The page is not told whether the browser saved the file.
+  assert.equal(page.status(), "Download requested. Check your downloads.");
   const { chats } = JSON.parse(await page.downloads[0]!.text());
   assert.deepEqual(
     chats.map((chat: { title: string; messages: { id: string }[] }) => [

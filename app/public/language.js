@@ -42,6 +42,7 @@
     "action.clear": ["Clear", "Borrar", "Effacer"],
     "action.back": ["Back", "Volver", "Retour"],
     "action.retry": ["Try again", "Reintentar", "Réessayer"],
+    "action.download": ["Download", "Descargar", "Télécharger"],
     "state.loading": ["Loading…", "Cargando…", "Chargement…"],
     "state.saved": ["Saved.", "Guardado.", "Enregistré."],
     "state.unavailable": ["Unavailable", "No disponible", "Indisponible"],
@@ -163,6 +164,12 @@
       "El mensaje del que parte este chat ya no está disponible.",
       "Le message dont part cette discussion n’est plus disponible.",
     ],
+    "chat.channel": [
+      "This chat is in {provider}, so write there. To go on here, open a message’s options and continue in a side chat.",
+      "Este chat está en {provider}: escribe allí. Para seguir aquí, abre las opciones de un mensaje y continúa en un chat secundario.",
+      "Cette discussion est dans {provider}\u00a0: écrivez là-bas. Pour poursuivre ici, ouvrez les options d’un message et continuez dans une discussion secondaire.",
+    ],
+    "chat.channel.manage": ["Manage channels", "Gestionar canales", "Gérer les canaux"],
     "chat.approvals": ["Waiting for your approval", "Pendiente de tu aprobación", "En attente de votre approbation"],
     "chat.approvals.count": [
       { one: "{count} request needs your approval", other: "{count} requests need your approval" },
@@ -261,6 +268,39 @@
     "settings.channels": ["Messaging channels", "Canales de mensajería", "Canaux de messagerie"],
     "settings.devices": ["Devices", "Dispositivos", "Appareils"],
     "settings.data": ["Data controls", "Control de datos", "Gestion des données"],
+    "settings.memory": ["Download memory", "Descargar la memoria", "Télécharger la mémoire"],
+    "settings.memory.about": [
+      "The dated memory files, USER.md and MEMORY.md, as one JSON file. No chats.",
+      "Los archivos de memoria con fecha, USER.md y MEMORY.md, en un solo archivo JSON. Sin chats.",
+      "Les fichiers de mémoire datés, USER.md et MEMORY.md, en un seul fichier JSON. Sans les discussions.",
+    ],
+    "settings.memory.confirm": [
+      "Download Zorro’s memory to this device? The file has the text of the dated memory files, USER.md and MEMORY.md, but no chats or attachments. It is not encrypted: anyone who opens it can read what Zorro remembers about you. Zorro gives it to this browser and sends it nowhere else.",
+      "¿Descargar la memoria de Zorro en este dispositivo? El archivo contiene el texto de los archivos de memoria con fecha, USER.md y MEMORY.md, pero no los chats ni los adjuntos. No está cifrado: quien lo abra puede leer lo que Zorro recuerda de ti. Zorro lo entrega a este navegador y no lo envía a ningún otro sitio.",
+      "Télécharger la mémoire de Zorro sur cet appareil\u00a0? Le fichier contient le texte des fichiers de mémoire datés, USER.md et MEMORY.md, mais ni les discussions ni les pièces jointes. Il n’est pas chiffré\u00a0: toute personne qui l’ouvre peut lire ce que Zorro retient de vous. Zorro le remet à ce navigateur et ne l’envoie nulle part ailleurs.",
+    ],
+    // The page never learns whether the file was saved, so this must not say that it was.
+    "settings.download.requested": [
+      "Download requested. Check your downloads.",
+      "Descarga solicitada. Comprueba tus descargas.",
+      "Téléchargement demandé. Vérifiez vos téléchargements.",
+    ],
+    "settings.memory.empty": [
+      "There are no memory files to download yet.",
+      "Todavía no hay archivos de memoria que descargar.",
+      "Il n’y a pas encore de fichiers de mémoire à télécharger.",
+    ],
+    "settings.memory.odd": [
+      "Zorro answered in a form that this page does not know. Nothing was downloaded.",
+      "Zorro ha respondido en un formato que esta página no conoce. No se ha descargado nada.",
+      "Zorro a répondu dans un format que cette page ne connaît pas. Rien n’a été téléchargé.",
+    ],
+    "settings.deleted": ["Deleted chats", "Chats eliminados", "Discussions supprimées"],
+    "settings.deleted.about": [
+      "Deleting a chat takes it out of every list and search. Its records can stay in the database on the computer that runs Zorro, and in backups. Zorro also keeps what it learned from the chat, until you forget those facts in Knowledge.",
+      "Eliminar un chat lo quita de todas las listas y búsquedas. Sus registros pueden seguir en la base de datos del ordenador que ejecuta Zorro y en las copias de seguridad. Zorro también conserva lo que aprendió del chat hasta que olvides esos datos en Knowledge.",
+      "Supprimer une discussion la retire de toutes les listes et recherches. Ses données peuvent rester dans la base de données de l’ordinateur qui exécute Zorro et dans les sauvegardes. Zorro garde aussi ce qu’il a appris de la discussion, jusqu’à ce que vous supprimiez ces faits dans Knowledge.",
+    ],
     "settings.voice": ["Voice and avatar", "Voz y avatar", "Voix et avatar"],
     "settings.help": ["Help", "Ayuda", "Aide"],
     "settings.logout": ["Log out", "Cerrar sesión", "Se déconnecter"],

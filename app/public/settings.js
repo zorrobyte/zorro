@@ -41,6 +41,7 @@
     "Notifications": "settings.notifications", "Keyboard shortcuts": "settings.keyboard",
     "Language": "settings.language", "Interface language": "settings.language.interface", "Follow this browser": "settings.language.browser",
     "Speech language": "settings.language.speech",
+    "Download": "action.download", "Download memory": "settings.memory", "Download requested. Check your downloads.": "settings.download.requested", "Deleted chats": "settings.deleted",
     "Send the message": "shortcut.send", "New line": "shortcut.line", "Cancel a reply, dictation or live voice": "shortcut.cancel",
     "Open settings": "shortcut.settings", "Go back, then close": "shortcut.back",
     "Shift": "key.shift", "Ctrl": "key.ctrl", "Enter": "key.enter", "Esc": "key.escape",
@@ -1077,10 +1078,38 @@
     el("a", { href: url, download: `zorro-chats-${new Date().toISOString().slice(0, 10)}.json` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60e3);
   }
+  const MEMORY_EXPORT = "/knowledge/export";
+  /** The memory files as one file. Nothing is read before the owner agrees, and it only goes to this browser. */
+  async function downloadMemory() {
+    const here = visit();
+    if (!confirm(t("settings.memory.confirm", "Download Zorro’s memory to this device? The file has the text of the dated memory files, USER.md and MEMORY.md, but no chats or attachments. It is not encrypted: anyone who opens it can read what Zorro remembers about you. Zorro gives it to this browser and sends it nowhere else."))) return false;
+    const { version, files } = (await call(MEMORY_EXPORT)) ?? {};
+    if (!here()) return false; // the page was left
+    if (version !== 1 || !Array.isArray(files) || !files.every((file) => typeof file?.path === "string" && typeof file.text === "string"))
+      throw new Error(t("settings.memory.odd", "Zorro answered in a form that this page does not know. Nothing was downloaded."));
+    if (!files.length) {
+      say(t("settings.memory.empty", "There are no memory files to download yet."));
+      return false;
+    }
+    // Only what the question named goes into the file.
+    const named = { version, files: files.map(({ path, text }) => ({ path, text })) };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(named, null, 2)], { type: "application/json" }));
+    el("a", { href: url, download: `zorro-memory-${new Date().toISOString().slice(0, 10)}.json` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60e3);
+  }
   function data(page) {
-    const own = group(page, "Your data");
+    const own = group(page, "Your data"), here = visit();
+    // The browser or the app can still cancel or refuse to save the file, and the page is not told.
+    const done = tr("Download requested. Check your downloads.");
     row(own, "Download chats", "All messages as one JSON file, without attachments.",
-      action("Download", () => downloadChats(say), { done: "Your chats are downloaded." }));
+      action(tr("Download"), () => downloadChats(say), { done }));
+    const memoryFile = row(own, known("Download memory"),
+      t("settings.memory.about", "The dated memory files, USER.md and MEMORY.md, as one JSON file. No chats."),
+      action(tr("Download"), downloadMemory, { done }));
+    track(served(MEMORY_EXPORT).then((there) => {
+      if (!there && here()) memoryFile.replaceWith(unavailable(el("div"), known("Download memory"), PLUGIN_OFF));
+    }));
+    row(own, known("Deleted chats"), t("settings.deleted.about", "Deleting a chat takes it out of every list and search. Its records can stay in the database on the computer that runs Zorro, and in backups. Zorro also keeps what it learned from the chat, until you forget those facts in Knowledge."));
     link(own, "Knowledge", "What Zorro learned from your messages, in files on the computer that runs it. Correct or forget facts, pause learning, or edit the files", "/knowledge");
     link(own, "Import from another assistant", "Paste what it knows about you, then choose which facts to keep", "/import-memory");
     link(own, "Reflections and skills", "What Zorro concluded from your conversations, and workflows it can use again", "/desk#reflections");
@@ -1168,7 +1197,8 @@
       finds: [["Choices kept in this browser", "reset defaults"], ["Phone alerts", "ntfy push mobile"], ["Signed-in devices", "sessions sign out revoke"],
         ["Desktop and phone apps", "install electron ios android client"]] },
     { id: "data", label: "Data controls", render: data,
-      finds: [["Download chats", "export history json"], ["Knowledge", "memory facts forget learning pause markdown user.md memory.md"], ["Files and trash", "delete restore"],
+      finds: [["Download chats", "export history json"], ["Download memory", "export facts copy json user.md memory.md"],
+        ["Deleted chats", "delete erase remove privacy database"], ["Knowledge", "memory facts forget learning pause markdown user.md memory.md"], ["Files and trash", "delete restore"],
         ["Backup and restore from here", "archive move host"], ["Import from another assistant", "migrate memory facts paste"]] },
     { id: "voice", label: "Voice and avatar", render: voice,
       finds: [["Voice", "speak read aloud sound"], ["Speed", "rate faster slower"], ["Preview", "listen"], ["Picture or talking face", "avatar image"]] },
