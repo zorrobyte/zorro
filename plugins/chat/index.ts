@@ -1,6 +1,7 @@
 import { type LiveState, section } from "@earendil-works/pi-durable";
 import { type ChatItem, toItem } from "../../src/history.ts";
 import type { Plugin } from "../../src/plugin.ts";
+import { readSource } from "./branch.ts";
 import { mediaInput, mediaRoutes } from "./media.ts";
 import { ChatError, createThreads, entryId, Marks, marksView, Threads } from "./threads.ts";
 import { createTranscripts } from "./transcripts.ts";
@@ -65,6 +66,7 @@ const live = (state: LiveState | undefined) => {
 const plugin: Plugin = (zorro) => {
   const threads = createThreads(zorro);
   zorro.services.threads = threads.all;
+  zorro.services.branchPoint = threads.branchPoint;
   const streams = new Set<Stream>();
   const busy = new Map<number, boolean>();
   let detach: (() => void) | undefined;
@@ -106,6 +108,7 @@ const plugin: Plugin = (zorro) => {
         ...(transcripts.sections ?? []),
       ],
       tools: transcripts.tools,
+      hooks: transcripts.hooks,
     },
 
     async start() {
@@ -207,9 +210,15 @@ const plugin: Plugin = (zorro) => {
 
       "GET /threads": async () => Response.json({ threads: await threads.list() }),
 
+      /** Makes a blank side chat, or with a `source` one that continues from that message: see README.md. */
       "POST /threads": guard(async (request) => {
         const body = await json(request);
-        return ok({ id: await threads.create(optionalText(body.title, 120) ?? "") });
+        const title = optionalText(body.title, 120) ?? "";
+        if (body.source === undefined) return ok({ id: await threads.create(title) });
+        const source = readSource(body.source);
+        if (!source) throw new ChatError(400, "Invalid source");
+        if (!isId(body.requestId)) throw new ChatError(400, "Invalid request id");
+        return ok({ id: await threads.branch({ source, title, requestId: body.requestId }) });
       }),
 
       /** Names, pins, archives, restores or deletes a thread. Only the given fields change. */

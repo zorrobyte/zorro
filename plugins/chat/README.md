@@ -65,6 +65,22 @@ The type of a file is read from its content. HTML and SVG open as plain text, so
 - **After a disconnect** open `/events` again. It has no event ids to resume from: `history` brings the newest 100 messages and all marks. Skip messages whose id you already have.
 - A `/stop` body that is not JSON gets 400. An empty one stops the main chat.
 
+### Continuing from a message in a side chat
+
+`POST /threads` with `{}` or `{title}` makes a blank side chat. With a `source` it makes one that continues from a message. The request ids and shapes are in `branch.ts`.
+
+```json
+{"source": {"thread": "main", "message": "41"}, "requestId": "a UUID for this click", "title": "optional"}
+```
+
+- **The answer** is `{ok, id}`, as for a blank chat. `thread` is `main` or the id of a side chat, `message` an id from `/history`. Nothing is sent, and the model is not asked.
+- **What is stored** is the two ids, next to the name of the chat. The new chat has its own empty context: no messages, permissions or approvals come along.
+- **In the list.** `/threads` and the `threads` event give such a chat a `source` with `thread`, `message` and `title`, the name its chat has now, which is empty if it has none. The link is `/#thread/<thread>/message/<message>`. Once the message or its chat is deleted, or the message is hidden from Zorro, there is `sourceUnavailable: true` instead. Showing the message again brings the `source` back. An archived chat stays a source.
+- **Its name** is "Side chat" until the first message gives it one, or the `title` that was sent. "New chat" uses only chats without a name again, so never this one.
+- **Repeating a request.** The same `requestId` with the same source and title gets the same chat, also after a restart, or once the message or that chat is deleted. With another source or title it gets 409. The newest 500 ids are kept; an older one makes a new chat. Without a `source`, `requestId` is ignored.
+- **Refused:** 400 for a malformed source or a missing `requestId`; 404 for a chat or message that does not exist or was deleted, for notes and other records, for a message of another chat, and for conversations that are not the owner's chats; 409 for a message hidden from Zorro.
+- **For other plugins.** `zorro.services.branchPoint(conversationId)` gives the source of a side chat, checked on every call, or undefined. Its `title` is empty if the name was made from a message Zorro may no longer see. Do not call it inside a commit.
+
 ### Names of side chats
 
 A side chat without a name takes one from its first message with text. The code is in `titles.ts`. It runs on this computer, asks no model, and gives the same name for the same words.

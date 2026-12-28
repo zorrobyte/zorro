@@ -105,7 +105,8 @@ export async function scanHistory<T>(
     minEntryId: after === undefined ? undefined : ((after + 1) as EntryId),
     maxEntryId: before === undefined ? undefined : ((before - 1) as EntryId),
   };
-  // A change always comes after the messages it is about, so a scan from the newest entry meets it first.
+  // A change always comes after the messages it is about, so a scan from the newest entry meets it first. The newest
+  // one counts, except that nothing brings a deleted message back: older records of `show` can list one.
   const removed = new Map<number, boolean>();
   const left = skip ?? ((id: number) => removed.get(id) === true);
   let cursor: Cursor | undefined;
@@ -113,8 +114,9 @@ export async function scanHistory<T>(
     const page = await chat.entries(query, Math.min(200, Math.max(50, count * 4)), cursor, ctx);
     for (const entry of page.items) {
       if (entry.kind === CONTEXT_CHANGE) {
-        const change = entry.data as ContextChange;
-        for (const id of change.targets) if (!removed.has(id)) removed.set(id, change.action !== "show");
+        const { action, targets } = entry.data as ContextChange;
+        for (const id of targets)
+          if (action === "delete" || !removed.has(id)) removed.set(id, action !== "show");
         continue;
       }
       if (left(entry.id)) continue;

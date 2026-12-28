@@ -30,6 +30,14 @@ import {
   toMessage,
 } from "../../src/history.ts";
 import type { Zorro } from "../../src/plugin.ts";
+import {
+  BRANCH_TITLE,
+  type BranchInput,
+  type BranchPoint,
+  type BranchSource,
+  branchedBefore,
+  keepReceipt,
+} from "./branch.ts";
 import { matcher, snippet } from "./matching.ts";
 import { excerpt, firstTitle, shortTitle } from "./titles.ts";
 
@@ -48,6 +56,8 @@ type Thread = {
    * reply. Chats from before this was kept have none, and keep their title.
    */
   auto?: { from: number; provisional: boolean };
+  /** Only when the owner continued from a message: which one. Whether it can still be seen is checked on every read. */
+  source?: BranchSource;
   createdAt: number;
   pinned: boolean;
   archived: boolean;
@@ -56,7 +66,9 @@ type Thread = {
   read: number;
 };
 
-export const Threads = defineDoc<{ main?: { read: number }; threads: Record<string, Thread> }>({
+type ThreadsState = { main?: { read: number }; threads: Record<string, Thread> };
+
+export const Threads = defineDoc<ThreadsState>({
   kind: "zorro.threads",
   version: 1,
   scope: "session",
@@ -129,6 +141,10 @@ export interface ThreadView {
   busy: boolean;
   unread: number;
   last?: { role: "owner" | "zorro"; text: string; at?: number };
+  /** The message this chat continues from, while the owner and Zorro can both see it. */
+  source?: BranchPoint;
+  /** Instead of `source`, once they cannot. */
+  sourceUnavailable?: true;
 }
 export type MarksView = Omit<MarksState, "notes" | "deleted" | "hidden"> & {
   deleted: string[];
@@ -157,6 +173,10 @@ const QUOTE = "\n[In reply to ";
 const MAIN = "main";
 /** `via` of a message the owner sent from the signed-in app. */
 export const APP = "app";
+
+/** What the owner sees a chat called. Empty for a side chat without a name, unless it continues from a message. */
+const titleOf = (id: string, thread: Partial<Thread> | undefined) =>
+  id === MAIN ? "Main chat" : thread?.title || (thread?.source ? BRANCH_TITLE : "");
 
 /** Every name a message can have given a chat, also before `auto` was kept. */
 const titlesFrom = (text: string) => [excerpt(text, 48), firstTitle(text).title, shortTitle(text)];
@@ -271,17 +291,20 @@ export function createThreads(zorro: Zorro) {
   };
 
   const threadId = ({ id }: Pick<Conversation, "id">) => (id === zorro.main.id ? MAIN : String(id));
-  const marksOf = (conversation: Conversation) => zorro.harness.snapshot(Marks, conversation.id, zorro.ctx);
+  const marksOf = ({ id }: Pick<Conversation, "id">) => zorro.harness.snapshot(Marks, id, zorro.ctx);
   const goneFrom =
     (marks: Readonly<MarksState> | undefined) =>
     (id: number): boolean =>
       marks?.deleted[id] === true;
+  /** What to leave out for the owner, or for Zorro. Reads the hidden groups once, so ask again after they change. */
+  const skipIn = (marks: Readonly<MarksState> | undefined, forZorro: boolean) => {
+    const deleted = goneFrom(marks);
+    if (!forZorro) return deleted;
+    const hidden = new Set(Object.values(marks?.hidden ?? {}).flat());
+    return (id: number) => hidden.has(id) || deleted(id);
+  };
   /** Whether Zorro may no longer see a message: it was deleted, or hidden from it. */
-  const isGone = (marks: Readonly<MarksState> | undefined, id: number) =>
-    goneFrom(marks)(id) || Object.values(marks?.hidden ?? {}).some((group) => group.includes(id));
-  /** What to leave out for the owner, or for Zorro. */
-  const skipIn = (marks: Readonly<MarksState> | undefined, forZorro: boolean) =>
-    forZorro ? (id: number) => isGone(marks, id) : goneFrom(marks);
+  const isGone = (marks: Readonly<MarksState> | undefined, id: number) => skipIn(marks, true)(id);
 
   /** The conversation behind a thread id from a request; the main chat when there is none. */
   async function open(id: unknown): Promise<Conversation> {
@@ -331,27 +354,86 @@ export function createThreads(zorro: Zorro) {
     }
   }
 
+  /** Makes the conversation of a thread together with what is kept about it. No table can be read after this. */
+  async function add(tx: Tx, want: AgentState, title: string, source?: BranchSource): Promise<string> {
+    const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
+    await followMain(tx, id, want);
+    (await tx.doc(Threads)).threads[id] = {
+      title,
+      ...(source ? { source } : {}),
+      createdAt: Date.now(),
+      pinned: false,
+      archived: false,
+      deleted: false,
+      read: 0,
+    };
+    return String(id);
+  }
+
   async function create(title: string): Promise<string> {
     const want = await mainAgent();
-    const conversation = await zorro.harness.createConversation(
-      {
-        ownership: { kind: "ownerless" },
-        init: async (tx, id) => {
-          await followMain(tx, id, want);
-          (await tx.doc(Threads)).threads[id] = {
-            title,
-            createdAt: Date.now(),
-            pinned: false,
-            archived: false,
-            deleted: false,
-            read: 0,
-          };
-        },
-      },
-      zorro.ctx,
-    );
-    known.add(conversation.id);
-    return String(conversation.id);
+    const id = await zorro.harness.commit((tx) => add(tx, want, title), zorro.ctx);
+    known.add(Number(id));
+    return id;
+  }
+
+  /** The conversation id of the main chat or of a thread that is not deleted. Other conversations are no source. */
+  const chatIn = (state: Readonly<ThreadsState> | undefined, thread: string): ConversationId | undefined => {
+    if (thread === MAIN) return zorro.main.id;
+    const found = state?.threads[thread];
+    return found && !found.deleted ? (Number(thread) as ConversationId) : undefined;
+  };
+
+  /**
+   * Makes a thread that continues from a message. It keeps only which message, and starts with a context of its own.
+   * The check of the message, the thread and the request id are one commit, so a repeat gets the same thread.
+   */
+  async function branch(input: BranchInput): Promise<string> {
+    const { source, title } = input;
+    const want = await mainAgent();
+    const { id, made } = await zorro.harness.commit(async (tx) => {
+      // First of all, as the message may be gone by the time a request is repeated.
+      const before = await branchedBefore(tx, input);
+      if (before && !before.same)
+        throw new ChatError(409, "That request id was already used for another side chat");
+      if (before) return { id: before.thread, made: false };
+
+      const chat = chatIn(await tx.doc(Threads), source.thread);
+      if (chat === undefined) throw new ChatError(404, "No such thread");
+      const entry = await tx.entry(Number(source.message) as EntryId);
+      if (entry?.conversationId !== chat || !toMessage(entry)) throw new ChatError(404, "No such message");
+      const marks = await tx.doc(Marks, chat);
+      if (goneFrom(marks)(entry.id)) throw new ChatError(404, "No such message");
+      if (isGone(marks, entry.id)) throw new ChatError(409, "Zorro cannot see that message. Show it first.");
+
+      const id = await add(tx, want, title, source);
+      await keepReceipt(tx, input, id);
+      return { id, made: true };
+    }, zorro.ctx);
+    if (made) known.add(Number(id));
+    return id;
+  }
+
+  /** The source of a thread as it is now, with its name for the owner. It reads one entry by id and scans nothing. */
+  async function pointOf(
+    state: Readonly<ThreadsState> | undefined,
+    { thread, message }: BranchSource,
+  ): Promise<BranchPoint | undefined> {
+    const chat = chatIn(state, thread);
+    if (chat === undefined) return undefined;
+    const entry = await zorro.harness.commit((tx) => tx.entry(Number(message) as EntryId), zorro.ctx);
+    if (entry?.conversationId !== chat || !toMessage(entry)) return undefined;
+    if (isGone(await marksOf({ id: chat }), entry.id)) return undefined;
+    return { thread, message, title: titleOf(thread, state?.threads[thread]) };
+  }
+
+  /** The source of a thread by its conversation id, with the name that Zorro may know: see branch.ts. */
+  async function branchPoint(id: number): Promise<BranchPoint | undefined> {
+    const state = await zorro.harness.snapshot(Threads, zorro.ctx);
+    const thread = state?.threads[id];
+    const point = thread?.source && !thread.deleted ? await pointOf(state, thread.source) : undefined;
+    const chat = point && chatIn(state, point.thread);
+    return point && chat !== undefined ? { ...point, title: await titleForZorro({ id: chat }) } : undefined;
   }
 
   async function update(
@@ -441,14 +523,16 @@ export function createThreads(zorro: Zorro) {
       const skip = goneFrom(await marksOf(conversation));
       const fresh = await scanHistory(conversation, ctx, 100, toMessage, { after: thread.read ?? 0, skip });
       const last = fresh.at(-1) ?? (await scanHistory(conversation, ctx, 1, toMessage, { skip }))[0];
+      const source = thread.source && (await pointOf(state, thread.source));
       const item: ThreadView = {
         id,
-        title: thread.title ?? "Main chat",
+        title: titleOf(id, thread),
         pinned: thread.pinned ?? false,
         archived: thread.archived ?? false,
         busy: (await harness.snapshot(LiveDoc, conversationId, ctx))?.run !== undefined,
         unread: fresh.filter((message) => message.role === "zorro").length,
         ...(last ? { last: { role: last.role, text: excerpt(last.text, 100), at: last.at } } : {}),
+        ...(source ? { source } : thread.source ? { sourceUnavailable: true as const } : {}),
       };
       return { item, sort: last?.at ?? thread.createdAt ?? 0 };
     };
@@ -544,7 +628,7 @@ export function createThreads(zorro: Zorro) {
             if (!hit) return undefined;
             return {
               thread: id,
-              title: id === MAIN ? "Main chat" : (state?.threads[id]?.title ?? ""),
+              title: titleOf(id, state?.threads[id]),
               id: message.id,
               role: message.role,
               at: message.at,
@@ -560,10 +644,10 @@ export function createThreads(zorro: Zorro) {
   }
 
   /** The name of a chat for Zorro: empty when it has none, or was made from a message that was deleted or hidden. */
-  async function titleForZorro(conversation: Conversation): Promise<string> {
-    if (conversation.id === zorro.main.id) return "Main chat";
+  async function titleForZorro(conversation: Pick<Conversation, "id">): Promise<string> {
     const thread = (await zorro.harness.snapshot(Threads, zorro.ctx))?.threads[conversation.id];
-    const title = thread?.title ?? "";
+    const title = titleOf(threadId(conversation), thread);
+    if (conversation.id === zorro.main.id) return title;
     const from = thread?.auto?.from;
     const marks = await marksOf(conversation);
     const gone = [
@@ -806,8 +890,16 @@ export function createThreads(zorro: Zorro) {
         const start = head ? Number(head.head) : 0;
 
         // Showing one message of a hidden turn shows the whole turn.
-        const groups = Object.entries(marks.hidden).filter(([, group]) => group.includes(id));
-        const targets = action === "show" ? [...new Set(groups.flatMap(([, group]) => [...group]))] : [id];
+        const groups = Object.entries(marks.hidden).flatMap(([key, group]) =>
+          group.includes(id) ? [{ key, members: [...group] }] : [],
+        );
+        if (action === "show") for (const { key } of groups) delete marks.hidden[key];
+        const alreadyGone = skipIn(marks, true);
+        // Not what was deleted since, nor what was also hidden on its own.
+        const shown = new Set(
+          groups.flatMap(({ members }) => members).filter((other) => !alreadyGone(other)),
+        );
+        const targets = action === "show" ? [...shown] : [id];
         if (!targets.length) return { compactions: [], latest };
         if (turn && action !== "show")
           for await (const entry of scan(tx, conversation.id, id + 1)) {
@@ -819,20 +911,18 @@ export function createThreads(zorro: Zorro) {
         const edits: ContextEdit[] = [];
 
         if (action === "show") {
-          for (const [key] of groups) delete marks.hidden[key];
-          const gone = (other: number) => isGone(marks, other);
           for (const target of targets) {
             const entry = await tx.entry(target as EntryId);
-            if (entry?.model && !gone(target))
-              edits.push({ target: entry.id, action: "replace", messages: withoutQuote(entry, gone) });
+            if (entry?.model)
+              edits.push({ target: entry.id, action: "replace", messages: withoutQuote(entry, alreadyGone) });
           }
           const notes = new Map<string, EntryRecord>();
           for await (const entry of scan(tx, conversation.id, Math.max(start, id + 1))) {
             const data = entry.data as (NoteData & { replyTo?: { id: string } }) | undefined;
             if (entry.kind === NOTE && data && chosen.has(data.about)) {
               if (entry.model) notes.set(data.key, entry);
-            } else if (data?.replyTo && chosen.has(Number(data.replyTo.id)) && !gone(entry.id))
-              edits.push({ target: entry.id, action: "replace", messages: withoutQuote(entry, gone) });
+            } else if (data?.replyTo && chosen.has(Number(data.replyTo.id)) && !alreadyGone(entry.id))
+              edits.push({ target: entry.id, action: "replace", messages: withoutQuote(entry, alreadyGone) });
           }
           for (const [key, entry] of notes)
             if (marks.notes[key] !== undefined)
@@ -842,7 +932,7 @@ export function createThreads(zorro: Zorro) {
             if (target >= start) edits.push({ target: target as EntryId, action: "omit" });
           if (head && CompactionEntry.is(head) && targets.some((target) => target < start))
             edits.push({ target: head.id, action: "omit" });
-          const gone = (other: number) => chosen.has(other) || isGone(marks, other);
+          const gone = (other: number) => chosen.has(other) || alreadyGone(other);
           for await (const entry of scan(tx, conversation.id, Math.max(start, id + 1))) {
             const data = entry.data as (NoteData & { replyTo?: { id: string } }) | undefined;
             if (entry.kind === NOTE && data && chosen.has(data.about))
@@ -850,17 +940,26 @@ export function createThreads(zorro: Zorro) {
             else if (data?.replyTo && chosen.has(Number(data.replyTo.id)) && !gone(entry.id))
               edits.push({ target: entry.id, action: "replace", messages: withoutQuote(entry, gone) });
           }
-          if (action === "hide") marks.hidden[id] = targets;
-          else
+          if (action === "hide") {
+            // Hiding only the message again keeps what was hidden with it.
+            const together = new Set([...(marks.hidden[id] ?? []), ...targets]);
+            marks.hidden[id] = [...together].filter((other) => !marks.deleted[other]);
+          } else {
             for (const target of targets) {
               marks.deleted[target] = true;
-              delete marks.hidden[target];
               delete marks.reactions[target];
               delete marks.checks[target];
               // Keys are `reaction:<id>` and `check:<id>:<index>`.
               for (const key of Object.keys(marks.notes))
                 if (key.split(":")[1] === String(target)) delete marks.notes[key];
             }
+            // The rest of a hidden turn stays hidden, also without the message it was hidden by.
+            for (const [key, group] of Object.entries(marks.hidden)) {
+              const rest = group.filter((other) => !chosen.has(other));
+              if (!rest.length) delete marks.hidden[key];
+              else if (rest.length < group.length) marks.hidden[key] = rest;
+            }
+          }
         }
         const data: ContextChange = { action, targets };
         await conversation.admit(tx, {
@@ -912,6 +1011,8 @@ export function createThreads(zorro: Zorro) {
     stop,
     open,
     create,
+    branch,
+    branchPoint,
     update,
     markRead,
     list,
