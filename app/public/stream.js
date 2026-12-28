@@ -64,6 +64,13 @@
 .zstream .zs-search button{margin:0}
 .zstream .zs-notice:empty{display:none}
 .zstream .zs-notice,.zstream .zs-off{color:var(--dim);font-size:14px}
+.zstream .zs-start{padding:14px 16px;border:1px dashed var(--line);border-radius:17px}
+.zstream .zs-start-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.zstream .zs-start ul{list-style:none;margin:0;padding:0}
+.zstream .zs-start li{display:flex;align-items:flex-start;gap:12px;padding:14px 0}
+.zstream .zs-start li+li{border-top:1px solid var(--line)}
+.zstream .zs-start li p{color:var(--dim);font-size:14px;line-height:1.45}
+.zstream .zs-start .zs-actions>a{display:inline-flex;align-items:center;min-height:36px;padding:6px 14px;border:1px solid var(--line);border-radius:999px;font-size:14px;font-weight:550;line-height:1.55;text-decoration:none}
 .zstream .zs-problem{color:var(--bad)}
 .zstream .zs-problem:empty{display:none}
 .zstream dialog{width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 48px);padding:24px;overflow:auto;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:22px;background:var(--paper);color:var(--fg)}
@@ -74,7 +81,7 @@
 .zstream dialog form{margin:0;padding:0;border:0;background:none}
 .zstream dialog .zs-cta{position:sticky;bottom:-24px;margin:20px -24px -24px;padding:14px 24px;border-top:1px solid var(--line);background:var(--paper)}
 @media(max-width:720px){.zstream dialog{padding:18px}.zstream dialog .zs-cta{bottom:-18px;margin:18px -18px -18px;padding:12px 18px}}
-@media(pointer:coarse){.zstream .zs-actions>button:not(.icon),.zstream .zs-filters button,.zstream .zs-gone button{min-height:44px}}
+@media(pointer:coarse){.zstream .zs-actions>button:not(.icon),.zstream .zs-filters button,.zstream .zs-gone button,.zstream .zs-start .zs-actions>a{min-height:44px}}
 ${Object.entries(LOOKS)
   .map(([name, [colour]]) => `.zs-${name}{--zs-look:${colour}}`)
   .join("\n")}`;
@@ -236,6 +243,23 @@ ${Object.entries(LOOKS)
     if (failure && item.run.state === "prepared") throw failure;
   }
 
+  /** Set once this browser is done with "Getting started": the owner dismissed it, or their feed had an entry. */
+  const STARTED = "zorro:feed:started";
+  function isStarted() {
+    try {
+      return localStorage.getItem(STARTED) !== null;
+    } catch {
+      return true; // A dismissal could not be kept here, and the group would come back every time.
+    }
+  }
+  function setStarted() {
+    try {
+      localStorage.setItem(STARTED, "1");
+    } catch {
+      // Storage is blocked, so the group is not shown either.
+    }
+  }
+
   function styles() {
     if (document.getElementById("zorro-stream-style")) return;
     node(document.head, "style", CSS).id = "zorro-stream-style";
@@ -277,6 +301,68 @@ ${Object.entries(LOOKS)
       el.setAttribute("aria-label", label);
       el.title = label;
       return el;
+    }
+
+    let openSettings;
+    let intro;
+    /** `whole` is false while the owner searches, and when the whole feed could not be read again. */
+    const shown = { enabled: true, whole: true };
+    function showIntro(change) {
+      Object.assign(shown, change);
+      if (intro) intro.hidden = !(shown.enabled && shown.whole);
+    }
+    /** What the owner can do before there is anything personal to show. The same for everyone, and nothing runs by itself. */
+    function gettingStarted(parent) {
+      intro = node(parent, "div", undefined, "zs-start");
+      intro.setAttribute("role", "region");
+      intro.setAttribute("aria-label", "Getting started");
+      const head = node(intro, "div", undefined, "zs-start-head");
+      const title = node(head, "div");
+      node(title, "h2", "Getting started");
+      node(title, "small", "Built-in tips, not personal updates.");
+      signButton(head, SIGNS.close, "Dismiss getting started", () => {
+        setStarted();
+        intro.remove();
+        intro = undefined;
+        document.querySelector("h1")?.focus();
+      });
+      const list = node(intro, "ul");
+      list.setAttribute("role", "list");
+      const card = (name, heading, text) => {
+        const item = node(list, "li");
+        look(item, name);
+        const main = node(item, "div", undefined, "zs-main");
+        node(main, "h3", heading);
+        node(main, "p", text);
+        return { item, actions: node(main, "div", undefined, "zs-actions") };
+      };
+      const brief = card(
+        "productivity",
+        "Say what your feed should cover",
+        "Describe it in a few sentences. Nightly reviews use your brief to choose and word updates.",
+      );
+      button(brief.actions, "Open feed brief", () => openSettings());
+      const chat = card(
+        "chat",
+        "Talk about a topic",
+        "Reviews read your main chat, so what you discuss there can lead to an update. This only starts a message, and you decide whether to send it.",
+      );
+      button(chat.actions, "Start a message", () => draft("Let's talk about "));
+      const goal = card(
+        "briefing",
+        "Add a goal",
+        "Zorro studies active goals in the background. When it finds a useful next step, a briefing appears here.",
+      );
+      node(goal.actions, "a", "Go to Goals").href = "/desk#goals";
+      // The goals plugin can be off. HEAD asks without running anything, and without an answer the card stays away.
+      goal.item.hidden = true;
+      fetch("/goals", { method: "HEAD" }).then(
+        ({ ok }) => {
+          goal.item.hidden = !ok;
+        },
+        () => {},
+      );
+      showIntro();
     }
 
     /** Closing it, also with Escape, removes it. The browser then gives the focus back to what opened it. */
@@ -357,8 +443,9 @@ ${Object.entries(LOOKS)
         "zs-off",
       );
       off.hidden = enabled;
+      showIntro({ enabled });
 
-      signButton(tools, SIGNS.sliders, "Feed settings", () => {
+      openSettings = () => {
         const dialog = modal("Feed settings");
         node(dialog, "h2", "Feed settings");
         const form = node(dialog, "form");
@@ -393,6 +480,7 @@ ${Object.entries(LOOKS)
             if (adding.checked !== enabled) {
               ({ enabled } = await api("/intelligence/feed", { enabled: adding.checked }));
               off.hidden = enabled;
+              showIntro({ enabled });
               if (enabled) news.push("The feed is on again.");
             }
             dialog.close();
@@ -404,7 +492,8 @@ ${Object.entries(LOOKS)
           }
         };
         dialog.showModal();
-      });
+      };
+      signButton(tools, SIGNS.sliders, "Feed settings", openSettings);
     }
 
     /** Searches everything in the feed, also earlier versions of an entry. Closing it brings the whole feed back. */
@@ -417,7 +506,9 @@ ${Object.entries(LOOKS)
       input.maxLength = 200;
       node(form, "button", "Search").type = "submit";
       let latest = 0;
-      let narrowed = false;
+      /** Whether the list is anything but the whole feed as it was last read. */
+      let stale = false;
+      const settle = () => showIntro({ whole: form.hidden && !stale });
       const find = async (words) => {
         const turn = ++latest;
         tell("");
@@ -425,22 +516,26 @@ ${Object.entries(LOOKS)
           const query = words ? `&q=${encodeURIComponent(words)}` : "";
           const { items } = await api(`/intelligence/stream?tab=feed${query}`);
           if (turn !== latest) return;
-          narrowed = words !== "";
-          show(items, narrowed);
+          stale = words !== "";
+          show(items, stale);
         } catch (error) {
-          if (turn === latest) tell(error.message);
+          if (turn !== latest) return;
+          stale = true;
+          tell(error.message);
         }
+        settle();
       };
-      const open = (shown) => {
-        form.hidden = !shown;
-        toggle.setAttribute("aria-expanded", String(shown));
-        (shown ? input : toggle).focus();
+      const open = (expanded) => {
+        form.hidden = !expanded;
+        toggle.setAttribute("aria-expanded", String(expanded));
+        settle();
+        (expanded ? input : toggle).focus();
       };
       const close = async () => {
         open(false);
         input.value = "";
         latest++; // What was still being looked for is not wanted any more.
-        if (narrowed) await find("");
+        if (stale) await find("");
       };
       const toggle = signButton(tools, SIGNS.search, "Search updates", () => (form.hidden ? open(true) : close()));
       toggle.setAttribute("aria-expanded", "false");
@@ -571,6 +666,7 @@ ${Object.entries(LOOKS)
     /** Lists these entries in place of the ones before. `found` says that they are search results. */
     function entries(items, found = false) {
       body?.remove();
+      intro = undefined;
       body = node(box, "div");
       const slots = new Map();
       const groups = new Map();
@@ -705,6 +801,9 @@ ${Object.entries(LOOKS)
         });
       }
       refresh();
+      if (tab !== "feed" || found) return;
+      if (items.length) setStarted();
+      else if (!isStarted()) gettingStarted(body);
     }
 
     return { preferences, search, entries };
