@@ -1,5 +1,8 @@
 export type Evidence = { id: string; text: string; at: number; speaker: "owner" | "assistant" };
 
+/** A person or group the owner says a fact is about. Never worked out from its words. */
+export type Label = { type: "person" | "group"; name: string };
+
 export type Claim = {
   text: string;
   kind: "fact" | "preference" | "boundary" | "event" | "correction";
@@ -9,6 +12,7 @@ export type Claim = {
   evidence: string[];
   validUntil?: string;
   supersedes?: string;
+  about?: Label[];
 };
 
 export type Memory = Claim & {

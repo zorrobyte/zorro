@@ -8,6 +8,7 @@ import {
   FORGET_SCRIPT,
   FORGET_STYLE,
 } from "./memory-ui.ts";
+import { PEOPLE_HTML, PEOPLE_SCRIPT } from "./people-ui.ts";
 
 const STYLE = `
   :root { color-scheme: light dark; --bg: light-dark(#fbfaf8, #161514); --fg: light-dark(#1d1b19, #ece8e3);
@@ -48,6 +49,8 @@ const FACTS_SCRIPT = `
   };
   const SOURCES = { chat: "from your chat", owner: "written by you here" };
   let ticket = 0, draftId = crypto.randomUUID();
+  // "about" is the person or group whose facts are listed, if any.
+  let about, peopleTicket = 0;
 
   const teller = (node) => (text, bad) => { node.textContent = text; node.className = bad ? "bad" : ""; };
   const note = teller($("note"));
@@ -100,7 +103,10 @@ const FACTS_SCRIPT = `
     const meta = [said && "Said " + said, !fact.origin && SOURCES[fact.source]].filter(Boolean).join(", ");
     const edit = el("button", { type: "button", textContent: "Correct" });
     const forget = el("button", { type: "button", textContent: "Forget", className: "bad" });
+    const label = el("button", { type: "button", textContent: "Label" });
+    label.onclick = () => editLabels(fact, item, label);
     const item = el("li", {}, el("p", { textContent: fact.text }));
+    if (fact.about?.length) item.append(el("p", { textContent: "About " + fact.about.map(named).join(", "), className: "dim" }));
     if (meta) item.append(el("p", { textContent: meta, className: "dim" }));
     if (fact.origin) {
       const { label, href } = fact.origin;
@@ -113,7 +119,7 @@ const FACTS_SCRIPT = `
     if (fact.secret) item.append(el("p", {
       textContent: "This looks like a password, code or account number. Zorro does not use it. You can forget it here.", className: "bad",
     }));
-    item.append(el("div", { className: "row" }, edit, forget));
+    item.append(el("div", { className: "row" }, edit, label, forget));
 
     edit.onclick = () => {
       const requestId = crypto.randomUUID();
@@ -146,12 +152,17 @@ const FACTS_SCRIPT = `
   async function load() {
     const mine = ++ticket;
     const query = $("find").value.trim();
+    const asked = [
+      query && "q=" + encodeURIComponent(query),
+      about && about.type + "=" + encodeURIComponent(about.name),
+    ].filter(Boolean).join("&");
     $("facts").setAttribute("aria-busy", "true");
+    void loadPeople();
     try {
-      const { facts } = await call("/knowledge/facts" + (query ? "?q=" + encodeURIComponent(query) : ""));
+      const { facts } = await call("/knowledge/facts" + (asked ? "?" + asked : ""));
       if (mine !== ticket) return;
       $("facts").replaceChildren(...facts.map(row));
-      $("none").textContent = facts.length ? "" : query ? "Nothing found for that." : "Zorro doesn’t know anything yet.";
+      $("none").textContent = facts.length ? "" : asked ? "Nothing found for that." : "Zorro doesn’t know anything yet.";
     } finally {
       if (mine === ticket) $("facts").removeAttribute("aria-busy");
     }
@@ -169,7 +180,7 @@ const FACTS_SCRIPT = `
   });
   run(load)();
 `;
-const SCRIPT = FACTS_SCRIPT + CONTROLS_SCRIPT + FORGET_SCRIPT;
+const SCRIPT = FACTS_SCRIPT + PEOPLE_SCRIPT + CONTROLS_SCRIPT + FORGET_SCRIPT;
 
 export const PAGE = `<!doctype html>
 <html lang="en">
@@ -186,7 +197,7 @@ export const PAGE = `<!doctype html>
     <h2><label for="text">Tell Zorro something</label></h2>
     <textarea id="text" maxlength="1000" required placeholder="My sister Ada lives in Lyon."></textarea>
     <div class="row"><button class="main">Save</button></div>
-  </form>
+  </form>${PEOPLE_HTML}
   <form id="search" role="search">
     <h2><label for="find">Find facts</label></h2>
     <div class="row"><input id="find" type="search" maxlength="500" placeholder="Family, work, travel…"><button>Search</button></div>

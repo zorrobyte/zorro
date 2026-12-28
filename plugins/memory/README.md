@@ -20,6 +20,7 @@ Long-term memory in Markdown files, inside the backend. The plugin learns from w
 | Search | `retrieval.ts`, `rank-*.ts`, `runtime-recall.ts` |
 | Optional embeddings, see [deploy/embeddings.md](../../deploy/embeddings.md) | `embeddings.ts`, `encode.py` |
 | Requests to the model | `model.ts`, `structured.ts` |
+| People and groups | `people.ts`, `people-ui.ts` |
 | Pages and API | `page.ts`, `memory-ui.ts`, `manage.ts`, `runtime-routes.ts`, `sources.ts` |
 | The owner's copy of their memory | `export.ts` |
 
@@ -31,7 +32,7 @@ A fact is a bullet, followed by a comment with its data:
 - My sister Ada lives in Lyon. <!-- zorro:memory {"op":"claim","id":"m-…","doc":"owner-…","at":…} -->
 ```
 
-The example is shortened. A `claim` also has its kind, salience, confidence, quote and evidence, and `validUntil` or `supersedes` when they apply. The visible words count, so the owner can edit them. A bullet without a comment is a fact too, a note by the owner.
+The example is shortened. A `claim` also has its kind, salience, confidence, quote and evidence, and `validUntil`, `supersedes` or `about` when they apply. The visible words count, so the owner can edit them. A bullet without a comment is a fact too, a note by the owner.
 
 | `op` | Meaning |
 | --- | --- |
@@ -46,6 +47,21 @@ The example is shortened. A `claim` also has its kind, salience, confidence, quo
 - A damaged comment fails the whole read, because it may be what says that a fact ended.
 - Files are replaced as a whole, and only if nobody changed them since they were read. They have mode 0600, the folder 0700. Links are refused.
 - `memory/.forget.json` lists the ids being forgotten and goes when that is done. If a crash comes in between, the next start finishes the work.
+
+## People and groups
+
+The owner can say whom a fact is about. The labels are part of the comment of that fact:
+
+```json
+"about":[{"type":"person","name":"Ada"},{"type":"group","name":"Choir"}]
+```
+
+- Only the owner sets them, on `/knowledge` or by hand in the file. No name is taken from the words of a fact, and the model neither sets labels nor sees them.
+- `GET /knowledge/people` counts the active facts per name on each request. Nothing about people is stored anywhere else, so what is corrected, expired or forgotten is out of the view at once.
+- Names are the same when only case or spacing differs. Two people called Ada need two names, such as "Ada (sister)".
+- A fact that replaces another takes over its labels, also when it was learned from a chat. The owner can change them.
+- Labelling rewrites the comment in place. A note without a comment gets one, and keeps its id and words. A note with an HTML comment of the owner's own is refused.
+- A fact has up to 20 labels, each up to 100 characters. A label of another shape counts as a damaged comment.
 
 ## Learning
 
@@ -98,7 +114,9 @@ An offer is used up by the first attempt and does not survive a restart.
 | Route | Body or query | Result |
 | --- | --- | --- |
 | `GET /knowledge` | | The page |
-| `GET /knowledge/facts` | `q`, optional | `{facts}` |
+| `GET /knowledge/facts` | `q`, and `person` or `group`, all optional | `{facts}` |
+| `GET /knowledge/people` | | `{people: [{name, facts}], groups: [{name, facts}]}`, with the number of facts |
+| `POST /knowledge/label` | `{id, about: [{type, name}]}`, all labels of the fact | `{stored}` |
 | `POST /knowledge/add` | `{text, requestId}` | `{stored}` |
 | `POST /knowledge/correct` | `{id, text, requestId}` | `{stored}` |
 | `POST /knowledge/forget` | `{ids, confirm: true}` | `{forgotten, remains}` |
@@ -111,7 +129,7 @@ An offer is used up by the first attempt and does not survive a restart.
 | `GET /memory/pages` | | `{pages: [{file, text, digest}]}` |
 | `POST /memory/pages` | `{file, digest, text}` | `{pages}` |
 
-A fact is `{id, text, at?, source?, origin?, secret?}`. `origin` is `{label, href?}` and leads to the first message of the batch the fact came from, or to the chat when that message was deleted. `secret` marks one that looks like a secret: the owner sees it, the model does not.
+A fact is `{id, text, at?, source?, origin?, about?, secret?}`. `origin` is `{label, href?}` and leads to the first message of the batch the fact came from, or to the chat when that message was deleted. `secret` marks one that looks like a secret: the owner sees it, the model does not.
 
 Errors are `{error}`:
 
@@ -132,7 +150,7 @@ Errors are `{error}`:
 `GET /knowledge/export` downloads `zorro-memory.json` with what memory holds now, in full and never cached. It has no access check of its own: like the other routes here, it relies on the app's sign-in, and on a backend that listens on this machine only.
 
 - `files` has `USER.md`, `MEMORY.md`, then `memory/YYYY-MM-DD.md`, oldest first. Paths are relative to the home. Files that are missing, or have nothing current in them, are left out.
-- A dated file has every active fact in its present words, and the owner's own notes and text as written. The archive's comments are not included, and so neither are ids, quotes, times, `validUntil` and links to chats. Facts that were corrected, have expired or were forgotten are left out, and so are earlier lines of standing files.
+- A dated file has every active fact in its present words, and the owner's own notes and text as written. The archive's comments are not included, and so neither are ids, quotes, times, `validUntil`, labels and links to chats. Facts that were corrected, have expired or were forgotten are left out, and so are earlier lines of standing files.
 - Standing files are as on disk, without lines that restate a fact that no longer holds. This is the filter the prompt uses.
 - Facts that look like a secret are included, because the owner sees them too. Treat the file as private.
 - Nothing else in the home is read. A link, a damaged file or one that is not UTF-8 fails the whole export with 502, rather than leaving something out unnoticed.

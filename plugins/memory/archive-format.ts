@@ -4,16 +4,19 @@
  * comment is a note, by the owner or from before there were comments.
  */
 import { createHash } from "node:crypto";
-import type { Claim, Standing } from "./claims.ts";
+import type { Claim, Label, Standing } from "./claims.ts";
 
 export const FOLDER = "memory";
 export const STANDING: readonly Standing[] = ["MEMORY.md", "USER.md"];
 
 const KINDS: readonly Claim["kind"][] = ["fact", "preference", "boundary", "event", "correction"];
 const SALIENCES: readonly Claim["salience"][] = ["high", "normal", "low"];
+const LABELS: readonly Label["type"][] = ["person", "group"];
 const MAX_TEXT = 2_000;
-const MAX_QUOTE = 8_000;
+export const MAX_QUOTE = 8_000;
 const MAX_EVIDENCE = 100;
+export const MAX_LABELS = 20;
+export const MAX_NAME = 100;
 /** The year 9999, the last one that a file name has room for. */
 const MAX_TIME = Date.UTC(9999, 0, 1);
 
@@ -76,9 +79,31 @@ const id = (value: unknown) => string(value) && ID.test(value);
 const ids = (value: unknown) => Array.isArray(value) && value.every(id);
 const source = (value: unknown) => string(value) && (DOCUMENT.test(value) || NOTES.test(value));
 
+export const isLabels = (value: unknown): value is Label[] =>
+  Array.isArray(value) &&
+  value.length <= MAX_LABELS &&
+  value.every(
+    (label) =>
+      LABELS.includes(label?.type) &&
+      string(label.name) &&
+      clean(label.name) !== "" &&
+      label.name.length <= MAX_NAME,
+  );
+/** Two labels name the same person or group when this is the same. */
+export const labelKey = ({ type, name }: Label) => `${type}:${keyOf(name).toLowerCase()}`;
+/** Labels as they are stored, each once. */
+export function tidyLabels(labels: readonly Label[]): Label[] {
+  const found = new Map<string, Label>();
+  for (const { type, name } of labels) {
+    const label = { type, name: clean(name) };
+    if (!found.has(labelKey(label))) found.set(labelKey(label), label);
+  }
+  return [...found.values()];
+}
+
 /** Whether everything about a claim but its text can be kept as it is. */
 function sound(claim: Record<string, unknown>): boolean {
-  const { kind, salience, confidence, quote, evidence, validUntil, supersedes } = claim;
+  const { kind, salience, confidence, quote, evidence, validUntil, supersedes, about } = claim;
   return (
     KINDS.includes(kind as Claim["kind"]) &&
     SALIENCES.includes(salience as Claim["salience"]) &&
@@ -93,7 +118,8 @@ function sound(claim: Record<string, unknown>): boolean {
     (validUntil === undefined ||
       (string(validUntil) &&
         (isDate(validUntil) || (INSTANT.test(validUntil) && !Number.isNaN(Date.parse(validUntil)))))) &&
-    (supersedes === undefined || id(supersedes))
+    (supersedes === undefined || id(supersedes)) &&
+    (about === undefined || isLabels(about))
   );
 }
 
@@ -101,7 +127,7 @@ function sound(claim: Record<string, unknown>): boolean {
 export function checkClaim(claim: Claim): Claim {
   const text = string(claim.text) ? clean(claim.text) : "";
   if (!text || text.length > MAX_TEXT || !sound(claim)) throw new ArchiveError("A claim is not valid");
-  const { kind, salience, confidence, quote, evidence, validUntil, supersedes } = claim;
+  const { kind, salience, confidence, quote, evidence, validUntil, supersedes, about } = claim;
   return {
     text,
     kind,
@@ -111,6 +137,7 @@ export function checkClaim(claim: Claim): Claim {
     evidence: [...evidence],
     ...(validUntil === undefined ? {} : { validUntil }),
     ...(supersedes === undefined ? {} : { supersedes }),
+    ...(about?.length ? { about: tidyLabels(about) } : {}),
   };
 }
 

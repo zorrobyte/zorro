@@ -5,7 +5,8 @@
 import { setTimeout as wait } from "node:timers/promises";
 import type { Zorro } from "../../src/plugin.ts";
 import { Archive } from "./archive.ts";
-import type { Ask, Claim, Evidence, Memory, Page, Standing } from "./claims.ts";
+import { labelKey } from "./archive-format.ts";
+import type { Ask, Claim, Evidence, Label, Memory, Page, Standing } from "./claims.ts";
 import { extract as extractClaims } from "./extract.ts";
 import { reconcile as reconcilePage } from "./reconcile.ts";
 import { retrieve } from "./retrieval.ts";
@@ -34,7 +35,7 @@ export type NativeOptions = {
   /** Ends requests to the model when Zorro stops. */
   signal: AbortSignal;
   embed?: (texts: string[]) => Promise<number[][]>;
-  archive?: Pick<Archive, "open" | "records" | "append" | "page" | "promote" | "forget" | "close">;
+  archive?: Pick<Archive, "open" | "records" | "append" | "label" | "page" | "promote" | "forget" | "close">;
   extract?: typeof extractClaims;
   reconcile?: typeof reconcilePage;
   now?: () => number;
@@ -195,18 +196,33 @@ export function createNative(zorro: Zorro, options: NativeOptions) {
 
     /** Facts for the model. */
     search: async (queries: string[], bounds: Search) => find(await usable(), queries, bounds),
-    /** Facts for the owner, who also sees those that look like a secret. These are never handed to embeddings. */
-    async list(query: string, bounds: Search): Promise<Memory[]> {
-      const items = await active();
+    /**
+     * Facts for the owner, who also sees those that look like a secret. These are never handed to embeddings. With a
+     * label, only the facts that have it.
+     */
+    async list(query: string, bounds: Search, label?: Label): Promise<Memory[]> {
+      const key = label && labelKey(label);
+      const items = (await active()).filter(
+        ({ about }) => key === undefined || about?.some((other) => labelKey(other) === key),
+      );
       if (!query)
         return items.toSorted((a, b) => (a.mentioned_at < b.mentioned_at ? 1 : -1)).slice(0, bounds.limit);
       const secret = items.filter((item) => !isUsable(item));
-      const found = await find(items.filter(isUsable), [query], bounds);
-      return [
-        ...found,
-        ...(secret.length ? await retrieve(secret, [query], { ...bounds, now: now() }) : []),
-      ].slice(0, bounds.limit);
+      const rest = items.filter(isUsable);
+      const byWords = (some: Memory[]) => retrieve(some, [query], { ...bounds, now: now() });
+      // Embeddings keep vectors for the facts of the last search only, so a part of them goes by the words.
+      const found = key === undefined ? await find(rest, [query], bounds) : await byWords(rest);
+      // The search is the model's too, so it leaves labels out.
+      const labels = new Map(items.map(({ id, about }) => [id, about]));
+      return [...found, ...(secret.length ? await byWords(secret) : [])]
+        .slice(0, bounds.limit)
+        .map((item) => {
+          const about = labels.get(item.id);
+          return about ? { ...item, about } : item;
+        });
     },
+    /** Sets the people and groups a fact is about. Only the owner does this. */
+    label: (id: string, about: Label[]) => archive.label(id, about),
     /** Those of the facts that still hold in the same words, as they are now. */
     async current(items: readonly Memory[]): Promise<Memory[]> {
       if (!items.length) return [];

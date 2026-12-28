@@ -1,10 +1,12 @@
 /** The owner's /knowledge page, and its API. What they write here is stored as it is, without asking the model. */
 import { createHash } from "node:crypto";
 import type { PluginParts } from "../../src/plugin.ts";
-import type { Memory } from "./claims.ts";
+import { isLabels, MAX_LABELS, MAX_NAME } from "./archive-format.ts";
+import type { Label, Memory } from "./claims.ts";
 import { createCleanup, type Derived } from "./cleanup.ts";
 import type { NativeMemory } from "./native.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
+import { peopleIn } from "./people.ts";
 import { similar, statementKey } from "./runtime-statements.ts";
 import { hasSecret, optsOut } from "./screen.ts";
 import type { ChatOrigin, ImportCheck, ImportResult, ShownFact } from "./types.ts";
@@ -31,7 +33,7 @@ export const refuse = (error: string, status = 400) => json({ error }, status);
 const SOURCES = ["chat", "owner", "import"] as const;
 
 const shown = (
-  { id, text, mentioned_at, document_id }: Memory,
+  { id, text, mentioned_at, document_id, about }: Memory,
   origins?: ReadonlyMap<string, ChatOrigin>,
 ): ShownFact => {
   const source = SOURCES.find((name) => document_id.startsWith(`${name}-`));
@@ -42,6 +44,7 @@ const shown = (
     ...(mentioned_at ? { at: mentioned_at } : {}),
     ...(source ? { source } : {}),
     ...(origin ? { origin } : {}),
+    ...(about?.length ? { about } : {}),
     ...(hasSecret(text) ? { secret: true as const } : {}),
   };
 };
@@ -72,6 +75,15 @@ function chosenIds(body: Record<string, unknown> | undefined): string[] | undefi
     given.every((id): id is string => typeof id === "string" && ID.test(id))
     ? [...new Set(given)]
     : undefined;
+}
+
+/** The person or group whose facts are asked for. */
+function labelIn(params: URLSearchParams): Label | undefined {
+  for (const type of ["person", "group"] as const) {
+    const name = params.get(type)?.trim().slice(0, MAX_NAME);
+    if (name) return { type, name };
+  }
+  return undefined;
 }
 
 /** Runs an action while the memory files are open. Its errors can quote facts, so they stay out of the log. */
@@ -180,9 +192,31 @@ export function knowledgeRoutes(options: {
       }),
 
     "GET /knowledge/facts": online(async (request) => {
-      const query = (new URL(request.url).searchParams.get("q") ?? "").trim().slice(0, MAX_QUERY);
+      const params = new URL(request.url).searchParams;
+      const query = (params.get("q") ?? "").trim().slice(0, MAX_QUERY);
       if (hasSecret(query)) return refuse("Search for the topic instead of the secret itself.", 422);
-      return json({ facts: await present(await memory.list(query, LISTED)) });
+      return json({ facts: await present(await memory.list(query, LISTED, labelIn(params))) });
+    }),
+
+    "GET /knowledge/people": online(async () => json(peopleIn(await memory.active()))),
+
+    // Sets all labels of a fact at once, so sending it again after a lost answer changes nothing more.
+    "POST /knowledge/label": online(async (request) => {
+      const { id, about } = (await readBody(request)) ?? {};
+      if (typeof id !== "string" || !ID.test(id)) return refuse("Choose the fact to label.");
+      if (!isLabels(about))
+        return refuse(`Name up to ${MAX_LABELS} people and groups, each in at most ${MAX_NAME} characters.`);
+      if (about.some(({ name }) => hasSecret(name)))
+        return refuse("This looks like a password, code or account number, so it was not saved.", 422);
+      const fact = await memory.label(id, about);
+      if (fact === "gone")
+        return refuse("That fact is not on the list any more. Search for it again, then label it.", 409);
+      if (fact === "commented")
+        return refuse(
+          "You wrote this fact in the log yourself, with a comment on its line. Remove the comment there, then label it.",
+          409,
+        );
+      return json({ stored: await present([fact]) });
     }),
 
     "POST /knowledge/add": online(async (request) => {

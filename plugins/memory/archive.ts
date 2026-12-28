@@ -17,14 +17,17 @@ import {
   FOLDER,
   formatLine,
   isDocument,
+  isLabels,
   isTime,
   keyOf,
   parseSource,
   STANDING,
+  tidyLabels,
 } from "./archive-format.ts";
 import { bury, matcher, withoutTraces } from "./archive-scrub.ts";
 import { byText, fold, type Source, type State } from "./archive-state.ts";
-import type { Claim, Memory, Page, Standing } from "./claims.ts";
+import type { Claim, Label, Memory, Page, Standing } from "./claims.ts";
+import { holds, relabel } from "./people.ts";
 
 /** Ids that are being forgotten, and nothing else. It is there only until all their words are gone. */
 const PENDING = `${FOLDER}/.forget.json`;
@@ -159,12 +162,37 @@ export class Archive {
         delete claim.supersedes;
         ended.add(id);
       }
+      // What replaces a fact keeps its labels, until the owner changes them.
+      claim.about ??= state.records.get(claim.supersedes ?? "")?.about;
       lines.push(formatLine({ op: "claim", id, doc, at, ...claim }, text));
       fresh.set(key, id);
       ids.add(id);
     }
     lines.push(formatLine({ op: "done", doc, at, ids: [...ids], ended: [...ended] }));
     return { lines, ids };
+  }
+
+  /**
+   * Sets whom a fact in use is about, in the line of the fact itself, and returns it. Nothing changes when it is no
+   * longer in use, or is a note that has a comment of the owner's own.
+   */
+  async label(id: string, about: Label[]): Promise<Memory | "gone" | "commented"> {
+    if (!isLabels(about)) throw new ArchiveError("A label is not valid");
+    const labels = tidyLabels(about);
+    return this.exclusive(() =>
+      this.retrying(async () => {
+        const { records, sources } = await this.load();
+        if (records.get(id)?.status !== "active") return "gone";
+        const [found, ...others] = [...sources].filter(([, source]) => holds(source, id));
+        // Two files cannot be replaced at once, and an id with two contents would make the archive unreadable.
+        if (!found || others.length) throw new ArchiveError("A fact is in more than one file");
+        const [path, source] = found;
+        const next = relabel(source, id, labels);
+        if (next === undefined) return "commented";
+        if (next !== source.text) await this.files.replace(path, source.text, next);
+        return (await this.load()).records.get(id) ?? "gone";
+      }),
+    );
   }
 
   async page(file: Standing): Promise<Page> {

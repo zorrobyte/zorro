@@ -8,8 +8,8 @@ export interface ChatOrigin {
   href?: string;
 }
 
-/** `path` and `line` are where the fact stands in the dated log, when that is known. */
-export interface ShownFact extends Partial<Pick<Memory, "path" | "line">> {
+/** `path` and `line` are where the fact stands in the dated log, when that is known. `about` is the owner's labels. */
+export interface ShownFact extends Partial<Pick<Memory, "path" | "line" | "about">> {
   id: string;
   text: string;
   /** When the owner said it. */
@@ -19,6 +19,18 @@ export interface ShownFact extends Partial<Pick<Memory, "path" | "line">> {
   origin?: ChatOrigin;
   /** It looks like a secret. Zorro does not use it. */
   secret?: true;
+}
+
+/** A name the owner labelled facts with, and how many of the facts in use have it. */
+export interface Labelled {
+  name: string;
+  facts: number;
+}
+
+/** GET /knowledge/people. The facts behind a name are at GET /knowledge/facts?person= or ?group=. */
+export interface People {
+  people: Labelled[];
+  groups: Labelled[];
 }
 
 /** Whether memory has a statement already, with the fact that says the same or nearly the same. */
