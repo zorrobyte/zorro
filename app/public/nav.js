@@ -1,7 +1,7 @@
 /**
  * Everything around the conversation: the chat list, search, menus, approvals and messages on their way.
- * Runs after the script in page.html and uses its names: thread, items, marks, busy, text, post, get, say, visit,
- * setReply, latest, older, log, live, atLatest.
+ * Runs after the script in page.html and uses its names: thread, items, marks, busy, text, drafts, post, get, say,
+ * visit, setReply, latest, older, log, live, atLatest.
  */
 (() => {
   "use strict";
@@ -265,13 +265,21 @@
     showFold();
   }
 
+  const hasDraft = (id) => (typeof drafts !== "undefined" && drafts.has(id)) || (id === thread && !!text.value);
+  /** A side chat with nothing in it, which the owner has not named, pinned, archived or begun to write in. */
+  const isBlank = (chat) => chat.id !== "main" && !chat.title && !chat.pinned && !chat.archived && !chat.busy
+    && !chat.unread && !chat.last && !hasDraft(chat.id) && !outbox.some((sent) => sent.thread === chat.id);
+  let before; // while a new chat is being made: the ids of the chats there were
+  /** Blank chats stay out of the list, except the open one and the one being made. "New chat" uses them again. */
+  const isListed = (chat) => chat.id === thread || !isBlank(chat) || (!!before && !before.has(chat.id));
+
   function showChats() {
     const shown = chats.filter((chat) => !chat.archived);
     // A list that is redrawn under the keyboard focus must not lose it, neither from a chat nor from its menu.
     const active = document.activeElement, row = active?.closest?.("#threads li, #archived li");
     const href = row?.querySelector("a").getAttribute("href"), onMenu = active?.localName === "button";
     byId("main-chat").replaceChildren(...shown.filter((chat) => chat.id === "main").map(chatRow));
-    byId("side-list").replaceChildren(...shown.filter((chat) => chat.id !== "main").map(chatRow));
+    byId("side-list").replaceChildren(...shown.filter((chat) => chat.id !== "main" && isListed(chat)).map(chatRow));
     byId("archived").replaceChildren(...chats.filter((chat) => chat.archived).map(chatRow));
     arrange();
     showFold();
@@ -319,19 +327,49 @@
   // The list also comes over the event stream, but possibly before this script has loaded.
   get("/threads", {}).then(({ threads }) => { if (!heard) take(threads); }, () => {});
 
-  byId("new").onclick = async () => {
-    byId("new").disabled = true;
+  /** The id of a blank chat to use again, the open one first. */
+  async function findBlank() {
+    const blank = chats.filter(isBlank).sort((a, b) => Number(b.id === thread) - Number(a.id === thread));
+    for (const { id } of blank) {
+      try {
+        // The list can be older than a message from another device, and does not tell of notes.
+        const { messages } = await get("/history", { thread: id, limit: 1 });
+        // Meanwhile the owner may have written in it.
+        if (!messages.length && chats.some((chat) => chat.id === id && isBlank(chat))) return id;
+      } catch (error) {
+        if (error.status !== 404) return undefined; // 404: deleted since
+      }
+    }
+    return undefined;
+  }
+  async function makeChat() {
     const response = await change("/threads", {});
-    byId("new").disabled = false;
-    if (!response) return;
+    if (!response) return undefined;
     const { id } = await response.json();
     // The event stream may have brought it already.
     if (!chats.some((chat) => chat.id === id)) {
       made.set(id, { id, title: "", unread: 0 });
       take(chats);
     }
+    return id;
+  }
+  byId("new").onclick = async () => {
+    byId("new").disabled = true;
+    before = new Set(chats.map((chat) => chat.id));
+    let id;
+    try {
+      id = (await findBlank()) ?? (await makeChat());
+    } finally {
+      before = undefined;
+      byId("new").disabled = false;
+    }
+    // It may have been made although the answer got lost. Then it is a blank chat for the next time.
+    if (!id) return showChats();
+    // Opening the chat that is open already changes neither the view nor the drawer. Closing that moves the focus.
     inArchive = false;
+    arrange();
     fold(false);
+    browse(false);
     visit(id);
     text.focus();
   };
