@@ -49,10 +49,11 @@ const RUNTIME = [
   /^app\/README\.md$/,
   /^app\/public\/[\w-]+\.(css|html|js|svg|webmanifest)$/,
   /^plugins\/[\w-]+\/[\w-]+\.(css|html|js|md|ts)$/,
-  // The one helper that is not TypeScript, for the optional embeddings. No other Python file belongs here.
-  /^plugins\/memory\/encode\.py$/,
+  // The helpers for the optional embeddings and for speech on a Mac. No other Python file belongs here.
+  /^plugins\/(memory\/encode|speech\/transcribe)\.py$/,
   /^scripts\/(backup|check-memory|doctor|release|restore)\.ts$/,
-  /^deploy\/([\w-]+\.(md|service)|Caddyfile\.example)$/,
+  // The example proxies, for the app and for public pages. A Caddyfile in use can hold the owner's address and keys.
+  /^deploy\/([\w-]+\.(md|service)|Caddyfile(\.pages)?\.example)$/,
 ];
 /** Keys that someone pasted into a file that is packed. Only those with a form that is easy to tell are found. */
 const KEYS = [

@@ -1,0 +1,31 @@
+# Optional: the public pages of pages.md, on a name of their own. Keep the app's site as it is in Caddyfile.example.
+# Never point this site at the app on 7802 or the backend on 7800.
+
+# The address of a page holds its secret token. This site keeps no access log, but when a request fails, Caddy writes
+# the whole address to its error log. This leaves that log out, for every site of this Caddy. A Caddyfile can have only
+# one block like this, at its top, so add the lines to yours if there is one.
+{
+  log default {
+    exclude http.log.error
+  }
+}
+
+pages.example.com {
+  # No `log` here. This also keeps the site out of access logs that are turned on elsewhere. Needs Caddy 2.8.
+  log_skip
+
+  @page {
+    method GET
+    path /published/space
+  }
+  handle @page {
+    # Zorro checks the exact address and the Host header again, so leave both unchanged.
+    reverse_proxy 127.0.0.1:7803 {
+      header_up -Cookie
+      header_up -Authorization
+    }
+  }
+  handle {
+    respond 404
+  }
+}

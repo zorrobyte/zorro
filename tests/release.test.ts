@@ -33,6 +33,12 @@ const refusal = (pattern: RegExp) => (error: unknown) => {
   assert.match(error.message, pattern);
   return true;
 };
+/** The build refused this one file, and nothing else. */
+const refusesOnly = (path: string) => (error: unknown) => {
+  assert.ok(error instanceof RecoveryError, String(error));
+  assert.ok(error.message.endsWith(`:\n  "${path}"`), error.message);
+  return true;
+};
 
 /** A folder for one test. The processes in `children` end before it is removed. */
 function temporary(t: TestContext) {
@@ -55,11 +61,14 @@ const PROJECT: Record<string, string> = {
   "app/README.md": "# App\n",
   "app/main.ts": "export {};\n",
   "app/public/page.html": "<!doctype html><title>Größe</title>\n",
+  "deploy/Caddyfile.example": "zorro.example.com {\n}\n",
+  "deploy/Caddyfile.pages.example": "pages.example.com {\n}\n",
   "deploy/linux.md": "# Linux\n",
   "package-lock.json": "{}\n",
   "package.json": '{ "name": "zorro", "version": "1.2.3" }\n',
   "plugins/chat/index.ts": "",
   "plugins/memory/encode.py": "import sys\n",
+  "plugins/speech/transcribe.py": "import json\n",
   "scripts/doctor.ts": "export {};\n",
   "scripts/release.ts": "export {};\n",
   // Exactly one block of the archive, which needs no padding.
@@ -183,11 +192,7 @@ test("anything unexpected in a packed folder stops the build", async (t) => {
   ];
   for (const path of unexpected) {
     writeFileSync(join(source, path), "");
-    await assert.rejects(build(), (error: unknown) => {
-      assert.ok(error instanceof RecoveryError, String(error));
-      assert.ok(error.message.endsWith(`:\n  "${path}"`), error.message);
-      return true;
-    });
+    await assert.rejects(build(), refusesOnly(path));
     rmSync(join(source, path));
   }
 
@@ -211,32 +216,74 @@ test("anything unexpected in a packed folder stops the build", async (t) => {
   await assert.rejects(build(), refusal(/already exists/));
 });
 
-test("the embeddings helper is the only Python file in a release, and is optional", async (t) => {
+test("the two Python helpers and the two example proxies are packed, and nothing like them", async (t) => {
   const { root } = temporary(t);
   const source = project(root);
-  const python = async (name: string) => {
-    const { release } = await buildRelease({ source, output: join(root, name) });
-    return release.files.map(({ path }) => path).filter((path) => !/\.(html|json|md|ts)$/.test(path));
+  const special = [
+    "deploy/Caddyfile.example",
+    "deploy/Caddyfile.pages.example",
+    "plugins/memory/encode.py",
+    "plugins/speech/transcribe.py",
+  ];
+  /** Builds and unpacks a release, and returns its files of the kinds that only these four have. */
+  const packed = async (name: string) => {
+    const { archive, release } = await buildRelease({ source, output: join(root, name) });
+    const folder = unpack(archive, join(root, `${name}-unpacked`));
+    assert.equal((await verifyRelease(folder)).files, release.files.length);
+    const found = release.files.map(({ path }) => path).filter((path) => !/\.(html|json|md|ts)$/.test(path));
+    for (const path of found) assert.equal(readFileSync(join(folder, path), "utf8"), PROJECT[path], path);
+    return found;
   };
+  assert.deepEqual(await packed("with"), special);
+
   const others = [
+    "app/public/app.js.map",
+    "deploy/.env",
+    "deploy/Caddyfile",
+    "deploy/Caddyfile.other.example",
+    "deploy/Caddyfile.pages",
+    "deploy/Caddyfile.pages.example.bak",
+    "deploy/pages/Caddyfile.pages.example",
+    "deploy/transcribe.py",
     "plugins/chat/encode.py",
+    "plugins/chat/transcribe.py",
     "plugins/memory/Encode.py.bak",
     "plugins/memory/__pycache__/encode.cpython-313.pyc",
     "plugins/memory/other.py",
+    "plugins/memory/transcribe.py",
+    "plugins/speech/.env",
+    "plugins/speech/__pycache__/transcribe.cpython-313.pyc",
+    "plugins/speech/client.js.map",
+    "plugins/speech/encode.py",
+    "plugins/speech/model/transcribe.py",
+    "plugins/speech/other.py",
+    "plugins/speech/recording.wav",
+    "plugins/speech/requirements.txt",
+    "plugins/speech/transcribe.py.bak",
+    "plugins/speech/transcribe.pyc",
+    "plugins/speech/weights.safetensors",
+    "plugins/transcribe.py",
     "scripts/encode.py",
+    "scripts/transcribe.py",
+    "src/transcribe.py",
   ];
   for (const path of others) {
     write(source, [[path, ""]]);
-    await assert.rejects(python("refused"), (error: unknown) => {
-      assert.ok(error instanceof RecoveryError, String(error));
-      assert.ok(error.message.endsWith(`:\n  "${path}"`), error.message);
-      return true;
-    });
+    await assert.rejects(packed("refused"), refusesOnly(path));
     rmSync(join(source, path));
   }
-  assert.deepEqual(await python("with"), ["plugins/memory/encode.py"]);
-  rmSync(join(source, "plugins/memory/encode.py"));
-  assert.deepEqual(await python("without"), []);
+
+  // The right name is not enough for a link, wherever it leads.
+  const outside = join(root, "outside");
+  writeFileSync(outside, "");
+  for (const path of special) {
+    rmSync(join(source, path));
+    symlinkSync(outside, join(source, path));
+    await assert.rejects(packed("refused"), refusesOnly(path));
+    rmSync(join(source, path));
+  }
+  assert.ok(!existsSync(join(root, "refused")));
+  assert.deepEqual(await packed("without"), []);
 });
 
 test("the memory check is packed when it is there, and is optional", async (t) => {
@@ -262,16 +309,16 @@ test("a key in a packed file stops the build and is not repeated", async (t) => 
   const pasted: [string, string][] = [
     ["README.md", `ZORRO_ACCESS_KEY=${value}\n`],
     ["deploy/linux.md", `    export COMPOSIO_API_KEY="${value}"\n`],
+    ["deploy/Caddyfile.pages.example", `DNS_API_TOKEN=${value}\n`],
+    ["plugins/speech/transcribe.py", `token = "hf_${value}"\n`],
     ["src/main.ts", `const key = "sk-${value}";\n`],
     ["plugins/chat/index.ts", `/* -----BEGIN PRIVATE KEY-----\n${value} */\n`],
   ];
   for (const [path, text] of pasted) {
     writeFileSync(join(source, path), text);
     await assert.rejects(build("refused"), (error: unknown) => {
-      assert.ok(error instanceof RecoveryError, String(error));
-      assert.ok(error.message.endsWith(`:\n  "${path}"`), error.message);
-      assert.ok(!error.message.includes(value));
-      return true;
+      assert.ok(!String(error).includes(value));
+      return refusesOnly(path)(error);
     });
     writeFileSync(join(source, path), PROJECT[path]!);
   }
@@ -362,7 +409,12 @@ test("a release of this project can check itself and build itself again before n
     [...new Set(paths.map((path) => path.split("/")[0]))],
     ["README.md", "app", "deploy", "package-lock.json", "package.json", "plugins", "scripts", "src"],
   );
-  const optional = ["plugins/memory/encode.py", "scripts/check-memory.ts"];
+  const optional = [
+    "deploy/Caddyfile.pages.example",
+    "plugins/memory/encode.py",
+    "plugins/speech/transcribe.py",
+    "scripts/check-memory.ts",
+  ];
   for (const path of optional) assert.equal(paths.includes(path), existsSync(join(ROOT, path)), path);
   assert.deepEqual(
     paths.filter((path) => path.startsWith("scripts/") && !optional.includes(path)),

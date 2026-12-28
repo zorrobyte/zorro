@@ -1,14 +1,24 @@
 import { serve } from "../src/server.ts";
 import { gateway } from "./gateway.ts";
+import { pagesSettings, servePages } from "./public-pages.ts";
 
 const port = Number(process.env.ZORRO_APP_PORT ?? 7802);
 const backend = Number(process.env.ZORRO_BACKEND_PORT ?? 7800);
 if (port === backend) throw Error("App and backend need separate ports");
 const origin = process.env.ZORRO_ORIGIN || undefined; // An empty setting means local mode.
-const server = await serve(port, gateway(backend, origin, process.env.ZORRO_ACCESS_KEY), origin);
+// All settings are checked before anything listens.
+const app = gateway(backend, origin, process.env.ZORRO_ACCESS_KEY);
+const pages = pagesSettings(process.env, { origin, ports: [port, backend] });
+const servers = [await serve(port, app, origin)];
+if (pages) {
+  servers.push(await servePages({ ...pages, backend }));
+  console.log("Zorro public pages on loopback port", pages.port);
+}
 console.log("Zorro app listening on loopback port", port);
 for (const signal of ["SIGTERM", "SIGINT"] as const)
   process.once(signal, () => {
-    server.close();
-    server.closeAllConnections();
+    for (const server of servers) {
+      server.close();
+      server.closeAllConnections();
+    }
   });
