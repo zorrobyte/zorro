@@ -203,6 +203,59 @@ test("a time limit follows the given clock", async () => {
   assert.equal(await at("someday", NOW), 0);
 });
 
+test("a date follows the configured zone through both daylight-saving transitions", async () => {
+  for (const [validUntil, nextMidnight] of [
+    ["2026-03-08", "2026-03-09T04:00:00Z"],
+    ["2026-11-01", "2026-11-02T05:00:00Z"],
+  ] as const) {
+    const end = Date.parse(nextMidnight);
+    for (const [now, count] of [
+      [end - 1, 1],
+      [end, 0],
+    ] as const) {
+      const results = await retrieve([memory("Museum pass", { validUntil })], ["museum"], {
+        timeZone: "America/Indiana/Indianapolis",
+        now,
+      });
+      assert.equal(results.length, count, validUntil);
+    }
+  }
+  const expiry = "2026-03-08T06:30:00Z";
+  const hit = await retrieve([memory("Museum pass", { validUntil: expiry })], ["museum"], {
+    timeZone: "America/Indiana/Indianapolis",
+    now: Date.parse(expiry),
+  });
+  assert.equal(hit.length, 0, "an absolute instant is independent of the zone");
+});
+
+test("learning shares one result budget across independent messages and skips secrets", async () => {
+  const items = [
+    memory("Plays the cello"),
+    memory("Plays the cello daily"),
+    memory("Plays the cello in town"),
+    memory("Ravi lives in Perth"),
+    memory("Studied woodwork"),
+  ];
+  const messages = [
+    "woodwork",
+    "cello",
+    "cello",
+    "",
+    "My password is secret123!",
+    "cello",
+    "cello",
+    "cello",
+    "Perth",
+  ];
+  const hits = await retrieve(items, messages, { now: NOW, mode: "messages", limit: 2 });
+  assert.equal(hits.length, 2);
+  assert.ok(hits.some(({ text }) => text.includes("Perth")));
+  assert.ok(hits.some(({ text }) => text.includes("cello")));
+  const all = await retrieve(items, messages, { now: NOW, mode: "messages", limit: 40 });
+  assert.ok(!all.some(({ text }) => text.includes("woodwork")));
+  assert.equal(new Set(all.map(({ id }) => id)).size, all.length);
+});
+
 test("a date in the future does not count as recent", async () => {
   const items = [
     memory("Drinks oat milk", { id: "a", mentioned_at: "2031-01-01T10:00:00.000Z" }),

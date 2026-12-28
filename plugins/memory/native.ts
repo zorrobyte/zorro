@@ -49,7 +49,7 @@ export function createNative(zorro: Zorro, options: NativeOptions) {
   const { ask, log, signal, embed } = options;
   const { extract = extractClaims, reconcile = reconcilePage, now = Date.now } = options;
   const { owner, timezone } = zorro.config;
-  const archive = options.archive ?? new Archive(zorro.home, timezone);
+  const archive = options.archive ?? new Archive(zorro.home, timezone, now);
 
   let ready = false;
   let lastError: string | undefined;
@@ -80,7 +80,7 @@ export function createNative(zorro: Zorro, options: NativeOptions) {
   /** Embeddings only help. When they fail or take too long, the words decide. */
   const find = async (items: Memory[], queries: string[], { tokens, limit }: Search): Promise<Memory[]> => {
     if (!items.length) return [];
-    const bounds = { tokens, limit, now: now() };
+    const bounds = { tokens, limit, now: now(), timeZone: timezone };
     if (embed) {
       const late = new AbortController();
       try {
@@ -159,9 +159,16 @@ export function createNative(zorro: Zorro, options: NativeOptions) {
     }
     const said = evidence.filter(({ speaker }) => speaker === "owner").map(({ text }) => text);
     if (!said.length) return;
-    const previous = await retrieve(await usable(), said.slice(-8), { tokens: 3_000, limit: 40, now: now() });
+    const previous = await retrieve(await usable(), said, {
+      mode: "messages",
+      tokens: 3_000,
+      limit: 40,
+      now: now(),
+      timeZone: timezone,
+    });
     const claims: Claim[] = [];
-    for (const portion of windows(evidence)) claims.push(...(await extract(portion, previous, ask, signal)));
+    for (const portion of windows(evidence))
+      claims.push(...(await extract(portion, previous, ask, signal, timezone)));
     signal.throwIfAborted();
     const there = await stillThere(zorro, evidence);
     const live = await active();
@@ -209,7 +216,8 @@ export function createNative(zorro: Zorro, options: NativeOptions) {
         return items.toSorted((a, b) => (a.mentioned_at < b.mentioned_at ? 1 : -1)).slice(0, bounds.limit);
       const secret = items.filter((item) => !isUsable(item));
       const rest = items.filter(isUsable);
-      const byWords = (some: Memory[]) => retrieve(some, [query], { ...bounds, now: now() });
+      const byWords = (some: Memory[]) =>
+        retrieve(some, [query], { ...bounds, now: now(), timeZone: timezone });
       // Embeddings keep vectors for the facts of the last search only, so a part of them goes by the words.
       const found = key === undefined ? await find(rest, [query], bounds) : await byWords(rest);
       // The search is the model's too, so it leaves labels out.

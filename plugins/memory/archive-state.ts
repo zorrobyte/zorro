@@ -1,5 +1,5 @@
 /** What the dated sources add up to. It is worked out from them on every use and stored nowhere. */
-import { ArchiveError, type Entry, keyOf } from "./archive-format.ts";
+import { ArchiveError, type Entry, expired, keyOf } from "./archive-format.ts";
 import type { Memory } from "./claims.ts";
 
 export type Source = { day: string; text: string; entries: Entry[] };
@@ -142,9 +142,7 @@ export function fold(
     const last = said.get(id) ?? 0;
     if (last > Date.parse(record.mentioned_at)) record.reinforcedAt = iso(last);
     if (ended.has(id)) record.status = "superseded";
-    // A date counts to its end where the owner lives, a time to the moment itself.
-    else if (validUntil && (validUntil.length === 10 ? today > validUntil : Date.parse(validUntil) <= now))
-      record.status = "expired";
+    else if (expired(validUntil, now, today)) record.status = "expired";
   }
   return state;
 }

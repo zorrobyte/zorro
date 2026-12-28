@@ -20,6 +20,7 @@ export type Message = Evidence & {
 };
 
 export type Frame = {
+  timeZone?: string;
   windows: Message[][];
   /** The messages a claim can cite, by id and in full. */
   citable: ReadonlyMap<string, Message>;
@@ -129,7 +130,11 @@ function related(active: readonly Memory[], messages: Iterable<Message>): Map<st
 }
 
 /** Nothing when the owner wrote nothing new that may be learned from. */
-export function frame(evidence: readonly Evidence[], previous: readonly Memory[]): Frame | undefined {
+export function frame(
+  evidence: readonly Evidence[],
+  previous: readonly Memory[],
+  timeZone?: string,
+): Frame | undefined {
   const all = visible(evidence, previous);
   const messages = all.filter((_, index) => all.slice(index, index + LEAD + 1).some(({ fresh }) => fresh));
   const citable = new Map(messages.filter(({ fresh }) => fresh).map((message) => [message.id, message]));
@@ -139,6 +144,7 @@ export function frame(evidence: readonly Evidence[], previous: readonly Memory[]
     throw new EvidenceOverflow(`More conversation than ${MAX_WINDOWS} passes can read.`);
   const active = previous.filter(({ status, text }) => status === "active" && !sensitive(text));
   return {
+    timeZone,
     windows,
     citable,
     known: related(active, citable.values()),

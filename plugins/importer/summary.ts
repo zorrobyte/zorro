@@ -1,7 +1,9 @@
 /** Finds facts in the owner's messages with memory's own extraction, which checks every quote. Saves nothing. */
+
+import { expired, localDay } from "../memory/archive-format.ts";
 import type { Ask, Claim, Evidence } from "../memory/claims.ts";
 import { extract, WINDOW } from "../memory/extract.ts";
-import { isObject, localDay } from "../memory/extract-check.ts";
+import { isObject } from "../memory/extract-check.ts";
 import { MAX_TITLE } from "./chats.ts";
 import type { Found } from "./parse.ts";
 import { type Excerpt, MAX_MESSAGE, MAX_MESSAGES } from "./select.ts";
@@ -43,17 +45,23 @@ function inventsDate({ text, validUntil }: Claim, cited: readonly Excerpt[]): bo
   );
 }
 
-export async function summarize(part: readonly Excerpt[], ask: Ask, signal: AbortSignal): Promise<Summary> {
+export async function summarize(
+  part: readonly Excerpt[],
+  ask: Ask,
+  signal: AbortSignal,
+  timeZone?: string,
+): Promise<Summary> {
   const now = Date.now();
+  const today = localDay(now, timeZone);
   // The numbers only live as long as this request.
   const evidence = part.map(
     ({ text, at }, index): Evidence => ({ id: String(index + 1), text, at: at ?? now, speaker: "owner" }),
   );
-  const claims = await extract(evidence, [], ask, signal);
+  const claims = await extract(evidence, [], ask, signal, timeZone);
   const found = claims.flatMap((claim): Found[] => {
     const cited = claim.evidence.flatMap((id) => part[Number(id) - 1] ?? []);
     const [source] = cited;
-    const over = claim.validUntil !== undefined && claim.validUntil < localDay(now);
+    const over = expired(claim.validUntil, now, today);
     if (!source || over || inventsDate(claim, cited)) return [];
     const { chat, at } = source;
     return [{ text: claim.text, source: { quote: claim.quote, chat, ...(at === undefined ? {} : { at }) } }];

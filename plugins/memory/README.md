@@ -65,6 +65,10 @@ The owner can say whom a fact is about. The labels are part of the comment of th
 
 ## Learning
 
+Learning looks up existing facts for up to eight recent owner messages. Each message gets a separate search. Their best matches share a single budget of 40 facts and about 3,000 tokens, so a late correction can replace the earlier fact. Ordinary recall still treats extra queries as rephrasings of one question.
+
+The server uses the configured owner time zone for dates in extraction, import, the archive and search. An inclusive end date lasts until the next local midnight, including on daylight-saving changes. An explicit timestamp expires at that instant.
+
 - Each chat has its own position. One that fails holds up no other.
 - `plugins.memory.captureFromNow: true` moves every position past what is in the chats, once per home. The mark `startedFromNow` is stored in the same commit, so later starts ignore the option. Batches under way are dropped, and pauses stay. Only `true` counts. See [the guide](../../docs/memory.md#upgrade-a-home-with-older-chats).
 - A batch is due after two quiet minutes, after 15 minutes at most, or at once when the chat's context was summarised.

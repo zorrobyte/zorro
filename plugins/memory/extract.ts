@@ -3,17 +3,9 @@
  * with a second review. Writes nothing. When a model cannot be reached or answers with something else, this throws and
  * the caller tries the same conversation again later.
  */
+import { localDay } from "./archive-format.ts";
 import type { Ask, Claim, Evidence, Memory } from "./claims.ts";
-import {
-  collect,
-  draftOf,
-  type Fault,
-  type Faulty,
-  FIXABLE,
-  isObject,
-  localDay,
-  MAX_CLAIMS,
-} from "./extract-check.ts";
+import { collect, draftOf, type Fault, type Faulty, FIXABLE, isObject, MAX_CLAIMS } from "./extract-check.ts";
 import { type Frame, frame, type Message } from "./extract-frame.ts";
 import { sensitive } from "./screen.ts";
 
@@ -64,17 +56,17 @@ ${CLAIM}
 Write each claim again so that it is right, or leave it out if the conversation does not support it.
 Answer with JSON: {"claims":[...]}.`;
 
-function sentAt(at: number) {
+function sentAt(at: number, timeZone?: string) {
   const date = new Date(at);
-  const weekday = date.toLocaleDateString("en-US", { weekday: "long" });
-  return `${weekday} ${localDay(at)} ${date.toLocaleTimeString("sv-SE", { timeStyle: "short" })}`;
+  const weekday = date.toLocaleDateString("en-US", { weekday: "long", timeZone });
+  return `${weekday} ${localDay(at, timeZone)} ${date.toLocaleTimeString("sv-SE", { timeStyle: "short", timeZone })}`;
 }
 
-const material = (messages: readonly Message[], { known }: Frame) => ({
+const material = (messages: readonly Message[], { known, timeZone }: Frame) => ({
   messages: messages.map(({ id, speaker, at, text, fresh }) => ({
     id,
     speaker: speaker === "owner" ? "owner" : "Zorro",
-    sent: sentAt(at),
+    sent: sentAt(at, timeZone),
     new: fresh,
     text,
   })),
@@ -136,9 +128,10 @@ export async function extract(
   previous: Memory[],
   ask: Ask,
   signal?: AbortSignal,
+  timeZone?: string,
 ): Promise<Claim[]> {
   signal?.throwIfAborted();
-  const framed = frame(evidence, previous);
+  const framed = frame(evidence, previous, timeZone);
   if (!framed) return [];
 
   const request = async (purpose: string, input: object) => {

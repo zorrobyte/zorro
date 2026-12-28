@@ -57,6 +57,7 @@ function revives(state: State, current: string, next: string): boolean {
 export class Archive {
   private readonly files: Files;
   private readonly dayOf: (at: number) => string;
+  private readonly now: () => number;
   private parsed: ReadonlyMap<string, Source> = new Map();
   /** The end of the queue. One operation runs at a time, so none sees another half done. */
   private queue: Promise<unknown> = Promise.resolve();
@@ -66,9 +67,10 @@ export class Archive {
   private epoch = 0;
   private readonly issued = new WeakMap<Page, number>();
 
-  constructor(home: string, timezone: string) {
+  constructor(home: string, timezone: string, now = () => Date.now()) {
     this.files = new Files(home);
     this.dayOf = calendar(timezone);
+    this.now = now;
   }
 
   /** Clears up after a crash, and finishes a forgetting that it cut short. */
@@ -279,7 +281,7 @@ export class Archive {
     const ids = new Set(await this.pending());
     if (!ids.size) return;
     this.epoch++;
-    const gone = Date.now();
+    const gone = this.now();
     await this.retrying(() => this.scrub(ids, gone));
     await this.files.remove(PENDING);
   }
@@ -330,7 +332,7 @@ export class Archive {
       sources.set(path, known?.text === text ? known : { day, text, entries: parseSource(path, day, text) });
     }
     this.parsed = sources;
-    return fold(sources, { now: Date.now(), dayOf: this.dayOf });
+    return fold(sources, { now: this.now(), dayOf: this.dayOf });
   }
 
   /** Adds lines to the source of a day, all of them or none. */

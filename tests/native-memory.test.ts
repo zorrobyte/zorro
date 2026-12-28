@@ -223,8 +223,9 @@ function fixture(t: TestContext) {
 }
 
 /** The memory service by itself, over a real archive. What the model would conclude is given by the test. */
-async function service(t: TestContext, options: Partial<NativeOptions> = {}) {
+async function service(t: TestContext, options: Partial<NativeOptions> = {}, timezone = "UTC") {
   const f = fixture(t);
+  f.config.timezone = timezone;
   const { zorro } = await f.open({ chat });
   const clock = { now: Date.parse("2026-12-01T10:00:00Z") };
   const shutdown = new AbortController();
@@ -256,6 +257,49 @@ const said = (id: string, text: string, speaker: Evidence["speaker"] = "owner"):
   at: Date.parse("2026-12-01T09:00:00Z"),
 });
 const texts = (facts: readonly { text: string }[]) => facts.map(({ text }) => text).sort();
+
+test("learning can correct a fact mentioned only in the eighth owner message", async (t) => {
+  const { native, clock, write } = await service(t, {
+    extract: async (messages, previous) => {
+      const old = previous.find(({ text }) => text === "Ravi lives in Lyon.");
+      assert.ok(old, "the correction needs the existing fact id");
+      return [
+        claim("Ravi lives in Perth.", [messages.at(-1)!.id], { kind: "correction", supersedes: old.id }),
+      ];
+    },
+  });
+  await native.tell("owner-ravi", "Ravi lives in Lyon.");
+  await native.tell("owner-trains", "Train itinerary for Oslo.");
+  const evidence = [];
+  for (let i = 1; i <= 8; i++) {
+    const text = i === 8 ? "Ravi lives in Perth now." : "Train itinerary for Oslo.";
+    const at = clock.now + i * 1000;
+    evidence.push({ ...said(await write(text, at), text), at });
+  }
+  await native.capture("chat-8", evidence, clock.now + 60_000);
+  assert.deepEqual(texts(await native.active()), ["Ravi lives in Perth.", "Train itinerary for Oslo."]);
+});
+
+test("search, owner list and the archive agree until Indianapolis midnight on a UTC server", async (t) => {
+  const { native, clock } = await service(
+    t,
+    {
+      extract: async () => [claim("The museum pass is valid.", ["museum"], { validUntil: "2026-12-01" })],
+    },
+    "America/Indiana/Indianapolis",
+  );
+  await native.capture("chat-day", [said("museum", "The museum pass is valid.")], clock.now);
+  const bounds = { tokens: 200, limit: 10 };
+  for (const [when, count] of [
+    ["2026-12-02T04:59:59.999Z", 1],
+    ["2026-12-02T05:00:00Z", 0],
+  ] as const) {
+    clock.now = Date.parse(when);
+    assert.equal((await native.active()).length, count, when);
+    assert.equal((await native.search(["museum"], bounds)).length, count, when);
+    assert.equal((await native.list("museum", bounds)).length, count, when);
+  }
+});
 
 test("an empty memory starts without asking the model", { timeout: 15_000 }, async (t) => {
   const f = fixture(t);

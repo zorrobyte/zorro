@@ -128,7 +128,7 @@ export const importerWith =
           };
           try {
             const signal = AbortSignal.any([request.signal, shutdown.signal]);
-            const { found, dropped } = await summarize(part, sameModel, signal);
+            const { found, dropped } = await summarize(part, sameModel, signal, zorro.config.timezone);
             return sendJson({ model, ...review(found, owner), dropped });
           } catch (error) {
             // Without the message, which could quote the chats.

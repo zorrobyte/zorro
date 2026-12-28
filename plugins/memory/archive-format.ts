@@ -70,6 +70,16 @@ export const isDate = (value: string) => {
   const at = /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(`${value}T00:00:00Z`) : Number.NaN;
   return !Number.isNaN(at) && new Date(at).toISOString().slice(0, 10) === value;
 };
+/** YYYY-MM-DD in the owner's time zone, matching the calendar of the archive. */
+export const localDay = (at: number, timeZone?: string) =>
+  new Date(at).toLocaleDateString("sv-SE", { timeZone });
+
+/** A calendar date includes that entire day for the owner. A timestamp expires at the instant it names. */
+export function expired(validUntil: string | undefined, now: number, today: string): boolean {
+  if (!validUntil) return false;
+  if (validUntil.length === 10) return !isDate(validUntil) || today > validUntil;
+  return !(now < Date.parse(validUntil));
+}
 export const isDocument = (value: string) => DOCUMENT.test(value);
 export const isTime = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) < MAX_TIME;

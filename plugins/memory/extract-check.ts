@@ -1,4 +1,5 @@
 /** Checks in code on every claim a model proposes. Nothing a model writes gets past these, whatever it is told. */
+import { isDate, localDay } from "./archive-format.ts";
 import type { Claim, Memory } from "./claims.ts";
 import { type Frame, wording } from "./extract-frame.ts";
 import { OMITTED, sensitive } from "./screen.ts";
@@ -27,15 +28,6 @@ type Checked = { claim: Claim } | Faulty;
 export const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-/** The day where Zorro runs, as YYYY-MM-DD. */
-export const localDay = (at: number) => new Date(at).toLocaleDateString("sv-SE");
-
-function isDay(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const at = Date.parse(value);
-  return !Number.isNaN(at) && new Date(at).toISOString().slice(0, 10) === value;
-}
-
 const absent = (value: unknown) => value === undefined || value === null || value === "";
 
 /** Whether the memory is more recent than the message. Old conversation must not undo it. */
@@ -47,7 +39,7 @@ function newer({ mentioned_at }: Memory, at: number) {
 export const draftOf = ({ text, kind, quote, evidence }: Draft): Draft => ({ text, kind, quote, evidence });
 
 /** The claim, or what is wrong with it. Nothing when it must not be kept in any form. */
-export function check(raw: unknown, { citable, known }: Frame): Checked | undefined {
+export function check(raw: unknown, { citable, known, timeZone }: Frame): Checked | undefined {
   if (!isObject(raw)) return undefined;
   const text = typeof raw.text === "string" ? raw.text.replace(/\s+/g, " ").trim() : "";
   const quote = typeof raw.quote === "string" ? raw.quote.trim() : "";
@@ -78,7 +70,11 @@ export function check(raw: unknown, { citable, known }: Frame): Checked | undefi
   const source = sources.find((message) => message.text.includes(quote));
   if (!source || quote.includes(OMITTED)) return wrong("citation");
 
-  if (!absent(validUntil) && !(isDay(validUntil) && validUntil >= localDay(source.at))) return wrong("date");
+  if (
+    !absent(validUntil) &&
+    !(typeof validUntil === "string" && isDate(validUntil) && validUntil >= localDay(source.at, timeZone))
+  )
+    return wrong("date");
   if (kind !== "preference" && kind !== "boundary" && RELATIVE.test(text)) return wrong("date");
 
   if (!absent(supersedes)) {

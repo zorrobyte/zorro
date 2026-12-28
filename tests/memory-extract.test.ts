@@ -265,6 +265,19 @@ test("an old message cannot undo a newer memory", async () => {
   model.done();
 });
 
+test("the owner's local evening has the same date in extraction, validation and review", async () => {
+  const text = "I have a pass until the end of December 1, 2026.";
+  const evidence = [owner("1", text, Date.parse("2026-12-02T04:10:00Z"))];
+  const pass = claim("Pass valid through December 1, 2026.", text, ["1"], {
+    kind: "event",
+    validUntil: "2026-12-01",
+  });
+  const model = script(found(pass), allOk);
+  assert.deepEqual(await extract(evidence, [], model.ask, undefined, "America/Indiana/Indianapolis"), [pass]);
+  for (const request of model.calls) assert.match(JSON.stringify(request.input), /Tuesday 2026-12-01 23:10/);
+  model.done();
+});
+
 test("an event needs a date that still means something later", async () => {
   const evidence = [owner("1", "I'm flying to Oslo tomorrow and stay until Friday.")];
   const event = (text: string, validUntil?: string) =>
