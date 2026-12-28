@@ -22,7 +22,44 @@
     node.append(...kids.filter((kid) => kid !== undefined));
     return node;
   };
-  const when = (at) => new Date(at).toLocaleString();
+  const when = (at) => new Date(at).toLocaleString(window.zorroLanguage?.tag);
+
+  // ---- The language of this window ----
+
+  /** What language.js has a translation of. Everything else is shown in English. */
+  const KEYS = {
+    "Save": "action.save", "Saved.": "state.saved", "Try again": "action.retry", "Loading…": "state.loading", "Unavailable": "state.unavailable",
+    "Leave without saving your changes?": "settings.unsaved",
+    "Settings": "nav.settings", "Search settings": "settings.search", "Search results": "search.results", "No settings found.": "settings.none",
+    "Settings categories": "settings.categories", "Categories": "settings.categories", "Close settings": "settings.close",
+    "General": "settings.general", "Server status": "settings.status", "Browser": "settings.browser", "Connectors": "settings.connectors",
+    "Computer use": "settings.computer", "File system": "settings.files", "Dictation": "settings.dictation", "Wallet": "settings.wallet",
+    "Passwords": "settings.passwords", "Permissions": "settings.permissions", "Messaging channels": "settings.channels", "Devices": "settings.devices",
+    "Data controls": "settings.data", "Voice and avatar": "settings.voice", "Help & support": "settings.help", "Log out": "settings.logout",
+    "Appearance": "settings.appearance", "Theme": "settings.theme", "Dark": "settings.theme.dark", "Light": "settings.theme.light",
+    "Match this device": "settings.theme.system", "Accent colour": "settings.accent", "Text size": "settings.size", "Reduce motion": "settings.motion",
+    "Notifications": "settings.notifications", "Keyboard shortcuts": "settings.keyboard",
+    "Language": "settings.language", "Interface language": "settings.language.interface", "Follow this browser": "settings.language.browser",
+    "Speech language": "settings.language.speech",
+    "Send the message": "shortcut.send", "New line": "shortcut.line", "Cancel a reply, dictation or live voice": "shortcut.cancel",
+    "Open settings": "shortcut.settings", "Go back, then close": "shortcut.back",
+    "Shift": "key.shift", "Ctrl": "key.ctrl", "Enter": "key.enter", "Esc": "key.escape",
+  };
+  /** The text of language.js, or the English one: also on a page without that script, and for a key it does not have. */
+  function t(key, english, vars) {
+    const client = window.zorroLanguage;
+    if (!client || client.locale === "en") return english;
+    const text = client.t(key, vars);
+    return text === key ? english : text;
+  }
+  const tr = (english) => (Object.hasOwn(KEYS, english) ? t(KEYS[english], english) : english);
+  /**
+   * The label of a row that is Zorro's own. Any other label stays as it is, because it can be a name that the owner or an
+   * app gave: a calendar called "Notifications" keeps its name. The English one identifies the row in every language.
+   */
+  const known = (name) => ({ name, shown: tr(name) });
+  const nameOf = (label) => label.name ?? label;
+
   const PLUGIN_OFF = "The plugin for this is off.";
   // The app in front of Zorro keeps the sign-ins, not a plugin. The combined service has no such list.
   const NO_SIGN_INS = "What serves this page keeps no sign-ins. The separate app does (npm run app).";
@@ -91,7 +128,7 @@
 
   // ---- The window ----
 
-  let dialog, side, search, list, results, back, title, status, body;
+  let dialog, side, heading, search, list, results, back, title, closer, status, body;
   /** The pages that led here: a category first, then what was opened inside it. */
   let stack = [];
   let turn = 0;
@@ -108,7 +145,7 @@
     status.textContent = message;
   };
   function leave() {
-    if (unsaved() && !confirm("Leave without saving your changes?")) return false;
+    if (unsaved() && !confirm(tr("Leave without saving your changes?"))) return false;
     unsaved = never;
     return true;
   }
@@ -133,6 +170,17 @@
     });
   }
 
+  /** Names the page and the way back. */
+  function head() {
+    const parent = tr(stack.at(-2)?.title ?? "Categories");
+    title.textContent = tr(stack.at(-1).title);
+    back.setAttribute("aria-label", t("settings.back", `Back to ${parent}`, { title: parent }));
+  }
+  /** After a page was drawn again in place: back to the row that was used, unless the owner moved on. */
+  function refocus(name) {
+    if (document.activeElement === title) rows.get(name)?.focus();
+  }
+
   /** Draws the page on top of the stack. With `keep` it is drawn again in place, after a change. */
   async function show(keep = false) {
     const mine = ++turn, page = stack.at(-1);
@@ -140,16 +188,14 @@
     settling = [];
     rows = new Map();
     unsaved = never;
-    const parent = stack.at(-2)?.title ?? "Categories";
-    title.textContent = page.title;
-    back.setAttribute("aria-label", `Back to ${parent}`);
+    head();
     back.className = stack.length > 1 ? "zs-icon zs-back" : "zs-icon zs-back zs-root";
     for (const button of list.children)
       if (button.category === stack[0].id) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     if (!keep) {
       say("");
-      body.replaceChildren(el("p", { className: "zs-note", textContent: "Loading…" }));
+      body.replaceChildren(el("p", { className: "zs-note", textContent: tr("Loading…") }));
       body.scrollTop = 0;
     }
     const content = el("div", { className: "zs-page" });
@@ -159,7 +205,7 @@
       if (mine !== turn) return;
       content.replaceChildren(
         el("p", { className: "zs-note zs-bad", role: "alert", textContent: error.message }),
-        el("button", { type: "button", className: "zs-button", textContent: "Try again", onclick: () => show() }),
+        el("button", { type: "button", className: "zs-button", textContent: tr("Try again"), onclick: () => show() }),
       );
     }
     if (mine !== turn) return;
@@ -221,7 +267,7 @@
   }
 
   /** Runs a change and says how it went. `work` returns false when the owner changed their mind. */
-  async function run(control, work, { done = "Saved.", again = false } = {}) {
+  async function run(control, work, { done, again = false } = {}) {
     if (control.getAttribute("aria-busy") === "true") return false;
     const where = stack.at(-1);
     const here = () => dialog.open && stack.at(-1) === where;
@@ -230,7 +276,7 @@
     try {
       if ((await work()) === false) return false;
       if (again && here()) await show(true);
-      if (here()) say(done);
+      if (here()) say(done ?? tr("Saved.")); // in the language that was just chosen
       return true;
     } catch (error) {
       if (here()) say(error.message, true);
@@ -252,7 +298,7 @@
   }
   const note = (page, text, bad) => page.append(el("p", { className: bad ? "zs-note zs-bad" : "zs-note", textContent: text }));
   const words = (label, about, id) => el("span", { className: "zs-text" },
-    el("b", { id, textContent: label }), about ? el("small", { id: id && `${id}-about`, textContent: about }) : undefined);
+    el("b", { id, textContent: label.shown ?? label }), about ? el("small", { id: id && `${id}-about`, textContent: about }) : undefined);
   function row(box, label, about, ...controls) {
     const id = `zs-${++serial}`;
     controls.forEach((control, index) => {
@@ -263,20 +309,20 @@
       if (about) control.setAttribute("aria-describedby", `${id}-about`);
     });
     const node = el("div", { className: "zs-row" }, words(label, about, id), ...controls);
-    rows.set(label, node);
+    rows.set(nameOf(label), node);
     box.append(node);
     return node;
   }
   function unavailable(box, label, why) {
     const node = row(box, label, why);
     node.className = "zs-row zs-off";
-    node.append(el("span", { className: "zs-badge", textContent: "Unavailable" }));
+    node.append(el("span", { className: "zs-badge", textContent: tr("Unavailable") }));
     return node;
   }
   function open(box, label, about, page) {
-    const node = el("button", { type: "button", className: "zs-row zs-open", onclick: () => push(page, label) },
+    const node = el("button", { type: "button", className: "zs-row zs-open", onclick: () => push(page, nameOf(label)) },
       words(label, about), el("span", { className: "zs-chevron", "aria-hidden": "true", textContent: "›" }));
-    rows.set(label, node);
+    rows.set(nameOf(label), node);
     box.append(node);
   }
   /** A link to one of Zorro's pages. A page that nothing serves is shown as unavailable instead. */
@@ -331,7 +377,7 @@
     const before = new Map(fields.map(([name, control]) => [name, control.value]));
     const changes = () => Object.fromEntries(
       fields.filter(([name, control]) => control.value !== before.get(name)).map(([name, control]) => [name, control.value]));
-    const button = el("button", { type: "submit", className: "zs-button zs-primary", textContent: "Save", disabled: true });
+    const button = el("button", { type: "submit", className: "zs-button zs-primary", textContent: tr("Save"), disabled: true });
     unsaved = () => Object.keys(changes()).length > 0;
     const check = () => { button.disabled = !Object.keys(changes()).length; };
     const node = el("form", { oninput: check, onchange: check, onsubmit: (event) => {
@@ -447,17 +493,46 @@
   const mac = /mac|iphone|ipad/i.test(navigator.platform ?? "");
   const shortcuts = { title: "Keyboard shortcuts", render(page) {
     const keys = (box, label, ...pressed) =>
-      row(box, label, "").append(el("span", { className: "zs-keys" }, ...pressed.map((key) => el("kbd", { textContent: key }))));
+      row(box, known(label), "").append(el("span", { className: "zs-keys" }, ...pressed.map((key) => el("kbd", { textContent: tr(key) }))));
     const chat = group(page, "In a chat");
     keys(chat, "Send the message", "Enter");
     keys(chat, "New line", "Shift", "Enter");
     keys(chat, "Cancel a reply, dictation or live voice", "Esc");
-    const here = group(page, "Settings");
+    const here = group(page, tr("Settings"));
     keys(here, "Open settings", mac ? "⌘" : "Ctrl", ",");
     keys(here, "Go back, then close", "Esc");
     toggle(here, "Shortcut for settings", "Turn it off if you need these keys for something else.",
       local.get(SHORTCUT) !== "off", (on) => local.set(SHORTCUT, on ? "" : "off"));
     unavailable(group(page, "Everywhere on your computer"), "Global shortcuts", "A web page only sees keys while it is in front. The optional desktop app has one to show or hide its window. It is off until you turn it on in the app’s Options menu.");
+  } };
+
+  const ONLY_ENGLISH = "This page is only in English.";
+  /** The languages of language.js. The one in use has a mark, and each says how much of Zorro it covers. */
+  const languages = { title: "Interface language", render(page) {
+    const client = window.zorroLanguage;
+    if (!client) return unavailable(group(page), known("Interface language"), ONLY_ENGLISH);
+    const chosen = client.get();
+    const box = group(page, "", client.t("settings.language.about"));
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-labelledby", title.id);
+    const offer = (code, label, about) => {
+      const text = words(label, about), current = code === chosen;
+      if (code) text.children[0].lang = code; // so that a screen reader pronounces the name
+      const node = el("button", { type: "button", className: "zs-row zs-open", "aria-current": current ? "true" : undefined }, text,
+        current ? el("span", { className: "zs-check", "aria-hidden": "true", textContent: "✓" }) : undefined);
+      node.onclick = async () => {
+        if (await run(node, () => client.set(code), { again: true })) refocus(nameOf(label));
+      };
+      rows.set(nameOf(label), node);
+      box.append(node);
+    };
+    offer("", known("Follow this browser"), chosen ? undefined : client.choices[client.locale]);
+    for (const [code, name] of Object.entries(client.choices)) {
+      const here = client.name(code);
+      const covers = code === "en" ? t("settings.language.all", "Every page")
+        : t("settings.language.core", "Core interface: navigation, chat and main settings");
+      offer(code, name, here.toLowerCase() === name.toLowerCase() ? covers : `${here} · ${covers}`);
+    }
   } };
 
   async function general(page) {
@@ -471,25 +546,29 @@
       open(profile, "Model and thinking", `${model} · thinking ${(LEVELS[state.thinking] ?? state.thinking).toLowerCase()}`, editModel);
     } else unavailable(profile, "Name, personality and model", PLUGIN_OFF);
 
-    const appearance = group(page, "Appearance", "Kept in this browser, for the chat, the desk and this window. Spaces and other pages keep their own colours.");
+    const appearance = group(page, tr("Appearance"), "Kept in this browser, for the chat, the desk and this window. Spaces and other pages keep their own colours.");
     const look = window.zorroAppearance; // appearance.js
     if (look) {
-      const choice = (label, about, name) =>
-        row(appearance, label, about, select(look.choices[name], look.get(name), (value) => look.set(name, value)));
+      const choice = (label, about, name) => row(appearance, known(label), about,
+        select(Object.entries(look.choices[name]).map(([value, text]) => [value, tr(text)]), look.get(name), (value) => look.set(name, value)));
       choice("Theme", "", "theme");
       choice("Accent colour", "For links, buttons and what is selected.", "accent");
       choice("Text size", "For messages and the desk.", "size");
-      toggle(appearance, "Reduce motion", "Stops animations, also when your device allows them.", look.get("motion") === "less",
+      toggle(appearance, known("Reduce motion"), "Stops animations, also when your device allows them.", look.get("motion") === "less",
         (on) => look.set("motion", on ? "less" : ""));
-    } else unavailable(appearance, "Theme", "This page only has one look.");
+    } else unavailable(appearance, known("Theme"), "This page only has one look.");
 
-    const language = group(page, "Language");
-    unavailable(language, "Interface language", "The interface is only in English.");
-    row(language, "Speech language", `Follows your browser: ${navigator.language || "en-US"}.`);
+    const spoken = group(page, tr("Language")), client = window.zorroLanguage;
+    if (client) {
+      const chosen = client.get(), shown = client.choices[client.locale];
+      open(spoken, known("Interface language"), chosen ? shown : `${tr("Follow this browser")} · ${shown}`, languages);
+    } else unavailable(spoken, known("Interface language"), ONLY_ENGLISH);
+    const speech = navigator.language || "en-US";
+    row(spoken, known("Speech language"), t("settings.language.speech.about", `Follows your browser: ${speech}.`, { language: speech }));
 
     const more = group(page, "More");
-    open(more, "Notifications", "In this browser and on your phone", notifications);
-    open(more, "Keyboard shortcuts", "What the keys do", shortcuts);
+    open(more, known("Notifications"), "In this browser and on your phone", notifications);
+    open(more, known("Keyboard shortcuts"), "What the keys do", shortcuts);
   }
 
   // ---- Server status ----
@@ -763,7 +842,7 @@
     button.onclick = () => (stop ? (end(), say("")) : run(button, start, { done: "Speak: the bar should move." }));
     devices.onchange = () => {
       client?.setMicrophone(devices.value);
-      if (!stop) return client && say("Saved.");
+      if (!stop) return client && say(tr("Saved."));
       end();
       return run(devices, start, { done: "Speak: the bar should move." });
     };
@@ -872,7 +951,7 @@
       fill();
       voices.onchange = () => {
         setVoice(voices.value);
-        say("Saved.");
+        say(tr("Saved."));
       };
       synth.addEventListener?.("voiceschanged", fill);
       cleanups.push(() => synth.removeEventListener?.("voiceschanged", fill));
@@ -912,9 +991,10 @@
   // ---- Devices, data, help and log out ----
 
   function reset() {
-    if (!confirm("Forget the appearance, voice, notification and shortcut choices in this browser?")) return false;
+    if (!confirm("Forget the appearance, language, voice, notification and shortcut choices in this browser?")) return false;
     for (const key of [VOICE.notify, VOICE.consent, VOICE.localConsent, SHORTCUT]) local.set(key, "");
     window.zorroAppearance?.reset();
+    window.zorroLanguage?.set("");
     const client = window.zorroSpeech;
     client?.choose("");
     client?.setVoice("");
@@ -967,7 +1047,7 @@
       navigator.userAgentData?.platform || navigator.platform || "Unknown system",
       window.isSecureContext === false ? "not a secure address: no microphone or notifications" : "secure address",
     ].join(" · "));
-    row(here, "Choices kept in this browser", "Appearance, voice, notifications and shortcuts.",
+    row(here, "Choices kept in this browser", "Appearance, language, voice, notifications and shortcuts.",
       action("Reset", reset, { kind: "zs-danger", again: true, done: "Back to the defaults." }));
     const signed = group(page, "Sign-ins"), phone = group(page, "Phone");
     row(group(page, "Apps"), "Desktop and phone apps", "Both are optional and show this same interface. The desktop app opens Zorro on this computer or at its HTTPS address. The phone app needs remote mode, with an HTTPS address. You build them from the desktop and mobile folders of the project. Their READMEs have the steps.");
@@ -1026,7 +1106,7 @@
     link(box, "Guide and problem report", "How things work, and a report that only you copy or save", "/help", none);
     row(box, "Ask Zorro", "Puts a question in the message box. You send it.",
       action("Write a question", () => draft("How do I "), { done: "" }));
-    open(box, "Keyboard shortcuts", "What the keys do", shortcuts);
+    open(box, known("Keyboard shortcuts"), "What the keys do", shortcuts);
     link(box, "Activity", "What Zorro did in the background", "/desk#activity");
     link(box, "Feedback", "Rate messages Zorro sent by itself", "/feedback");
     row(box, "Connection", "Whether Zorro answers this browser.",
@@ -1037,9 +1117,9 @@
   function logout(page) {
     const box = group(page);
     if (location.protocol !== "https:")
-      return unavailable(box, "Log out", "There is no sign-in at this address: only this computer can open it.");
+      return unavailable(box, known("Log out"), "There is no sign-in at this address: only this computer can open it.");
     // A real form post, so the server can end the session and lead back to the sign-in page.
-    const button = el("button", { type: "submit", className: "zs-button zs-danger", textContent: "Log out" });
+    const button = el("button", { type: "submit", className: "zs-button zs-danger", textContent: tr("Log out") });
     row(box, "This browser", "Work that is running goes on. Other devices stay signed in.",
       el("form", { action: "/logout", method: "post" }, button));
     open(box, "Other devices", "See who is signed in, and sign them out", { title: "Devices", render: devices });
@@ -1050,12 +1130,12 @@
   /** `finds` lists the settings that search knows: label, other words for it, and the page it is on. */
   const CATEGORIES = [
     { id: "general", label: "General", render: general,
-      pages: { name: editName, personality: editPersona, model: editModel, notifications, shortcuts },
+      pages: { name: editName, personality: editPersona, model: editModel, language: languages, notifications, shortcuts },
       finds: [["Name", "profile rename assistant", "name"], ["Personality", "profile persona tone style answer language", "personality"],
         ["Model and thinking", "llm provider reasoning", "model"], ["Theme", "appearance dark light mode colour color"],
         ["Accent colour", "appearance color highlight blue green purple orange pink"],
         ["Text size", "appearance font zoom larger"], ["Reduce motion", "appearance animation accessibility"],
-        ["Interface language", "translation english"], ["Notifications", "alerts push", "notifications"],
+        ["Interface language", "translation locale english spanish español french français"], ["Notifications", "alerts push", "notifications"],
         ["Proactive messages", "quiet pause interrupt initiative", "notifications"],
         ["Keyboard shortcuts", "keys hotkeys", "shortcuts"]] },
     { id: "status", label: "Server status", render: service("overview"),
@@ -1123,15 +1203,19 @@
       const node = el("button", { type: "button", onclick: () => {
         picked = node;
         return go(category, page, label);
-      } }, label ?? category.label, label ? el("small", { textContent: category.label }) : undefined);
+      } }, tr(label ?? category.label), label ? el("small", { textContent: tr(category.label) }) : undefined);
       return node;
     };
+    // The English words find a setting in every language, because not all of them are translated.
+    const both = (text) => `${text} ${tr(text)}`;
     const found = CATEGORIES.flatMap((category) => [
-      ...(hit(category.label) ? [pick(category)] : []),
-      ...category.finds.filter(([label, more]) => hit(`${label} ${more} ${category.label}`)).map(([label, , page]) => pick(category, label, page)),
+      ...(hit(both(category.label)) ? [pick(category)] : []),
+      ...category.finds.filter(([label, more]) => hit(`${both(label)} ${more} ${both(category.label)}`))
+        .map(([label, , page]) => pick(category, label, page)),
     ]);
-    results.replaceChildren(
-      el("p", { className: "zs-note", role: "status", textContent: found.length ? `${found.length} found` : "No settings found." }), ...found);
+    const count = found.length;
+    results.replaceChildren(el("p", { className: "zs-note", role: "status",
+      textContent: count ? t("settings.found", `${count} found`, { count }) : tr("No settings found.") }), ...found);
   }
 
   const CSS = `
@@ -1188,6 +1272,7 @@
     #zorro-settings .zs-text b { display: block; font-weight: 500; }
     #zorro-settings .zs-off .zs-text b { color: var(--zs-dim); }
     #zorro-settings .zs-chevron { color: var(--zs-dim); font-size: 18px; }
+    #zorro-settings .zs-check { flex: none; color: var(--zs-link); font-size: 18px; } #zorro-settings [aria-current=true] .zs-text b { font-weight: 650; }
     #zorro-settings .zs-badge { padding: 2px 10px; border: 1px solid var(--zs-line); border-radius: 20px; font-size: 12.5px; color: var(--zs-dim); }
     #zorro-settings .zs-found { box-shadow: inset 0 0 0 2px var(--zs-blue); }
     #zorro-settings .zs-button { display: inline-block; min-height: 36px; padding: 7px 14px; border-radius: 10px; background: var(--zs-raised);
@@ -1225,25 +1310,37 @@
     }
     @media (prefers-reduced-motion: no-preference) { #zorro-settings .zs-switch::before { transition: left .15s; } }`;
 
+  /** Names the parts that stay while the pages change. */
+  function label() {
+    search.placeholder = tr("Search settings");
+    search.setAttribute("aria-label", tr("Search settings"));
+    heading.textContent = tr("Settings");
+    list.setAttribute("aria-label", tr("Settings categories"));
+    results.setAttribute("aria-label", tr("Search results"));
+    closer.setAttribute("aria-label", tr("Close settings"));
+    CATEGORIES.forEach((category, index) => { list.children[index].textContent = tr(category.label); });
+  }
   function build() {
     document.head.append(el("style", { textContent: CSS }));
-    search = el("input", { type: "search", placeholder: "Search settings", autocomplete: "off", "aria-label": "Search settings", oninput: filter,
+    search = el("input", { type: "search", autocomplete: "off", oninput: filter,
       onkeydown: (event) => {
         if (event.key !== "Enter" || event.isComposing) return;
         event.preventDefault();
         [...results.children].find((node) => node.tagName === "BUTTON")?.click();
       } });
-    list = el("div", { className: "zs-list", role: "navigation", "aria-label": "Settings categories" },
-      ...CATEGORIES.map((category) => el("button", { type: "button", category: category.id, textContent: category.label, onclick: () => go(category) })));
-    results = el("div", { className: "zs-list", role: "region", "aria-label": "Search results", hidden: true });
-    side = el("div", { className: "zs-side" }, el("strong", { textContent: "Settings" }), search, list, results);
+    list = el("div", { className: "zs-list", role: "navigation" },
+      ...CATEGORIES.map((category) => el("button", { type: "button", category: category.id, onclick: () => go(category) })));
+    results = el("div", { className: "zs-list", role: "region", hidden: true });
+    heading = el("strong");
+    side = el("div", { className: "zs-side" }, heading, search, list, results);
     back = el("button", { type: "button", className: "zs-icon zs-back", textContent: "‹", onclick: goBack });
     title = el("h2", { id: "zorro-settings-title", tabIndex: -1 });
     status = el("p", { className: "zs-status", role: "status" });
     body = el("div", { className: "zs-body" });
+    closer = el("button", { type: "button", className: "zs-icon zs-close", textContent: "✕", onclick: close });
     dialog = el("dialog", { id: "zorro-settings", "aria-labelledby": "zorro-settings-title" }, side,
-      el("div", { className: "zs-main" }, el("div", { className: "zs-head" }, back, title), status, body),
-      el("button", { type: "button", className: "zs-icon zs-close", "aria-label": "Close settings", textContent: "✕", onclick: close }));
+      el("div", { className: "zs-main" }, el("div", { className: "zs-head" }, back, title), status, body), closer);
+    label();
 
     // Escape goes back before it closes, and does not reach the page, where it would end a voice conversation.
     dialog.addEventListener("keydown", (event) => {
@@ -1291,8 +1388,22 @@
     return drawn;
   };
 
+  // The language was changed: here, in another tab, or in the browser itself.
+  window.addEventListener("zorro-language", async () => {
+    if (!dialog) return;
+    label();
+    if (search.value) filter();
+    if (!stack.length) return;
+    const used = document.activeElement;
+    // Drawing again would lose what is being typed. The rest of the page follows when it is opened the next time.
+    if (unsaved() || (body.contains(used) && ["INPUT", "TEXTAREA"].includes(used.tagName))) return head();
+    const at = [...rows].find(([, row]) => row.contains(used))?.[0];
+    await show(true);
+    refocus(at);
+  });
+
   document.addEventListener("keydown", (event) => {
-    if (event.key !== "," || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.defaultPrevented) return;
+    if (event.key !== ","|| !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.defaultPrevented) return;
     if (local.get(SHORTCUT) === "off" || dialog?.open) return;
     event.preventDefault();
     window.zorroSettings();

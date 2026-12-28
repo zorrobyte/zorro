@@ -17,6 +17,15 @@
 
   // ---- Text ----
 
+  /** language.js, on a page that loads it. Without it everything is in English. */
+  const language = window.zorroLanguage;
+  /** A text of the interface with its {blanks} filled in. One that language.js does not have is shown in English. */
+  function t(key, english, vars = {}) {
+    const text = language?.t(key, vars) ?? key;
+    return text === key ? english.replace(/\{(\w+)\}/g, (blank, name) => String(vars[name] ?? blank)) : text;
+  }
+  const untitled = () => t("chats.new", "New chat");
+
   const wordsOf = (query) => query.toLowerCase().split(/\s+/).filter(Boolean);
   const holds = (text, words) => {
     const lower = text.toLowerCase();
@@ -38,6 +47,7 @@
   /** Milliseconds from a number or a date in text; 0 when there is none. */
   const timeOf = (value) => (value ? new Date(value).getTime() || 0 : 0);
   function ago(at) {
+    if (language) return language.ago(at);
     const minutes = Math.floor((Date.now() - at) / 60e3);
     if (minutes < 1) return "now";
     if (minutes < 60) return `${minutes}m ago`;
@@ -58,10 +68,16 @@
   /** Hits whose own name matches come before those that only mention the words. */
   const rankOf = (title, words) => (!holds(title, words) ? 0 : title.toLowerCase().startsWith(words[0]) ? 2 : 1);
 
+  // Words of the interface in a hit are getters: they are read again when the language changes. What the owner or Zorro
+  // wrote goes into them as it is.
   const chatHit = (chat) => ({
     kind: "chat",
-    title: chat.title || "New chat",
-    text: chat.last ? `${chat.last.role === "owner" ? "You: " : ""}${chat.last.text}` : "Nothing yet",
+    get title() { return chat.title || untitled(); },
+    get text() {
+      if (!chat.last) return t("chats.empty", "Nothing yet");
+      const { role, text } = chat.last;
+      return role === "owner" ? t("chats.you", "You: {text}", { text }) : `${text}`;
+    },
     at: timeOf(chat.last?.at),
     href: `/#thread/${chat.id}`,
   });
@@ -79,7 +95,8 @@
       needs: ["/threads"],
       async find(words, signal) {
         const { threads } = await read("/threads", signal);
-        return threads.map(chatHit).filter((hit) => holds(hit.title, words)).map((hit) => ({ ...hit, rank: rankOf(hit.title, words) }));
+        return threads.map(chatHit).filter((hit) => holds(hit.title, words))
+          .map((hit) => Object.assign(hit, { rank: rankOf(hit.title, words) }));
       },
     },
     {
@@ -89,7 +106,11 @@
         const { results } = await read(`/search?q=${encodeURIComponent(words.join(" "))}`, signal);
         return results.map((hit) => ({
           kind: "message",
-          title: `${hit.role === "owner" ? "You" : "Zorro"} in ${hit.title || "New chat"}`,
+          get title() {
+            const title = hit.title || untitled();
+            return hit.role === "owner" ? t("search.by.you", "You in {title}", { title })
+              : t("search.by.zorro", "Zorro in {title}", { title });
+          },
           text: hit.text,
           at: timeOf(hit.at),
           href: `/#thread/${hit.thread}/message/${hit.id}`,
@@ -106,11 +127,12 @@
           const details = [goal.why, goal.next, ...(goal.notes ?? [])].filter(Boolean);
           if (!holds([goal.title, ...details].join("\n"), words)) return [];
           const text = details.find((detail) => words.some((word) => detail.toLowerCase().includes(word))) ?? details[0] ?? "";
-          const state = { done: "Done", dropped: "Archived" }[goal.status];
+          const state = () => goal.status === "done" ? t("search.goal.done", "Done")
+            : goal.status === "dropped" ? t("search.goal.dropped", "Archived") : "";
           return [{
             kind: "goal",
             title: goal.title,
-            text: [state, excerpt(text, words)].filter(Boolean).join(" · "),
+            get text() { return [state(), excerpt(text, words)].filter(Boolean).join(" · "); },
             at: timeOf(goal.updatedAt),
             // Goals were known by their title before they had an id.
             href: `/desk#goals?goal=${encodeURIComponent(goal.id ?? goal.title)}`,
@@ -163,16 +185,19 @@
     const on = await Promise.all(SOURCES.map(async ({ needs }) => (await Promise.all(needs.map(served))).every(Boolean)));
     return SOURCES.filter((_, i) => on[i]);
   }
-  const listed = (names) => new Intl.ListFormat("en").format([...new Set(names)]);
+  function listed(names) {
+    const words = [...new Set(names)].map((name) => t(`search.source.${name}`, name));
+    return language ? language.list(words) : new Intl.ListFormat("en").format(words);
+  }
 
   // ---- The dialog ----
 
   const KINDS = {
-    chat: ["Chat", "M4 5h16v11H9l-5 4z"],
-    message: ["Message", "M5 8h14M5 12h14M5 16h8"],
-    goal: ["Goal", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"],
-    file: ["File", "M6 3h8l4 4v14H6zM14 3v4h4"],
-    space: ["Space", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"],
+    chat: ["search.kind.chat", "Chat", "M4 5h16v11H9l-5 4z"],
+    message: ["search.kind.message", "Message", "M5 8h14M5 12h14M5 16h8"],
+    goal: ["search.kind.goal", "Goal", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 5a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"],
+    file: ["search.kind.file", "File", "M6 3h8l4 4v14H6zM14 3v4h4"],
+    space: ["search.kind.space", "Space", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"],
   };
   const LENS = "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm5 12 5 5";
   function drawing(path) {
@@ -224,16 +249,42 @@
   let ready = false; // whether the list belongs to what is in the field
   let eager = false; // Enter was pressed before the hits were there
   let options = [], active = -1;
+  let shown = { hits: [], words: [] }; // what the options are about, in the same order
+  let asking = []; // the names of the sources in the placeholder
+  // What the heading and the status say, as functions that say it in the language of the moment.
+  let heads = () => "", tells = () => "";
+
+  function hint() {
+    parts.input.placeholder = asking.length ? t("search.sources", "Search {sources}", { sources: listed(asking) })
+      : t("search.short", "Search");
+  }
+  /** Writes the words of the dialog itself. */
+  function label() {
+    const { dialog, input, clear, close, heading, status } = parts;
+    dialog.setAttribute("aria-label", t("search.short", "Search"));
+    input.setAttribute("aria-label", t("search.everything", "Search everything"));
+    hint();
+    clear.textContent = t("action.clear", "Clear");
+    clear.setAttribute("aria-label", t("search.clear", "Clear search"));
+    close.textContent = t("action.close", "Close");
+    heading.textContent = heads();
+    status.textContent = tells();
+  }
+  // The elements stay, and with them the search, the chosen hit, the links and the focus.
+  window.addEventListener("zorro-language", () => {
+    if (!parts) return;
+    label();
+    options.forEach((option, index) => option.replaceChildren(...contents(shown.hits[index], shown.words)));
+  });
 
   function build() {
     const input = make("input", { type: "text", id: "query", maxLength: 200, autocomplete: "off", spellcheck: false, enterKeyHint: "go" });
     for (const [name, value] of Object.entries({
-      role: "combobox", "aria-label": "Search everything", "aria-controls": "hits", "aria-expanded": "true",
+      role: "combobox", "aria-controls": "hits", "aria-expanded": "true",
       "aria-autocomplete": "list", "aria-describedby": "status",
     })) input.setAttribute(name, value);
-    const clear = make("button", { type: "button", textContent: "Clear", hidden: true });
-    clear.setAttribute("aria-label", "Clear search");
-    const close = make("button", { type: "button", textContent: "Close" });
+    const clear = make("button", { type: "button", hidden: true });
+    const close = make("button", { type: "button" });
     const heading = make("h2", { id: "heading" });
     const hits = make("div", { id: "hits" });
     hits.setAttribute("role", "listbox");
@@ -241,7 +292,6 @@
     const status = make("div", { id: "status" });
     status.setAttribute("role", "status");
     const dialog = make("dialog", {}, make("div", { className: "bar" }, drawing(LENS), input, clear, close), heading, hits, status);
-    dialog.setAttribute("aria-label", "Search");
 
     input.oninput = () => search(DEBOUNCE);
     input.onkeydown = onKey;
@@ -262,7 +312,7 @@
     const host = make("zorro-finder");
     host.attachShadow({ mode: "open" }).append(make("style", { textContent: STYLE }), dialog);
     document.body.append(host);
-    return { dialog, input, clear, heading, hits, status };
+    return { dialog, input, clear, close, heading, hits, status };
   }
 
   function select(index) {
@@ -289,18 +339,22 @@
     event.preventDefault();
   }
 
-  function row(hit, index, words) {
-    const [name, path] = KINDS[hit.kind];
-    const side = make("div", { className: "side" }, make("span", { className: "badge", textContent: name }));
+  /** What is in the row of a hit. */
+  function contents(hit, words) {
+    const [key, english, path] = KINDS[hit.kind];
+    const side = make("div", { className: "side" }, make("span", { className: "badge", textContent: t(key, english) }));
     if (hit.at) {
-      const date = new Date(hit.at);
-      side.append(make("time", { dateTime: date.toISOString(), title: date.toLocaleString(), textContent: ago(hit.at) }));
+      const date = new Date(hit.at), title = language ? language.dateTime(hit.at) : date.toLocaleString();
+      side.append(make("time", { dateTime: date.toISOString(), title, textContent: ago(hit.at) }));
     }
     const what = make("div", { className: "what" }, make("div", { className: "title" }, ...marked(hit.title, words)));
     if (hit.text) what.append(make("div", { className: "text" }, ...marked(hit.text, words)));
     const icon = make("span", { className: "icon" }, hit.emoji ?? drawing(path));
     icon.setAttribute("aria-hidden", "true");
-    const option = make("a", { id: `hit-${index}`, href: hit.href, tabIndex: -1 }, icon, what, side);
+    return [icon, what, side];
+  }
+  function row(hit, index, words) {
+    const option = make("a", { id: `hit-${index}`, href: hit.href, tabIndex: -1 }, ...contents(hit, words));
     option.dataset.kind = hit.kind;
     option.setAttribute("role", "option");
     option.setAttribute("aria-selected", "false");
@@ -314,6 +368,7 @@
     return option;
   }
   function show(hits, words) {
+    shown = { hits, words };
     options = hits.map((hit, index) => row(hit, index, words));
     parts.hits.replaceChildren(...options);
     active = -1;
@@ -344,8 +399,13 @@
     const words = wordsOf(input.value);
     timer = setTimeout(() => find(words, signal), delay);
   }
+  /** The status, now and in another language. */
+  function tell(words) {
+    tells = words;
+    parts.status.textContent = tells();
+  }
   async function find(words, signal) {
-    parts.status.textContent = words.length ? "Searching…" : "Loading…";
+    tell(() => words.length ? t("search.searching", "Searching…") : t("state.loading", "Loading…"));
     const sources = words.length ? await available : [recent];
     if (signal.aborted) return;
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(PATIENCE)]);
@@ -360,17 +420,20 @@
     const open = eager;
     ready = true;
     eager = false;
-    parts.heading.textContent = words.length ? "Results" : "Recent chats";
+    heads = () => words.length ? t("search.results", "Results") : t("search.recent", "Recent chats");
+    parts.heading.textContent = heads();
     parts.hits.removeAttribute("aria-busy");
     show(hits, words);
-    parts.status.textContent = [
-      failed.length && failed.length === sources.length ? "Search didn’t work. Try again."
-        : !hits.length ? (words.length ? "Nothing found." : "No chats yet.")
-        : !words.length ? "Type to search. ↑ ↓ to choose, Enter to open."
-        : found.some((list) => list.length > LIMIT) ? "Best matches. Add a word to narrow them down."
-        : `${hits.length} ${hits.length === 1 ? "result" : "results"}`,
-      failed.length && failed.length < sources.length ? `Couldn’t search ${listed(failed.map(({ name }) => name))}.` : "",
-    ].filter(Boolean).join(" · ");
+    const count = hits.length;
+    tell(() => [
+      failed.length && failed.length === sources.length ? t("search.failed", "Search didn’t work. Try again.")
+        : !count ? (words.length ? t("search.none", "Nothing found.") : t("search.none.chats", "No chats yet."))
+        : !words.length ? t("search.help", "Type to search. ↑ ↓ to choose, Enter to open.")
+        : found.some((list) => list.length > LIMIT) ? t("search.narrow", "Best matches. Add a word to narrow them down.")
+        : t("search.count", count === 1 ? "{count} result" : "{count} results", { count }),
+      failed.length && failed.length < sources.length
+        ? t("search.failed.sources", "Couldn’t search {sources}.", { sources: listed(failed.map(({ name }) => name)) }) : "",
+    ].filter(Boolean).join(" · "));
     if (open) options[active]?.click();
   }
   function reset() {
@@ -380,13 +443,19 @@
   }
 
   window.zorroSearch = () => {
-    parts ??= build();
+    if (!parts) {
+      parts = build();
+      label();
+    }
     const { dialog, input } = parts;
     if (dialog.open) return input.focus();
     const asked = (available = enabledSources());
-    input.placeholder = "Search";
+    asking = [];
+    hint();
     void asked.then((sources) => {
-      if (asked === available && sources.length) input.placeholder = `Search ${listed(sources.map(({ name }) => name))}`;
+      if (asked !== available) return;
+      asking = sources.map(({ name }) => name);
+      hint();
     });
     dialog.showModal();
     reset();

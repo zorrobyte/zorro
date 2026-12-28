@@ -407,16 +407,27 @@ test("in the browser, empty chats do not pile up, and drafts and files are kept"
   assert.notEqual(address(), first);
   assert.deepEqual([await composer(page).inputValue(), await rows.count(), await stored()], ["", 2, 2]);
 
-  // Files wait with the composer and not with a chat, so they come along.
+  // A file waits in the chat it was added to, like a draft, and also keeps that chat in the list.
+  const second = address();
+  const files = page.locator("#media-list li");
   await page
     .getByLabel("Files to attach")
     .setInputFiles([{ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Noon.") }]);
-  const file = page.locator("#media-list li", { hasText: "notes.txt" });
-  await file.getByText("5 B", { exact: true }).waitFor();
-  await kept.click();
-  await page.locator(`#side-list a[href="${first}"][aria-current]`).waitFor();
-  assert.equal(await composer(page).inputValue(), "When does the ferry leave?");
-  assert.deepEqual([await file.count(), await rows.count()], [1, 1]);
+  await files.getByText("5 B", { exact: true }).waitFor();
+  /** Opens a chat from the list. Returns its draft, the name and size of each file that waits in it, and the rows. */
+  const visit = async (chat: string) => {
+    await page.locator(`#side-list a[href="${chat}"]`).click();
+    await page.locator(`#side-list a[href="${chat}"][aria-current]`).waitFor();
+    return [
+      await composer(page).inputValue(),
+      await files.locator("strong, span").allTextContents(),
+      await rows.count(),
+    ];
+  };
+  assert.deepEqual(await visit(first), ["When does the ferry leave?", [], 2]);
+  assert.deepEqual(await visit(second), ["", ["notes.txt", "5 B"], 2]);
+  assert.deepEqual(await visit(first), ["When does the ferry leave?", [], 2]);
+  assert.equal(await stored(), 2);
   clean();
 });
 

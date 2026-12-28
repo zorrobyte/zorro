@@ -480,6 +480,10 @@ class Node extends Target {
   prepend(...kids: (Node | string)[]) {
     this.children.unshift(...kids);
   }
+  replaceChildren(...kids: Node[]) {
+    this.children = [];
+    this.append(...kids);
+  }
   before(kid: Node) {
     this.children.push(kid); // where it goes does not matter here
   }
@@ -521,7 +525,8 @@ class FakeRequest {
 }
 const settled = () => new Promise((done) => setTimeout(done, 5));
 
-function page(stored: string[] = [], server: Record<string, unknown>[] = []) {
+/** `stored` is what the tab noted before a reload: ids by chat, or a plain list from before files belonged to one. */
+function page(stored: Record<string, string[]> | string[] = {}, server: Record<string, unknown>[] = []) {
   FakeRequest.sent = [];
   const nodes = Object.fromEntries(["form", "text", "go", "log"].map((id) => [id, new Node()])) as Record<
     "form" | "text" | "go" | "log",
@@ -533,11 +538,15 @@ function page(stored: string[] = [], server: Record<string, unknown>[] = []) {
     createElement: (tag: string) => new Node(tag),
     getElementById: (id: string) => (nodes as Record<string, Node>)[id] ?? null,
   });
-  const window = Object.assign(new Target(), { zorroAttachments: [] as string[] });
+  const window = Object.assign(new Target(), {
+    zorroAttachments: [] as string[],
+    zorroHasFiles: (_chat: string): boolean => assert.fail("media.js offers this"),
+  });
   const storage = new Map([["zorro.media", JSON.stringify(stored)]]);
   const calls: string[] = [];
   let drawn = () => {};
-  runInNewContext(readFileSync(new URL("../plugins/chat/media.js", import.meta.url), "utf8"), {
+  const context = {
+    thread: "main", // the page's own script declares it
     window,
     document,
     setTimeout,
@@ -559,8 +568,10 @@ function page(stored: string[] = [], server: Record<string, unknown>[] = []) {
       if (path === "/media/limits") return Response.json({ maxFile: 100, maxAttachments: 10 });
       return Response.json({ items: server.filter(({ id }) => path.includes(String(id))) });
     },
-  });
+  };
+  runInNewContext(readFileSync(new URL("../plugins/chat/media.js", import.meta.url), "utf8"), context);
   const picker = nodes.form.all().find((node) => node.id === "media-files")!;
+  const list = nodes.form.all().find((node) => node.id === "media-list")!;
   return {
     ...nodes,
     window,
@@ -568,6 +579,16 @@ function page(stored: string[] = [], server: Record<string, unknown>[] = []) {
     drawn: () => drawn(),
     storage: () => JSON.parse(storage.get("zorro.media")!),
     ids: () => [...window.zorroAttachments],
+    /** The names of the files shown at the composer. */
+    names: () =>
+      list
+        .all()
+        .filter((node) => node.tag === "strong")
+        .map((node) => node.textContent),
+    visit(id: string) {
+      context.thread = id;
+      window.dispatch("zorro-thread");
+    },
     async pick(name: string, content = "x") {
       picker.files = [new File([content], name)];
       picker.onchange!();
@@ -620,7 +641,7 @@ test("a message waits for its files, and only what was sent is taken off", async
   assert.match(chat.status(), /being sent/);
   chat.window.dispatch("zorro-sent", {});
   assert.deepEqual(chat.ids(), ["b"]);
-  assert.deepEqual(chat.storage(), ["b"]);
+  assert.deepEqual(chat.storage(), { main: ["b"] });
 
   chat.window.dispatch("zorro-sent", { detail: { attachments: ["b"] } });
   assert.deepEqual(chat.ids(), []);
@@ -654,17 +675,109 @@ test("a failed upload holds the message until it is retried or removed; Stop alw
   assert.deepEqual(chat.ids(), ["a"]);
 });
 
-test("a reload keeps unsent files", async () => {
+test("a file belongs to the chat it was added in, also while it uploads", async () => {
+  const chat = page();
+  await chat.pick("a.txt");
+  chat.visit("7");
+  assert.deepEqual([chat.names(), chat.ids()], [[], []]);
+  assert.deepEqual(["main", "7"].map(chat.window.zorroHasFiles), [true, false]);
+  chat.text.value = "Hello";
+  assert.equal(chat.submit(), true, "an upload of another chat does not hold this message");
+
+  await chat.pick("b.txt");
+  assert.equal(FakeRequest.sent.length, 1, "all chats share the queue of one upload at a time");
+  await chat.finish("a");
+  assert.deepEqual([chat.names(), chat.ids()], [["b.txt"], []]);
+  assert.equal(chat.submit(), false);
+  assert.match(FakeRequest.sent[1]!.url, /name=b\.txt/);
+  await chat.finish("b");
+  assert.deepEqual(chat.ids(), ["b"]);
+  assert.deepEqual(chat.storage(), { main: ["a"], 7: ["b"] });
+
+  chat.visit("main");
+  assert.deepEqual([chat.names(), chat.ids(), chat.status()], [["a.txt"], ["a"], ""]);
+  chat.button("Remove a.txt")!.onclick!();
+  assert.deepEqual(["main", "7"].map(chat.window.zorroHasFiles), [false, true]);
+  assert.deepEqual(chat.storage(), { 7: ["b"] });
+});
+
+test("a message accepted after a switch takes only its own files", async () => {
+  const chat = page();
+  await chat.pick("a.txt");
+  await chat.finish("a");
+  chat.visit("7");
+  await chat.pick("b.txt");
+  await chat.finish("b");
+
+  // It fails while the other chat is open: both keep what they had.
+  chat.visit("main");
+  assert.equal(chat.submit(), true);
+  chat.visit("7");
+  chat.window.dispatch("zorro-unsent", { detail: { id: "1" } });
+  assert.deepEqual(chat.storage(), { main: ["a"], 7: ["b"] });
+
+  chat.visit("main");
+  assert.equal(chat.submit(), true);
+  chat.visit("7");
+  chat.window.dispatch("zorro-sent", { detail: { attachments: ["a"] } });
+  assert.deepEqual([chat.names(), chat.ids()], [["b.txt"], ["b"]]);
+  assert.deepEqual(chat.storage(), { 7: ["b"] });
+  chat.visit("main");
+  assert.deepEqual([chat.names(), chat.ids()], [[], []]);
+});
+
+test("the number of files is limited for each message, not for all chats together", async () => {
+  const chat = page();
+  for (let n = 0; n < 10; n++) {
+    await chat.pick(`${n}.txt`);
+    await chat.finish(`m${n}`);
+  }
+  chat.visit("7");
+  await chat.pick("side.txt");
+  await chat.finish("side");
+  assert.deepEqual(chat.ids(), ["side"]);
+  chat.visit("main");
+  await chat.pick("eleventh.txt");
+  assert.equal(chat.ids().length, 10);
+  assert.equal(FakeRequest.sent.length, 11);
+  assert.equal(chat.submit(), false);
+  assert.match(chat.status(), /Retry or remove eleventh\.txt/);
+  chat.visit("7");
+  assert.equal(chat.submit(), true);
+});
+
+test("a reload brings unsent files back to their own chats", async () => {
   const about = { kind: "text", type: "text/plain", size: 1, status: "ready" };
-  const chat = page(
-    ["old", "draft", "gone"],
-    [
-      { id: "old", name: "old", sent: true, ...about },
-      { id: "draft", name: "draft", sent: false, ...about },
-    ],
-  );
+  const chat = page({ main: ["old", "draft", "gone"], 7: ["side"] }, [
+    { id: "old", name: "old", sent: true, ...about },
+    { id: "draft", name: "draft", sent: false, ...about },
+    { id: "side", name: "side", sent: false, ...about },
+  ]);
+  // Until the server has answered they already count, and hold the message.
+  assert.deepEqual(["main", "7", "8"].map(chat.window.zorroHasFiles), [true, true, false]);
+  chat.text.value = "Hello";
+  assert.equal(chat.submit(), false);
+  assert.deepEqual(chat.storage(), { main: ["old", "draft", "gone"], 7: ["side"] });
+
   await settled();
-  assert.deepEqual(chat.ids(), ["draft"]);
+  assert.deepEqual([chat.names(), chat.ids()], [["draft"], ["draft"]]);
+  assert.deepEqual(chat.storage(), { main: ["draft"], 7: ["side"] });
+  chat.visit("7");
+  assert.deepEqual([chat.names(), chat.ids()], [["side"], ["side"]]);
+});
+
+test("files noted before they belonged to a chat are not put in any", async () => {
+  const about = { kind: "text", type: "text/plain", size: 1, status: "ready", sent: false };
+  const chat = page(["draft"], [{ id: "draft", name: "draft", ...about }]);
+  await settled();
+  for (const id of ["main", "7"]) {
+    assert.equal(chat.window.zorroHasFiles(id), false);
+    if (id === "main") assert.match(chat.status(), /Attach your files again/);
+    chat.visit(id);
+    assert.deepEqual([chat.names(), chat.ids()], [[], []]);
+  }
+  assert.deepEqual(chat.storage(), {});
+  assert.deepEqual(chat.calls, [], "nor deleted: another tab may still have them");
 });
 
 test("messages show their attachments once the page has drawn them", async () => {

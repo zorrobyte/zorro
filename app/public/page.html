@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#0e0e10">
 <title>Zorro</title>
 <script src="/appearance.js"></script>
+<script src="/language.js"></script>
 <link rel="stylesheet" href="/shell.css">
 <link rel="stylesheet" href="/appearance.css">
 <style>
@@ -238,63 +239,64 @@
   @media (prefers-reduced-motion: reduce) { .found { animation: none; outline: 2px solid var(--go); } #state.thinking::before { animation: none; } }
 </style>
 <body>
-<div id="rail" role="navigation" aria-label="Main"></div>
-<aside id="side" aria-label="Chats and pages">
+<!-- language.js fills in what is marked with data-t. What nav.js, shell.js or the script below writes has no mark. -->
+<div id="rail" role="navigation" data-t-aria-label="nav.main" aria-label="Main"></div>
+<aside id="side" data-t-aria-label="chats.region" aria-label="Chats and pages">
   <form id="find" role="search">
-    <label id="seek" data-icon="search"><input type="search" id="words" placeholder="Search" aria-label="Search messages" maxlength="200" enterkeyhint="search"></label>
+    <label id="seek" data-icon="search"><input type="search" id="words" data-t-placeholder="search.short" data-t-aria-label="search.messages" placeholder="Search" aria-label="Search messages" maxlength="200" enterkeyhint="search"></label>
     <button type="button" id="list-options" class="plain icon" popovertarget="list-menu" aria-label="Sidebar options" title="Sidebar options">⋯</button>
-    <label id="scope" hidden><input type="checkbox" id="here"> Only in this chat</label>
+    <label id="scope" hidden><input type="checkbox" id="here"> <span data-t="search.here">Only in this chat</span></label>
   </form>
   <div id="list-menu" popover>
-    <button type="button" id="show-archived" class="plain" hidden>Archived chats</button>
-    <nav id="pages" aria-label="Pages">
-      <a href="/desk">Desk</a><a href="/desk#actions" id="approvals">Actions</a>
+    <button type="button" id="show-archived" class="plain" data-t="chats.archived.region" hidden>Archived chats</button>
+    <nav id="pages" data-t-aria-label="nav.pages" aria-label="Pages">
+      <a href="/desk" data-t="nav.desk">Desk</a><a href="/desk#actions" id="approvals">Actions</a>
       <a href="/approvals" id="approvals-page">Approvals</a>
-      <a href="/tasks">Tasks</a><a href="/files">Files</a>
-      <details id="more"><summary>More pages</summary><div>
-        <a href="/desk#goals">Goals</a><a href="/knowledge">Knowledge</a>
-        <a href="/workspace">Workspace</a><a href="/computer">Computer</a>
-        <a href="/connections">Connections</a><a href="/channels">Channels</a>
-        <a href="/preferences">Preferences</a><a href="/feedback">Feedback</a>
-        <a href="/desk#settings">Settings</a>
+      <a href="/tasks" data-t="nav.tasks">Tasks</a><a href="/files" data-t="nav.files">Files</a>
+      <details id="more"><summary data-t="nav.more">More pages</summary><div>
+        <a href="/desk#goals" data-t="nav.goals">Goals</a><a href="/knowledge" data-t="nav.knowledge">Knowledge</a>
+        <a href="/workspace" data-t="nav.workspace">Workspace</a><a href="/computer" data-t="nav.computer">Computer</a>
+        <a href="/connections" data-t="nav.connections">Connections</a><a href="/channels" data-t="nav.channels">Channels</a>
+        <a href="/preferences" data-t="nav.preferences">Preferences</a><a href="/feedback" data-t="nav.feedback">Feedback</a>
+        <a href="/desk#settings" data-t="nav.settings">Settings</a>
       </div></details>
     </nav>
   </div>
   <div id="chats">
     <div id="results" aria-live="polite" hidden></div>
     <div id="threads">
-      <ul id="main-chat" aria-label="Main chat"></ul>
+      <ul id="main-chat" data-t-aria-label="chats.main" aria-label="Main chat"></ul>
       <div class="section">
-        <button type="button" id="side-chats" class="plain" aria-expanded="true" aria-controls="side-list">Side chats <span id="side-unread" class="badge" hidden></span></button>
-        <button type="button" id="new" class="plain icon" data-icon="plus" aria-label="New chat" title="New chat"></button>
+        <button type="button" id="side-chats" class="plain" aria-expanded="true" aria-controls="side-list"><span data-t="chats.side">Side chats</span> <span id="side-unread" class="badge" hidden></span></button>
+        <button type="button" id="new" class="plain icon" data-icon="plus" data-t-aria-label="chats.new" data-t-title="chats.new" aria-label="New chat" title="New chat"></button>
       </div>
-      <ul id="side-list" aria-label="Side chats"></ul>
+      <ul id="side-list" data-t-aria-label="chats.side" aria-label="Side chats"></ul>
     </div>
-    <section id="archive" aria-label="Archived chats" hidden>
-      <div class="section"><button type="button" id="back" class="plain" aria-label="Back to chats">‹ Back</button><strong>Archived</strong></div>
-      <ul id="archived" aria-label="Archived chats"></ul>
+    <section id="archive" data-t-aria-label="chats.archived.region" aria-label="Archived chats" hidden>
+      <div class="section"><button type="button" id="back" class="plain" data-t-aria-label="chats.back" aria-label="Back to chats"><span>‹ <span data-t="action.back">Back</span></span></button><strong data-t="chats.archived">Archived</strong></div>
+      <ul id="archived" data-t-aria-label="chats.archived.region" aria-label="Archived chats"></ul>
     </section>
   </div>
-  <div id="grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="side" aria-label="Width of the chat list"
+  <div id="grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="side" data-t-aria-label="chats.width" data-t-title="chats.width.help" aria-label="Width of the chat list"
     aria-valuemin="196" aria-valuemax="320" aria-valuenow="240" title="Drag, or use the arrow keys. Double-click or Enter resets."></div>
 </aside>
 <div id="scrim"></div>
 <main>
   <div id="bar">
-    <button type="button" id="menu" class="plain icon" aria-label="Chats and pages" aria-expanded="false" aria-controls="side">☰</button>
-    <button type="button" id="collapse" class="plain icon" data-icon="side" aria-label="Side chats" title="Side chats" aria-expanded="true" aria-controls="side"></button>
+    <button type="button" id="menu" class="plain icon" data-t-aria-label="chats.region" aria-label="Chats and pages" aria-expanded="false" aria-controls="side">☰</button>
+    <button type="button" id="collapse" class="plain icon" data-icon="side" data-t-aria-label="chats.side" data-t-title="chats.side" aria-label="Side chats" title="Side chats" aria-expanded="true" aria-controls="side"></button>
     <button type="button" id="agent" class="plain"><img src="/mark.svg" alt=""><span><span id="agent-name">Zorro</span> <span id="status" data-state="idle">Idle</span></span></button>
     <h1 id="title">Main chat</h1>
-    <button type="button" id="call" class="plain" data-icon="call" aria-label="Call" title="Call" hidden><span>Call</span></button>
-    <button type="button" id="options" class="plain icon" aria-label="Chat options">⋯</button>
+    <button type="button" id="call" class="plain" data-icon="call" data-t-aria-label="chat.call" data-t-title="chat.call" aria-label="Call" title="Call" hidden><span>Call</span></button>
+    <button type="button" id="options" class="plain icon" data-t-aria-label="chat.options" aria-label="Chat options">⋯</button>
   </div>
-  <div id="log" role="log" aria-live="polite"><button type="button" id="older" class="plain" hidden>Earlier messages</button><section id="welcome" hidden><h2>What’s on your mind?</h2><button>Plan my day</button><button>Set a reminder</button><button>Start a goal</button></section><div id="live" class="zorro"></div><div id="state"></div></div>
-  <button type="button" id="latest" class="plain" hidden>↓ Latest</button>
-  <section id="approval-cards" aria-label="Waiting for your approval" hidden></section>
+  <div id="log" role="log" aria-live="polite"><button type="button" id="older" class="plain" data-t="chat.earlier" hidden>Earlier messages</button><section id="welcome" hidden><h2 data-t="chat.welcome">What’s on your mind?</h2><button data-t="chat.welcome.plan">Plan my day</button><button data-t="chat.welcome.reminder">Set a reminder</button><button data-t="chat.welcome.goal">Start a goal</button></section><div id="live" class="zorro"></div><div id="state"></div></div>
+  <button type="button" id="latest" class="plain" data-t="chat.latest" hidden>↓ Latest</button>
+  <section id="approval-cards" data-t-aria-label="chat.approvals" aria-label="Waiting for your approval" hidden></section>
   <a id="waiting" href="/desk#actions" hidden></a>
-  <div id="replying" hidden><span class="quote"></span><button type="button" class="plain icon" aria-label="Cancel reply">✕</button></div>
+  <div id="replying" hidden><span class="quote"></span><button type="button" class="plain icon" data-t-aria-label="chat.reply.cancel" aria-label="Cancel reply">✕</button></div>
   <form id="form">
-    <textarea id="text" rows="1" placeholder="Message Zorro" aria-label="Message Zorro" autofocus></textarea>
+    <textarea id="text" rows="1" data-t-placeholder="chat.message" data-t-aria-label="chat.message" placeholder="Message Zorro" aria-label="Message Zorro" autofocus></textarea>
     <button id="go">Send</button>
   </form>
 </main>
@@ -345,7 +347,49 @@
     if (!response.ok) throw Object.assign(new Error(await response.text()), { status: response.status });
     return response.json();
   };
-  const say = (message, bad = false) => { state.className = bad ? "bad" : ""; state.textContent = message; };
+
+  // ---- The language of the interface. Without language.js the page is in English. ----
+
+  // Here the page is complete, so the marked words change before the scripts that follow have loaded.
+  globalThis.zorroLanguage?.translate();
+  /** The words for a key of language.js, or else the English ones. Only for the interface, never for what someone wrote. */
+  const word = (key, english, vars = {}) =>
+    globalThis.zorroLanguage?.t(key, vars) ?? english.replace(/\{(\w+)\}/g, (_, name) => vars[name]);
+  /** English says what failed. The other languages have one sentence for all of these. */
+  const failed = (english) => (globalThis.zorroLanguage?.locale ?? "en") === "en" ? english : word("state.failed", english);
+  let saying = () => "";
+  /** Shows a line below the chat. A function is asked again when the language changes. */
+  const say = (message, bad = false) => {
+    saying = typeof message === "function" ? message : () => message;
+    state.className = bad ? "bad" : "";
+    state.textContent = saying();
+  };
+  function showAgent(now) {
+    const status = $("status");
+    if (!status) return;
+    status.dataset.state = now;
+    status.textContent = word(`chat.agent.${now}`, now[0].toUpperCase() + now.slice(1));
+  }
+  function showCall() {
+    const label = $("call")?.querySelector("span");
+    if (label) label.textContent = word("chat.call", "Call");
+  }
+  /** Draws the page's own words again. Messages, drafts, checked boxes and players stay as they are. */
+  function showLanguage() {
+    showAgent($("status").dataset.state);
+    showCall();
+    button();
+    showReply();
+    if (state.textContent !== saying()) state.textContent = saying();
+    for (const row of log.querySelectorAll("[data-message]")) {
+      const item = items.get(row.dataset.message), when = row.querySelector("time"), quote = row.querySelector("[data-act=quote]");
+      if (!item) continue; // The history that is on its way replaces this row.
+      if (when) when.textContent = timeOf(item);
+      if (quote) quote.textContent = quoted(item.replyTo);
+      row.querySelector(".tools").replaceWith(toolsOf(item));
+    }
+  }
+  globalThis.addEventListener?.("zorro-language", () => keepEnd(showLanguage));
 
   // ---- Markdown: everything is escaped first, so nothing the model writes can become markup of its own. ----
 
@@ -482,6 +526,21 @@
     button.title = label;
     return button;
   };
+  const quoted = ({ role, text }) => role === "owner" ? word("chats.you", "You: {text}", { text }) : `Zorro: ${text}`;
+  /** The line of buttons below a message. */
+  function toolsOf(item) {
+    const hidden = marks.hidden.includes(item.id), reaction = marks.reactions[item.id];
+    const tools = make("div", "tools");
+    if (hidden) tools.append(make("span", "", word("chat.message.hidden", "Hidden from Zorro")));
+    if (reaction) {
+      const button = tool("menu", `You reacted ${reaction}. Change`, reaction);
+      button.classList.add("reaction");
+      tools.append(button);
+    }
+    if (!hidden) tools.append(tool("reply", word("chat.reply.label", "Reply to this message"), word("chat.reply", "Reply")));
+    tools.append(tool("menu", word("chat.message.options", "Message options"), "⋯"));
+    return tools;
+  }
   function paint(row, item) {
     const hidden = marks.hidden.includes(item.id), reaction = marks.reactions[item.id], checks = marks.checks[item.id];
     const replyTo = item.replyTo && !marks.deleted.includes(item.replyTo.id) ? item.replyTo : undefined;
@@ -494,7 +553,7 @@
     if (item.role === "owner") body.textContent = item.text;
     else body.innerHTML = markdown(item.text);
     if (replyTo) {
-      const quote = make("button", "plain quote", `${replyTo.role === "owner" ? "You" : "Zorro"}: ${replyTo.text}`);
+      const quote = make("button", "plain quote", quoted(replyTo));
       quote.type = "button";
       quote.dataset.act = "quote";
       body.prepend(quote);
@@ -513,16 +572,7 @@
       const box = body.querySelector(`[data-item="${index}"]`);
       if (box) box.checked = checked;
     }
-    const tools = make("div", "tools");
-    if (hidden) tools.append(make("span", "", "Hidden from Zorro"));
-    if (reaction) {
-      const button = tool("menu", `You reacted ${reaction}. Change`, reaction);
-      button.classList.add("reaction");
-      tools.append(button);
-    }
-    if (!hidden) tools.append(tool("reply", "Reply to this message", "Reply"));
-    tools.append(tool("menu", "Message options", "⋯"));
-    row.replaceChildren(...(when ? [when] : []), body, tools);
+    row.replaceChildren(...(when ? [when] : []), body, toolsOf(item));
   }
   function build(item, previousAt) {
     const row = make("div", item.role);
@@ -535,11 +585,13 @@
     }
     return row;
   }
+  const STAMP = { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+  const timeOf = ({ at }) => globalThis.zorroLanguage?.dateTime(at, STAMP) ?? new Date(at).toLocaleString([], STAMP);
   /** Shows the time on the first message after a while. */
   function stamp(row, item, previousAt) {
     row.querySelector("time")?.remove();
     if (!item.at || item.at - previousAt <= 30 * 60e3) return;
-    row.prepend(make("time", "", new Date(item.at).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })));
+    row.prepend(make("time", "", timeOf(item)));
   }
   const rowOf = (id) => log.querySelector(`[data-id="${id}"]`);
   const lastAt = () => [...items.values()].findLast((item) => item.at)?.at ?? 0;
@@ -604,7 +656,7 @@
       return true;
     } catch (error) {
       if (mine !== loads) return true;
-      say(error.status === 404 ? "That chat no longer exists." : "Couldn’t load messages. Try again.", true);
+      say(error.status === 404 ? "That chat no longer exists." : () => failed("Couldn’t load messages. Try again."), true);
       return false;
     } finally {
       if (mine === loads) loading = false;
@@ -715,15 +767,13 @@
       settleChoices();
       const steps = event.tools.map((t) => doing[t] ?? t).join(", ");
       const thinking = busy && !event.text && !steps && !event.error && !event.waiting && !event.compacting;
-      say(event.error ? `That didn't work: ${event.error}`
+      say(() => event.error ? `That didn't work: ${event.error}`
         : event.waiting ? `Waiting for an answer or a set time: ${steps}`
         : steps ? `${steps}…`
         : event.compacting ? "Summarising earlier messages…"
-        : thinking ? "Thinking…" : "", !!event.error);
+        : thinking ? word("chat.thinking", "Thinking…") : "", !!event.error);
       state.classList.toggle("thinking", thinking);
-      const now = event.waiting ? "waiting" : busy ? "working" : "idle";
-      $("status").dataset.state = now;
-      $("status").textContent = now[0].toUpperCase() + now.slice(1);
+      showAgent(event.waiting ? "waiting" : busy ? "working" : "idle");
       button();
     }
   }
@@ -733,7 +783,7 @@
     events = source;
     source.onerror = () => {
       if (source !== events) return;
-      say("Reconnecting…");
+      say(() => word("chat.reconnecting", "Reconnecting…"));
       // The browser retries a dropped connection by itself, but not one that was refused.
       if (source.readyState !== 2) return;
       setTimeout(async () => {
@@ -757,7 +807,7 @@
   /** The button stops or sends. With nothing to stop or send it is hidden. */
   function button() {
     const nothing = !text.value.trim() && !attached().length, stop = busy && nothing;
-    go.textContent = go.title = stop ? "Stop" : "Send";
+    go.textContent = go.title = stop ? word("chat.stop", "Stop") : word("chat.send", "Send");
     go.className = stop ? "stop" : "";
     // A file that is still uploading counts too: sending then says what it waits for.
     const hide = nothing && !stop && !$("media-list")?.childElementCount;
@@ -769,15 +819,20 @@
     const files = $("media-list");
     if (files) new MutationObserver(button).observe(files, { childList: true, subtree: true });
   });
+  /** Shows which message is being replied to. Says whether there is one. */
+  function showReply() {
+    const bar = $("replying"), item = items.get(reply);
+    if (!bar) return false;
+    bar.hidden = !item;
+    if (!item) return false;
+    const { role, text } = item;
+    bar.querySelector(".quote").textContent = role === "owner"
+      ? word("chat.reply.self", "Replying to yourself: {text}", { text }) : word("chat.reply.zorro", "Replying to Zorro: {text}", { text });
+    return true;
+  }
   function setReply(id) {
     reply = id;
-    const bar = $("replying");
-    if (!bar) return;
-    const item = items.get(id);
-    bar.hidden = !item;
-    if (!item) return;
-    bar.querySelector(".quote").textContent = `Replying to ${item.role === "owner" ? "yourself" : "Zorro"}: ${item.text}`;
-    text.focus();
+    if (showReply()) text.focus();
   }
   /** Sends a message to the open chat. Returns what went wrong, or nothing. The same message sent again keeps its id. */
   async function deliver(value, { replyTo, attachments = [] } = {}) {
@@ -804,7 +859,7 @@
     pending = go.disabled = true;
     if (nothing) {
       const stopped = await post("/stop", { thread }).then((r) => r.ok, () => false);
-      if (!stopped) say("Couldn’t stop Zorro. Try again.", true);
+      if (!stopped) say(() => failed("Couldn’t stop Zorro. Try again."), true);
       pending = go.disabled = false;
       return;
     }
@@ -814,7 +869,7 @@
     setReply(undefined);
     button();
     const problem = await deliver(value, { replyTo, attachments });
-    if (!problem) globalThis.dispatchEvent?.(new CustomEvent("zorro-sent"));
+    if (!problem) globalThis.dispatchEvent?.(new CustomEvent("zorro-sent", { detail: { attachments } }));
     else if (from === thread) {
       text.value = value + (text.value ? "\n" + text.value : "");
       keepDraft(from, text.value);
@@ -848,7 +903,7 @@
     const saved = await post("/messages/check", { thread, id, index, checked: target.checked }).then((r) => r.ok, () => false);
     if (saved) return;
     target.checked = !target.checked;
-    say("Couldn’t save that. Try again.", true);
+    say(() => failed("Couldn’t save that. Try again."), true);
   };
   log.onscroll = () => {
     if (log.scrollTop < 200 && !$("older").hidden) void older();
@@ -858,6 +913,9 @@
   document.onvisibilitychange = () => scrolled();
   globalThis.onhashchange = () => { const [, id = "main", message] = place(); openThread(id, message); };
   if (drafts.has(thread)) text.value = drafts.get(thread);
+  // The words that have no mark, as the script fills them in.
+  showAgent("idle");
+  showCall();
   button();
   connect();
   if (place()[2]) void jump(place()[2]);

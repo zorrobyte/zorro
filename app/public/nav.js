@@ -12,6 +12,14 @@
     element.append(...children);
     return element;
   };
+  /** A text of the interface in the chosen language, or the English one on a page without language.js. */
+  const t = (key, english, vars) => window.zorroLanguage?.t(key, vars) ?? english;
+  /** Gives an element a text that `reword` can write again in another language. */
+  const worded = (element, wording) => Object.assign(element, { wording, textContent: wording() });
+  function reword(root) {
+    for (const element of root.querySelectorAll("b, button, div, p, span"))
+      if (element.wording) element.textContent = element.wording();
+  }
 
   // ---- Welcome ----
 
@@ -29,7 +37,9 @@
 
   /** Whether approvals.js, which has run by now if the server has it, counts the requests of every plugin. */
   const counted = () => !!window.zorroApprovals?.served;
+  let shownCount = 0;
   function showCount(count) {
+    shownCount = count;
     const all = counted();
     const label = (id, name, mine) => {
       const link = byId(id); // The server leaves out the link to a page it does not have.
@@ -37,12 +47,13 @@
       link.textContent = mine && count ? `${name} (${count})` : name;
       link.className = mine && count ? "urgent" : "";
     };
-    label("approvals", "Actions", !all);
-    label("approvals-page", "Approvals", all);
+    label("approvals", t("nav.actions", "Actions"), !all);
+    label("approvals-page", t("nav.approvals", "Approvals"), all);
     const what = all ? "request" : "action", waiting = byId("waiting");
     waiting.href = all ? "/approvals" : "/desk#actions";
     waiting.hidden = !count;
-    waiting.textContent = `${count === 1 ? `1 ${what} needs` : `${count} ${what}s need`} your approval`;
+    waiting.textContent = t(all ? "chat.approvals.count" : "chat.actions.count",
+      `${count === 1 ? `1 ${what} needs` : `${count} ${what}s need`} your approval`, { count });
   }
   /** Counts the local actions here, only while approvals.js cannot. */
   async function refresh() {
@@ -65,9 +76,15 @@
   }
   follow();
   window.addEventListener("zorro-approvals", follow);
+  function showAges() {
+    for (const element of document.querySelectorAll("#chats .when")) {
+      const at = Number(element.dataset.at);
+      Object.assign(element, { textContent: ago(at), title: moment(at) });
+    }
+  }
   setInterval(() => {
     refresh();
-    for (const element of document.querySelectorAll("#chats .when")) element.textContent = ago(Number(element.dataset.at));
+    showAges();
   }, 30000);
   document.addEventListener("visibilitychange", refresh);
 
@@ -119,7 +136,7 @@
     const buttons = actions.map(({ value, label, danger }) =>
       make("button", { className: danger ? "plain danger" : "plain", value, textContent: label }));
     // The first submit button is what Enter in the field presses.
-    form.append(...(field ? [field] : []), ...buttons, make("button", { className: "plain", value: "", textContent: "Cancel" }));
+    form.append(...(field ? [field] : []), ...buttons, make("button", { className: "plain", value: "", textContent: t("action.cancel", "Cancel") }));
     const heading = make("h2", { id: "sheet-title", textContent: title });
     sheet.replaceChildren(heading, ...(about ? [make("p", { textContent: about })] : []), form);
     sheet.returnValue = "";
@@ -139,16 +156,22 @@
     const response = await post(path, body).catch(() => undefined);
     if (response?.ok) return response;
     const reason = response && response.status < 500 ? await response.text().catch(() => "") : "";
-    say(reason || "That didn’t go through. Try again.", true);
+    say(reason || t("state.failed", "That didn’t go through. Try again."), true);
     return undefined;
   }
 
   // ---- Chats ----
 
   let chats = [];
-  const nameOf = (chat) => chat.title || "New chat";
+  /**
+   * The server names the main chat, which cannot be renamed, so its name is a text of the interface. Every other title
+   * is the owner's and stays as it is, also when it reads like one of those texts.
+   */
+  const nameOf = ({ id, title }) =>
+    id === "main" ? t("chats.main", title || "New chat") : title || t("chats.new", "New chat");
   /** How long ago, as short as it gets. After a week, the date. */
   const ago = (at) => {
+    if (window.zorroLanguage) return window.zorroLanguage.age(at);
     const minutes = Math.floor((Date.now() - at) / 60e3);
     if (minutes < 1) return "now";
     if (minutes < 60) return `${minutes}m`;
@@ -156,9 +179,10 @@
     if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
     return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
   };
+  const moment = (at) => window.zorroLanguage?.dateTime(at) ?? new Date(at).toLocaleString();
   /** The time beside a name or a search result, which the interval above keeps up to date. */
   function when(at) {
-    const element = make("span", { className: "when", textContent: ago(at), title: new Date(at).toLocaleString() });
+    const element = make("span", { className: "when", textContent: ago(at), title: moment(at) });
     element.dataset.at = String(at);
     return element;
   }
@@ -190,22 +214,25 @@
       .replace(/!?\[([^\][]*…)$/, "$1");
     return line.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[i]).replace(/\s+/g, " ").trim();
   }
-  const showUnread = (count) => ({ textContent: count > 99 ? "99+" : String(count), ariaLabel: `${count} unread` });
+  const showUnread = (count) => ({
+    textContent: count > 99 ? "99+" : String(count),
+    ariaLabel: t("chats.unread", `${count} unread`, { count }),
+  });
   const spoken = (words) => make("span", { className: "spoken", textContent: words });
   /** Only the title shows, and the time of a side chat while it is pointed at. The rest is for screen readers. */
   function chatRow(chat) {
-    const own = chat.id !== "main";
-    const link = make("a", { href: `#thread/${chat.id}`, title: nameOf(chat) },
-      make("b", { textContent: nameOf(chat) }),
-      ...(chat.pinned ? [spoken("Pinned")] : []),
-      ...(chat.busy ? [spoken("Working…")] : []),
+    const own = chat.id !== "main", title = nameOf(chat);
+    const link = make("a", { href: `#thread/${chat.id}`, title },
+      make("b", { textContent: title }),
+      ...(chat.pinned ? [spoken(t("chats.pinned", "Pinned"))] : []),
+      ...(chat.busy ? [spoken(t("chats.working", "Working…"))] : []),
       ...(chat.unread ? [make("span", { className: "badge spoken", ...showUnread(chat.unread) })] : []),
       ...(own && chat.last?.at ? [when(chat.last.at)] : []));
     if (chat.id === thread) link.setAttribute("aria-current", "page");
     const row = make("li", { className: chat.unread ? "unread" : "" }, link);
     if (own) {
       const menu = make("button", { type: "button", className: "plain icon", textContent: "⋯" });
-      menu.setAttribute("aria-label", `Options for ${nameOf(chat)}`);
+      menu.setAttribute("aria-label", t("chats.options", `Options for ${title}`, { title }));
       menu.onclick = () => chatMenu(chat.id);
       row.append(menu);
     }
@@ -265,7 +292,16 @@
     showFold();
   }
 
-  const hasDraft = (id) => (typeof drafts !== "undefined" && drafts.has(id)) || (id === thread && !!text.value);
+  /** Whether files wait in a chat. media.js knows, and until it has run, what it noted before a reload. */
+  function hasFiles(id) {
+    if (window.zorroHasFiles) return window.zorroHasFiles(id);
+    try {
+      return !!JSON.parse(globalThis.sessionStorage?.getItem("zorro.media") ?? "{}")[id]?.length;
+    } catch {
+      return false;
+    }
+  }
+  const hasDraft = (id) => (typeof drafts !== "undefined" && drafts.has(id)) || (id === thread && !!text.value) || hasFiles(id);
   /** A side chat with nothing in it, which the owner has not named, pinned, archived or begun to write in. */
   const isBlank = (chat) => chat.id !== "main" && !chat.title && !chat.pinned && !chat.archived && !chat.busy
     && !chat.unread && !chat.last && !hasDraft(chat.id) && !outbox.some((sent) => sent.thread === chat.id);
@@ -377,21 +413,31 @@
   async function chatMenu(id) {
     const chat = chats.find((chat) => chat.id === id);
     if (!chat) return;
-    const own = id !== "main", open = id === thread;
+    const own = id !== "main", open = id === thread, title = nameOf(chat);
     const taken = await ask({
-      title: nameOf(chat),
+      title,
       // Without a mouse the list does not show it.
-      about: chat.last?.at && `Last message: ${new Date(chat.last.at).toLocaleString()}`,
+      about: chat.last?.at && `Last message: ${moment(chat.last.at)}`,
       actions: [
-        ...(open ? [{ value: "reset", label: "Start a fresh context" }, { value: "compact", label: "Summarise earlier messages for Zorro" }] : []),
-        ...(own ? [{ value: "rename", label: "Rename" }] : []),
-        ...(own && !chat.archived ? [{ value: "pin", label: chat.pinned ? "Unpin" : "Pin" }] : []),
-        { value: "unread", label: "Mark as unread" },
-        ...(own ? [{ value: "archive", label: chat.archived ? "Restore from archive" : "Archive" }, { value: "delete", label: "Delete chat", danger: true }] : []),
+        ...(open ? [
+          { value: "reset", label: t("chats.menu.fresh", "Start a fresh context") },
+          { value: "compact", label: t("chats.menu.summarise", "Summarise earlier messages for Zorro") },
+        ] : []),
+        ...(own ? [{ value: "rename", label: t("chats.menu.rename", "Rename") }] : []),
+        ...(own && !chat.archived ? [{ value: "pin", label: chat.pinned ? t("chats.menu.unpin", "Unpin") : t("chats.menu.pin", "Pin") }] : []),
+        { value: "unread", label: t("chats.menu.unread", "Mark as unread") },
+        ...(own ? [
+          { value: "archive", label: chat.archived ? t("chats.menu.restore", "Restore from archive") : t("chats.menu.archive", "Archive") },
+          { value: "delete", label: t("chats.menu.delete", "Delete chat"), danger: true },
+        ] : []),
       ],
     });
     if (taken === "rename") {
-      const answer = await ask({ title: "Rename chat", input: { label: "Name", value: chat.title }, actions: [{ value: "save", label: "Save" }] });
+      const answer = await ask({
+        title: t("chats.rename.title", "Rename chat"),
+        input: { label: t("chats.rename.label", "Name"), value: chat.title },
+        actions: [{ value: "save", label: t("action.save", "Save") }],
+      });
       if (answer?.input) await change("/threads/update", { id, title: answer.input });
     } else if (taken === "pin") await change("/threads/update", { id, pinned: !chat.pinned });
     else if (taken === "unread") await change("/threads/read", { id, unread: true });
@@ -399,16 +445,16 @@
       if ((await change("/threads/update", { id, archived: !chat.archived })) && !chat.archived && open) visit("main");
     } else if (taken === "delete") {
       const sure = await ask({
-        title: `Delete “${nameOf(chat)}”?`,
-        about: "It leaves every list and search, and anything Zorro is doing in it stops. This cannot be undone.",
-        actions: [{ value: "yes", label: "Delete chat", danger: true }],
+        title: t("chats.delete.title", `Delete “${title}”?`, { title }),
+        about: t("chats.delete.about", "It leaves every list and search, and anything Zorro is doing in it stops. This cannot be undone."),
+        actions: [{ value: "yes", label: t("chats.menu.delete", "Delete chat"), danger: true }],
       });
       if (!sure) return;
       made.delete(id); // From here on, a list without it is right.
       if ((await change("/threads/update", { id, deleted: true })) && id === thread) visit("main");
     } else if (taken === "reset") {
       const answer = await ask({
-        title: "Start a fresh context",
+        title: t("chats.menu.fresh", "Start a fresh context"),
         about: "Zorro stops seeing the messages so far. You keep them here, and long-term memory stays.",
         input: { long: true, label: "Note to start from", placeholder: "Optional: what should Zorro still know?" },
         actions: [{ value: "reset", label: "Start fresh" }],
@@ -445,11 +491,12 @@
       title: mine ? "Your message" : "Zorro’s message",
       emoji: hidden ? undefined : { current },
       actions: [
-        ...(hidden ? [] : [{ value: "reply", label: "Reply" }]),
-        { value: "copy", label: "Copy text" },
-        hidden ? { value: "show", label: "Let Zorro see it again" } : { value: "hide", label: "Hide from Zorro" },
+        ...(hidden ? [] : [{ value: "reply", label: t("chat.reply", "Reply") }]),
+        { value: "copy", label: t("chat.message.copy", "Copy text") },
+        hidden ? { value: "show", label: t("chat.message.show", "Let Zorro see it again") }
+          : { value: "hide", label: t("chat.message.hide", "Hide from Zorro") },
         ...(mine ? [{ value: "delete turn", label: "Delete with Zorro’s replies", danger: true }] : []),
-        { value: "delete", label: mine ? "Delete only this message" : "Delete message", danger: true },
+        { value: "delete", label: mine ? "Delete only this message" : t("chat.message.delete", "Delete message"), danger: true },
       ],
     });
     if (!taken || from !== thread) return;
@@ -459,7 +506,7 @@
     } else if (taken === "reply") setReply(id);
     else if (taken === "copy") {
       const copied = await navigator.clipboard?.writeText(item.text).then(() => true, () => false);
-      say(copied ? "Copied." : "This browser doesn’t allow copying here.", !copied);
+      say(copied ? t("chat.message.copied", "Copied.") : "This browser doesn’t allow copying here.", !copied);
     } else if (taken === "hide" || taken === "show") await changeContext(id, taken, false);
     else {
       const turn = taken === "delete turn";
@@ -496,10 +543,10 @@
   window.addEventListener("zorro-sending", ({ detail: { id, thread, text, attachments } }) => {
     forget(sentWith(id));
     if (attempt.id !== id) attempt = { id, after: Number([...items.keys()].at(-1) ?? 0) };
-    const label = make("span", { textContent: "Sending…" });
-    const row = make("div", { className: "owner sending" },
-      make("div", { className: "bubble", textContent: text || `${attachments} ${attachments === 1 ? "file" : "files"}` }),
-      make("div", { className: "tools" }, label));
+    const label = worded(make("span"), () => t("chat.sending", "Sending…"));
+    const bubble = make("div", { className: "bubble", textContent: text });
+    if (!text) worded(bubble, () => t("chat.files", `${attachments} ${attachments === 1 ? "file" : "files"}`, { count: attachments }));
+    const row = make("div", { className: "owner sending" }, bubble, make("div", { className: "tools" }, label));
     // The log is read out as it grows, and the server's copy follows.
     row.setAttribute("aria-hidden", "true");
     // Only something newer can be this message. The owner may have written the same words before.
@@ -510,7 +557,7 @@
   window.addEventListener("zorro-accepted", ({ detail: { id } }) => {
     const sent = sentWith(id);
     if (!sent) return;
-    sent.label.textContent = "Sent";
+    worded(sent.label, () => t("chat.sent", "Sent"));
     // Sent again after only the answer got lost: the server's copy is in the chat already and will not come again.
     if (sent.thread === thread && [...items.values()].some((item) => isCopy(item, sent))) forget(sent);
   });
@@ -537,6 +584,11 @@
       found.append(i % 2 ? make("mark", { textContent: part }) : part);
     return found;
   }
+  /** Who wrote a hit, and in which chat. */
+  function source(hit) {
+    const title = nameOf({ id: hit.thread, title: hit.title });
+    return hit.role === "owner" ? t("search.by.you", `You in ${title}`, { title }) : t("search.by.zorro", `Zorro in ${title}`, { title });
+  }
   async function search(before) {
     const query = words.value.trim(), mine = ++searches;
     searching = !!query;
@@ -547,13 +599,13 @@
     try {
       page = await get("/search", { q: query, thread: here.checked ? thread : undefined, before });
     } catch {
-      if (mine === searches) results.replaceChildren(make("p", { textContent: "Search didn’t work. Try again." }));
+      if (mine === searches) results.replaceChildren(worded(make("p"), () => t("search.failed", "Search didn’t work. Try again.")));
       return;
     }
     if (mine !== searches) return;
     const list = make("ul", {}, ...page.results.map((hit) =>
       make("li", {}, make("a", { href: `#thread/${hit.thread}/message/${hit.id}` },
-        make("span", { className: "name" }, make("b", { textContent: `${hit.role === "owner" ? "You" : "Zorro"} in ${hit.title || "New chat"}` }), ...(hit.at ? [when(hit.at)] : [])),
+        make("span", { className: "name" }, worded(make("b"), () => source(hit)), ...(hit.at ? [when(hit.at)] : [])),
         make("small", {}, marked(plain(hit.text), query))))));
     // A hit that is already the address does not change it, so the page would not hear about the tap.
     list.onclick = (event) => {
@@ -566,9 +618,9 @@
     };
     if (!before) results.replaceChildren();
     results.querySelector("button")?.remove();
-    results.append(page.results.length || before ? list : make("p", { textContent: "No messages found." }));
+    results.append(page.results.length || before ? list : worded(make("p"), () => t("search.none.messages", "No messages found.")));
     if (page.more) {
-      const more = make("button", { type: "button", className: "plain", textContent: "More results" });
+      const more = worded(make("button", { type: "button", className: "plain" }), () => t("search.more", "More results"));
       more.onclick = () => search(page.results.at(-1).id);
       results.append(more);
     }
@@ -583,6 +635,16 @@
     clearTimeout(typing);
     search();
   };
+
+  // ---- Another language: the same things again in other words, without asking the server ----
+
+  window.addEventListener("zorro-language", () => {
+    showCount(shownCount);
+    // Until the list is there, the page shows the title it came with.
+    if (chats.length) showChats();
+    for (const root of [results, ...outbox.map(({ row }) => row)]) reword(root);
+    showAges();
+  });
 
   // ---- The width of the chat list ----
 

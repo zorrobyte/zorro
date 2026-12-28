@@ -1,9 +1,14 @@
 /**
  * Attachments on the chat page: choosing, uploading and showing them.
  *
+ * Every file belongs to the chat it was added in, like the text being written there, also while it uploads.
+ *
  * With the page this shares:
- *   window.zorroAttachments   ids of the uploaded files that go with the next message. The page sends them; only a
- *                             `zorro-sent` event takes them off, so a failed send keeps them for the retry.
+ *   thread                    the id of the open chat, a name the page's own script declares.
+ *   window.zorroAttachments   ids of the uploaded files that go with the next message of the open chat. The page sends
+ *                             them; only a `zorro-sent` event takes them off, so a failed send keeps them for the retry.
+ *   window.zorroHasFiles(id)  whether files wait in that chat, ready or not.
+ *   zorro-thread              another chat was opened.
  *   zorro-sent                a message was accepted. `detail.attachments` may list its ids.
  *   zorro-event               messages from the server, whose `attachments` are shown once the page has drawn them.
  *
@@ -32,8 +37,12 @@
     if (!response.ok) throw new Error(`${path} answered ${response.status}`);
     return response.json();
   }
+  /** What the server says about these. It answers for 50 at a time. */
   async function describe(ids) {
-    return (await call(`/media/info?ids=${ids.join(",")}`)).items;
+    const batches = [];
+    for (let start = 0; start < ids.length; start += 50)
+      batches.push(call(`/media/info?ids=${ids.slice(start, start + 50).join(",")}`));
+    return (await Promise.all(batches)).flatMap((answer) => answer.items);
   }
 
   // ---- Interface ----
@@ -86,23 +95,34 @@
 
   const say = (message) => { status.textContent = message; };
 
-  // ---- The next message's attachments ----
+  // ---- The attachments of each chat's next message ----
 
-  /** { file, name, size, id, state: waiting | uploading | preparing | ready | failed, problem, node, ... } */
-  let items = [];
+  /** { chat, file, name, size, id, state: waiting | uploading | preparing | ready | failed, problem, node, ... } */
+  let items = []; // of all chats, so they share one queue
   /** The ids that went with the message now being sent. */
   let sending = [];
   let busy = false;
 
-  /** Everything else follows from `items`: what the page sends, and what survives a reload. */
-  function publish() {
-    window.zorroAttachments = items.filter((item) => item.state === "ready").map((item) => item.id);
+  const openChat = () => typeof thread === "undefined" ? "main" : thread;
+  const inChat = (chat) => items.filter((item) => item.chat === chat);
+  // Worked out when asked for, so neither can still tell of the chat that was open before.
+  Object.defineProperty(window, "zorroAttachments", {
+    configurable: true,
+    get: () => inChat(openChat()).filter((item) => item.state === "ready").map((item) => item.id),
+  });
+  window.zorroHasFiles = (chat) => inChat(chat).length > 0;
+
+  /** Notes what survives a reload: the ids by chat. The server knows the rest. nav.js reads this too. */
+  function save() {
+    const ids = {};
+    for (const { chat, id } of items) if (id) (ids[chat] ??= []).push(id);
     try {
-      sessionStorage.setItem("zorro.media", JSON.stringify(items.flatMap((item) => item.id ? [item.id] : [])));
+      sessionStorage.setItem("zorro.media", JSON.stringify(ids));
     } catch {
       // Storage is blocked: the attachments last until the page closes.
     }
   }
+  const render = () => list.replaceChildren(...inChat(openChat()).map((item) => item.node));
   function set(item, state, changes = {}) {
     const moved = item.state !== state;
     Object.assign(item, { state }, changes);
@@ -116,10 +136,10 @@
       failed: item.problem,
     }[state];
     item.retry.hidden = state !== "failed" || !item.file;
-    if (moved) publish(); // not for every step of the progress
+    if (moved) save(); // not for every step of the progress
   }
-  /** Shows an item. It keeps its elements for life, so an update never moves the focus. */
-  function show(item) {
+  /** Makes an item's elements. An update changes them in place, so it never moves the focus. */
+  function build(item) {
     item.detail = el("span");
     item.retry = el("button", { type: "button", textContent: "Retry", onclick: () => { set(item, "waiting"); pump(); } });
     item.retry.setAttribute("aria-label", `Retry ${item.name}`);
@@ -128,8 +148,6 @@
     item.node = el("li", {});
     if (item.preview) item.node.append(el("img", { src: item.preview, alt: "", onerror() { this.remove(); } }));
     item.node.append(el("div", {}, el("strong", { textContent: item.name, title: item.name }), item.detail), item.retry, remove);
-    items.push(item);
-    list.append(item.node);
   }
   function drop(item) {
     items = items.filter((other) => other !== item);
@@ -139,7 +157,7 @@
   function cancel(item) {
     if (go.disabled && sending.includes(item.id)) return say("That file is being sent.");
     drop(item);
-    publish();
+    save();
     say("");
     item.request?.abort();
     // The server keeps it when a message did use it after all.
@@ -156,9 +174,11 @@
   function add(files) {
     say("");
     for (const file of files) {
-      const item = { file, name: file.name || "file", size: file.size };
+      const item = { chat: openChat(), file, name: file.name || "file", size: file.size };
       if (SHOWN_IMAGES.includes(file.type)) item.preview = URL.createObjectURL(file);
-      show(item);
+      build(item);
+      items.push(item);
+      list.append(item.node);
       set(item, "waiting");
     }
     pump();
@@ -181,7 +201,7 @@
     try {
       const { maxFile, maxAttachments } = await limits().catch(() => { throw new Error("Can’t reach Zorro."); });
       if (!here()) return;
-      if (items.indexOf(item) >= maxAttachments) throw new Error(`A message can have ${maxAttachments} files.`);
+      if (inChat(item.chat).indexOf(item) >= maxAttachments) throw new Error(`A message can have ${maxAttachments} files.`);
       if (!item.file.size) throw new Error("This file is empty.");
       const file = await asJpeg(item.file);
       if (!here()) return;
@@ -258,8 +278,8 @@
   document.addEventListener("submit", (event) => {
     if (event.target !== form || go.disabled) return; // the page ignores a submit while one is under way
     if (busy && !text.value.trim()) return; // that is the Stop button
-    const failed = items.find((item) => item.state === "failed");
-    if (failed || items.some((item) => item.state !== "ready")) {
+    const mine = inChat(openChat()), failed = mine.find((item) => item.state === "failed");
+    if (failed || mine.some((item) => item.state !== "ready")) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return say(failed ? `Retry or remove ${failed.name} first.` : "Wait until your files are ready, then send.");
@@ -268,12 +288,20 @@
     sending = [...window.zorroAttachments];
   }, true);
 
-  // Only what went with that message: files added while it was on its way belong to the next one.
+  // Only what went with that message, whichever chat is open by now: files added while it was on its way belong to the
+  // next one.
   window.addEventListener("zorro-sent", ({ detail }) => {
     const sent = Array.isArray(detail?.attachments) ? detail.attachments : sending;
     for (const item of items.filter((item) => item.id && sent.includes(item.id))) drop(item);
     sending = [];
-    publish();
+    save();
+  });
+
+  window.addEventListener("zorro-thread", () => {
+    // Both were about the other chat.
+    say("");
+    busy = false;
+    render();
   });
 
   window.addEventListener("beforeunload", (event) => {
@@ -305,21 +333,43 @@
 
   /** Brings back what was attached before a reload, unless it was sent after all. */
   async function restore() {
-    let ids = [];
+    let saved;
     try {
-      ids = JSON.parse(sessionStorage.getItem("zorro.media") ?? "[]");
+      saved = JSON.parse(sessionStorage.getItem("zorro.media") ?? "{}") ?? {};
     } catch {
-      // Nothing to bring back.
+      return; // nothing to bring back
     }
-    if (!Array.isArray(ids) || !ids.length) return;
-    const found = await describe(ids).catch(() => []);
-    for (const stored of found) {
-      if (stored.sent) continue;
-      const item = { name: stored.name, size: stored.size };
+    if (Array.isArray(saved)) {
+      // From before files belonged to a chat. A guess could send one in the wrong chat, so none is brought back. The
+      // server clears them away.
+      if (saved.length) say("Attach your files again: it is not known which chat they were for.");
+      return save();
+    }
+    // They count from now on, so that nothing is sent without them or forgets them while the server is asked.
+    for (const [chat, ids] of Object.entries(saved))
+      for (const id of Array.isArray(ids) ? ids : []) items.push({ chat, id, name: "Attachment" });
+    const waiting = [...items], here = (item) => items.includes(item);
+    for (const item of waiting) {
+      build(item);
+      set(item, "preparing");
+    }
+    render();
+    let found;
+    while (!found && waiting.some(here))
+      found = await describe(waiting.map((item) => item.id)).catch(() => pause(1500)); // offline for a moment
+    for (const item of waiting.filter(here)) {
+      const stored = found.find(({ id }) => id === item.id);
+      if (!stored || stored.sent) {
+        drop(item);
+        continue;
+      }
+      item.name = stored.name;
       if (SHOWN_IMAGES.includes(stored.type)) item.preview = link("view", stored.id);
-      show(item);
+      build(item);
       settle(item, stored);
     }
+    save();
+    render();
   }
 
   // ---- Attachments of messages ----
@@ -391,7 +441,5 @@
   // Watching the rows works whenever that happens.
   new MutationObserver(decorate).observe(log, { childList: true });
 
-  // Not `publish()`: that would forget what `restore` is about to read.
-  window.zorroAttachments = [];
   void restore();
 })();

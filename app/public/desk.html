@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#0e0e10">
 <title>Zorro · Desk</title>
 <script src="/appearance.js"></script>
+<script src="/language.js"></script>
 <link rel="stylesheet" href="/shell.css">
 <link rel="stylesheet" href="/appearance.css">
 <style>
@@ -69,11 +70,11 @@ section[aria-busy=true]::before{content:"";display:block;height:172px;margin-top
 @media(pointer:coarse){.tools button{min-height:44px}.tools button.icon,main button.icon,.menu>summary{width:44px;height:44px}.menu>div a,.menu>div button{min-height:44px;padding:11px 12px}}
 @media(max-width:720px){body{display:block}#rail{display:none}.home{display:block}main{padding:max(8px,env(safe-area-inset-top)) 16px calc(48px + env(safe-area-inset-bottom))}article,form{padding:16px}dl{grid-template-columns:minmax(0,1fr);gap:0}dd{margin-bottom:10px}}
 </style>
-<div id="rail" role="navigation" aria-label="Main"></div>
+<div id="rail" role="navigation" data-t-aria-label="nav.main" aria-label="Main"></div>
 <main>
 <a class="home" href="/">← Zorro chat</a>
 <header><h1 tabindex="-1"></h1><div id="tools"></div>
-<nav id="pages" aria-label="Pages"><details class="menu" id="more"><summary aria-label="More pages" title="More pages"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2"/></svg></summary><div><div id="tabs" role="navigation" aria-label="Desk"></div><div id="links"><a href="/tasks">Tasks</a><a href="/files">Files</a><a href="/knowledge">Knowledge</a><a href="/workspace">Workspace</a><a href="/computer">Computer</a><a href="/connections">Connections</a><a href="/channels">Channels</a><a href="/feedback">Feedback</a><a href="/preferences">Preferences</a></div></div></details></nav></header>
+<nav id="pages" data-t-aria-label="nav.pages" aria-label="Pages"><details class="menu" id="more"><summary data-t-aria-label="nav.more" data-t-title="nav.more" aria-label="More pages" title="More pages"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="2"/></svg></summary><div><div id="tabs" role="navigation" data-t-aria-label="nav.desk" aria-label="Desk"></div><div id="links"><a href="/tasks" data-t="nav.tasks">Tasks</a><a href="/files" data-t="nav.files">Files</a><a href="/knowledge" data-t="nav.knowledge">Knowledge</a><a href="/workspace" data-t="nav.workspace">Workspace</a><a href="/computer" data-t="nav.computer">Computer</a><a href="/connections" data-t="nav.connections">Connections</a><a href="/channels" data-t="nav.channels">Channels</a><a href="/feedback" data-t="nav.feedback">Feedback</a><a href="/preferences" data-t="nav.preferences">Preferences</a></div></div></details></nav></header>
 <p id="intro"></p><div id="status" role="status"></div><section></section>
 </main>
 <script src="/desk.js"></script>

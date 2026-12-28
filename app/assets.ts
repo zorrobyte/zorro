@@ -20,6 +20,7 @@ const FILES: Record<string, string> = {
   "/shell.js": "shell.js",
   "/shell.css": "shell.css",
   "/appearance.js": "appearance.js",
+  "/language.js": "language.js",
   "/appearance.css": "appearance.css",
   "/manifest.webmanifest": "manifest.webmanifest",
   "/mark.svg": "mark.svg",

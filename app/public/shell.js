@@ -19,6 +19,22 @@
     element.append(...children);
     return element;
   };
+
+  /** language.js, on a page that loads it. Without it everything is in English. */
+  const language = window.zorroLanguage;
+  /** A text of the interface. One that language.js does not have is shown in English. */
+  function t(key, english) {
+    const text = language?.t(key) ?? key;
+    return text === key ? english : text;
+  }
+  /** What writes the words of a part, to run again in another language. The elements stay, and with them the focus. */
+  const writers = new Map();
+  function write(part, run) {
+    writers.set(part, run);
+    run();
+  }
+  window.addEventListener("zorro-language", () => { for (const run of writers.values()) run(); });
+
   const ICONS = {
     chat: '<path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.4-2.9A7.5 7.5 0 1 1 20 11.5z"/>',
     search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>',
@@ -122,27 +138,39 @@
 
   const mac = /mac|iphone|ipad/i.test(navigator.platform);
   const SHORTCUTS = [
-    { label: "Search", key: "k", run: () => window.zorroSearch() },
-    { label: "New chat", key: "o", shift: true, run: newChat },
-    { label: "Show or hide side chats", key: "b", run: toggleSide, when: () => !!collapse },
-    { label: "Settings", key: ",", run: () => window.zorroSettings() },
-    { label: "Start a call", run: () => window.zorroCall(), when: canCall },
+    { label: () => t("nav.search", "Search"), key: "k", run: () => window.zorroSearch() },
+    { label: () => t("chats.new", "New chat"), key: "o", shift: true, run: newChat },
+    { label: () => t("shortcut.side", "Show or hide side chats"), key: "b", run: toggleSide, when: () => !!collapse },
+    { label: () => t("nav.settings", "Settings"), key: ",", run: () => window.zorroSettings() },
+    { label: () => t("shortcut.call", "Start a call"), run: () => window.zorroCall(), when: canCall },
   ];
   const usable = () => SHORTCUTS.filter(({ hidden, when }) => !hidden && (!when || when()));
-  const keysOf = ({ key, shift }) => (mac ? `${shift ? "⇧" : ""}⌘` : `Ctrl+${shift ? "Shift+" : ""}`) + key.toUpperCase();
+  const keysOf = (shortcut) => {
+    if (language) return language.shortcut(shortcut, mac);
+    const { key, shift } = shortcut;
+    return (mac ? `${shift ? "⇧" : ""}⌘` : `Ctrl+${shift ? "Shift+" : ""}`) + key.toUpperCase();
+  };
 
   function showShortcuts() {
     byId("shortcuts")?.remove();
-    const heading = make("h2", { id: "shortcuts-title", textContent: "Shortcuts" });
-    const dialog = make("dialog", { id: "shortcuts" }, heading, ...usable().map((shortcut) => {
-      const button = make("button", { type: "button" }, make("span", { textContent: shortcut.label }));
-      if (shortcut.key) button.append(make("kbd", { textContent: keysOf(shortcut) }));
+    const heading = make("h2", { id: "shortcuts-title" });
+    const lines = usable().map((shortcut) => ({ shortcut, name: make("span"), keys: shortcut.key && make("kbd") }));
+    const dialog = make("dialog", { id: "shortcuts" }, heading, ...lines.map(({ shortcut, name, keys }) => {
+      const button = make("button", { type: "button" }, name);
+      if (keys) button.append(keys);
       button.onclick = () => {
         dialog.close();
         void shortcut.run();
       };
       return button;
     }));
+    write("shortcuts", () => {
+      heading.textContent = t("nav.shortcuts", "Shortcuts");
+      for (const { shortcut, name, keys } of lines) {
+        name.textContent = shortcut.label();
+        if (keys) keys.textContent = keysOf(shortcut);
+      }
+    });
     dialog.setAttribute("aria-labelledby", "shortcuts-title");
     dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
     document.body.append(dialog);
@@ -175,7 +203,11 @@
   }));
   // One more line in the shortcuts instead of one more icon in the rail. It is `hidden`, as an element would be, until
   // the server has answered.
-  SHORTCUTS.push(needs("/help", { label: "Help & support", hidden: true, run: () => location.assign("/help") }));
+  SHORTCUTS.push(needs("/help", {
+    label: () => t("nav.help", "Help & support"),
+    hidden: true,
+    run: () => location.assign("/help"),
+  }));
 
   // ---- The rail ----
 
@@ -195,17 +227,18 @@
       if (isCurrent(href)) element.setAttribute("aria-current", "page");
       else element.removeAttribute("aria-current");
   }
+  /** `label` gives the name in the language of the moment. */
+  const named = (element, label) => {
+    write(element, () => element.setAttribute("aria-label", label()));
+    return element;
+  };
   function railLink(label, href) {
-    const element = make("a", { className: "item", href });
-    element.setAttribute("aria-label", label);
+    const element = named(make("a", { className: "item", href }), label);
     links.push({ href, element });
     return element;
   }
-  function railButton(label, run) {
-    const element = make("button", { className: "item", type: "button", onclick: () => void run() });
-    element.setAttribute("aria-label", label);
-    return element;
-  }
+  const railButton = (label, run) =>
+    named(make("button", { className: "item", type: "button", onclick: () => void run() }), label);
   const draw = (element, name) => {
     element.innerHTML = icon(name);
     return element;
@@ -218,22 +251,29 @@
   async function loadSpaces() {
     const found = await fetch("/spaces/list").then((response) => (response.ok ? response.json() : undefined), () => undefined);
     if (!found) return;
-    for (let at = links.length - 1; at >= 0; at--) if (links[at].space) links.splice(at, 1);
+    for (let at = links.length - 1; at >= 0; at--)
+      if (links[at].space) for (const { element } of links.splice(at, 1)) writers.delete(element);
     spaces.replaceChildren(...found.spaces.slice(0, 8).map((space) => {
-      const title = space.title || "Untitled space";
-      const element = railLink(title, `/spaces?id=${encodeURIComponent(space.id)}`);
+      const titled = () => space.title || t("nav.space.untitled", "Untitled space");
+      const element = railLink(titled, `/spaces?id=${encodeURIComponent(space.id)}`);
       links.at(-1).space = true;
-      element.textContent = signOf({ icon: space.icon, title });
+      // The sign can be a letter of the name, so the two are written together.
+      write(element, () => {
+        element.setAttribute("aria-label", titled());
+        element.textContent = signOf({ icon: space.icon, title: titled() });
+      });
       return element;
     }));
     mark();
   }
 
-  const avatar = railButton("Zorro", () => window.zorroPanel());
+  /** What the owner calls it. A name is the same in every language. */
+  let agentName = "Zorro";
+  const avatar = railButton(() => agentName, () => window.zorroPanel());
   function buildRail() {
     avatar.classList.add("avatar");
     avatar.append(make("img", { src: "/mark.svg", alt: "" }));
-    const chat = draw(railLink("Chat", "/"), "chat");
+    const chat = draw(railLink(() => t("nav.chat", "Chat"), "/"), "chat");
     chat.addEventListener("click", (event) => {
       // In the chat itself this leads to the main chat, without loading the page again.
       if (location.pathname !== "/" || event.metaKey || event.ctrlKey || event.shiftKey) return;
@@ -243,15 +283,16 @@
     rail.replaceChildren(
       avatar,
       chat,
-      draw(railButton("Search", () => window.zorroSearch()), "search"),
-      needs("/intelligence", draw(railLink("Feed", "/desk#feed"), "feed")),
-      needs("/intelligence", draw(railLink("Ideas", "/desk#ideas"), "ideas")),
-      needs("/goals", draw(railLink("Goals", "/desk#goals"), "goals")),
-      needs("/gallery", draw(railLink("Library", "/gallery"), "library")),
-      needs("/spaces", make("div", { className: "group spaces" }, spaces, draw(railLink("Add a space", "/spaces"), "plus"))),
+      draw(railButton(() => t("nav.search", "Search"), () => window.zorroSearch()), "search"),
+      needs("/intelligence", draw(railLink(() => t("nav.feed", "Feed"), "/desk#feed"), "feed")),
+      needs("/intelligence", draw(railLink(() => t("nav.ideas", "Ideas"), "/desk#ideas"), "ideas")),
+      needs("/goals", draw(railLink(() => t("nav.goals", "Goals"), "/desk#goals"), "goals")),
+      needs("/gallery", draw(railLink(() => t("nav.library", "Library"), "/gallery"), "library")),
+      needs("/spaces", make("div", { className: "group spaces" }, spaces,
+        draw(railLink(() => t("nav.space.add", "Add a space"), "/spaces"), "plus"))),
       make("div", { className: "group last" },
-        draw(railButton("Settings", () => window.zorroSettings()), "settings"),
-        draw(railButton("Shortcuts", showShortcuts), "keys")),
+        draw(railButton(() => t("nav.settings", "Settings"), () => window.zorroSettings()), "settings"),
+        draw(railButton(() => t("nav.shortcuts", "Shortcuts"), showShortcuts), "keys")),
     );
     // On a phone the rail is part of the drawer, which closes when something in it is chosen.
     rail.addEventListener("click", (event) => {
@@ -263,11 +304,16 @@
     const tip = make("div", { id: "tip", hidden: true });
     tip.setAttribute("aria-hidden", "true");
     document.body.append(tip);
+    let pointed;
+    const nameTip = () => { if (pointed) tip.textContent = pointed.getAttribute("aria-label"); };
+    // After the listener above, which has by then given the item its new name.
+    window.addEventListener("zorro-language", nameTip);
     function point(item) {
+      pointed = item;
       tip.hidden = !item;
       if (!item) return;
       const box = item.getBoundingClientRect();
-      tip.textContent = item.getAttribute("aria-label");
+      nameTip();
       tip.style.left = `${box.right + 8}px`;
       tip.style.top = `${box.top + box.height / 2}px`;
     }
@@ -294,7 +340,8 @@
   async function loadName() {
     const saved = await fetch("/preferences/state").then((response) => (response.ok ? response.json() : undefined), () => undefined);
     if (typeof saved?.name !== "string" || !saved.name) return;
-    avatar.setAttribute("aria-label", saved.name);
+    agentName = saved.name;
+    avatar.setAttribute("aria-label", agentName);
     if (byId("agent-name")) byId("agent-name").textContent = saved.name;
   }
 
