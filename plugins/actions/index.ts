@@ -8,6 +8,7 @@ import { defineDoc, defineTool, section, type ToolExecutionApi } from "@earendil
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { readJson, sendJson as response } from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
+import { deliveryChat, ownerChat } from "../chat/owner.ts";
 import { addPendingApprovals, createWorker } from "./approvals.ts";
 import { type ActionAdapter, type ActionOutcome, localActions } from "./local.ts";
 import { excerpt, originOf } from "./origin.ts";
@@ -163,6 +164,7 @@ export function createActionsPlugin(adapter: ActionAdapter, clock: () => number 
             return {
               id: action.id,
               connector: action.connector,
+              conversation: action.origin?.conversation,
               action: { kind: action.kind, args: { ...action.args } } as Action,
             };
           }
@@ -200,34 +202,48 @@ export function createActionsPlugin(adapter: ActionAdapter, clock: () => number 
         entry: { kind: "zorro.message", data: { text, source: "actions", at: Date.now(), action: id } },
         whenBusy: "followUp" as const,
         requestId: `action:${id}`,
+        // The action has run, so stopping other work must not lose the news of it.
+        onAbort: "keep" as const,
       };
     };
 
-    const finish = (id: string, outcome: ActionOutcome) =>
-      zorro.harness.commit(async (tx) => {
+    /** Stores the outcome and tells the chat that asked, in one commit, so that neither happens twice. */
+    const finish = async (
+      { id, conversation }: { id: string; conversation: number | undefined },
+      outcome: ActionOutcome,
+    ) => {
+      // A commit cannot look up conversations. So the chat is found first, and checked again in the commit.
+      const chat =
+        conversation === undefined
+          ? undefined
+          : await ownerChat(zorro, conversation).catch((error: unknown) => {
+              zorro.log("actions", `could not find the chat that asked: ${String(error)}`);
+              return undefined;
+            });
+      await zorro.harness.commit(async (tx) => {
         const queue = await tx.doc(Queue);
         const record = queue.actions.find((action) => action.id === id);
         if (record?.status !== "running") return;
         Object.assign(record, outcome);
         move(record, outcome.status, outcomes[outcome.status], clock());
-        if (
-          shutdown.signal.aborted ||
-          record.approvedBy !== "owner" ||
-          record.origin?.conversation !== zorro.main.id
-        )
-          return;
+        if (shutdown.signal.aborted || record.approvedBy !== "owner") return;
+        // Attended work comes from the owner's chats only: one that is gone by now was deleted, and main takes over.
+        // Other work without a chat belongs to a job or a specialist, which gets no message.
+        if (!chat && !record.origin?.attended) return;
         try {
-          await zorro.main.admit(tx, followUp(record, outcome.status));
+          const target = await deliveryChat(zorro, tx, chat);
+          await target.admit(tx, followUp(record, outcome.status));
         } catch (error) {
           // The outcome matters more than telling the conversation about it.
           zorro.log("actions", `could not continue the conversation: ${String(error)}`);
         }
       }, ctx);
+    };
 
     const { kick, idle } = createWorker({
       signal: shutdown.signal,
       claim,
-      run: async (claimed) => finish(claimed.id, await perform(claimed)),
+      run: async (claimed) => finish(claimed, await perform(claimed)),
       failed: (error) => zorro.log("actions", String(error)),
     });
 
@@ -250,7 +266,7 @@ export function createActionsPlugin(adapter: ActionAdapter, clock: () => number 
           tx,
           api.taskId,
           zorro.main.id,
-          (id) => queue.actions.find((entry) => entry.id === id)?.origin,
+          (id) => queue.actions.find((entry) => entry.id === id && entry.approvedBy === "owner")?.origin,
         );
         const now = clock();
         sweep(queue, now);

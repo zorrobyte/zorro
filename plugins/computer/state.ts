@@ -1,5 +1,5 @@
 /** What is kept across restarts: tasks, history, permissions and the list of downloads. */
-import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
+import { type Conversation, defineDoc, type Tx } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
 import type { SavedFile } from "./browser.ts";
 
@@ -15,6 +15,7 @@ export type Task = {
   /** Where the work happens, and the chat that asked for it. */
   conversationId: ConversationId;
   from: ConversationId;
+  /** Set in the commit that puts the report in a chat, so it is told once. */
   reported: boolean;
 };
 export type EntryStatus =
@@ -66,7 +67,8 @@ export const TaskReceipt = defineDoc<{ id?: string }>({
 export interface Store {
   /** Undefined until something was stored. */
   read(): Promise<Readonly<State> | undefined>;
-  commit<T>(change: (state: State) => T): Promise<T>;
+  /** `tx` is for what has to be stored together with the change. */
+  commit<T>(change: (state: State, tx: Tx) => T | Promise<T>): Promise<T>;
 }
 
 /** Usable once the harness is open, like the harness itself. */
@@ -74,6 +76,6 @@ export function openStore(zorro: Zorro): Store {
   const { ctx } = zorro;
   return {
     read: () => zorro.harness.snapshot(Computer, ctx),
-    commit: (change) => zorro.harness.commit(async (tx) => change(await tx.doc(Computer)), ctx),
+    commit: (change) => zorro.harness.commit(async (tx) => change(await tx.doc(Computer), tx), ctx),
   };
 }

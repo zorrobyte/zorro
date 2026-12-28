@@ -1,7 +1,9 @@
 /** Everything that waits for the owner: who has the browser, and the one question that may be open. */
 import { setTimeout as delay } from "node:timers/promises";
 import type { Zorro } from "../../src/plugin.ts";
+import { deliveryChat, ownerChat } from "../chat/owner.ts";
 import type { Target } from "./policy.ts";
+import type { ConversationId } from "./state.ts";
 
 export type Decision = "once" | "task" | "always" | "deny";
 export type Outcome =
@@ -41,24 +43,29 @@ export function createDesk(options: {
   patience: number;
   /** Whether somebody has the page open, and so needs no message in the chat. */
   watched(): boolean;
+  /** The conversation that asked for the work. Without one the main chat hears about questions. */
+  asker?(): Promise<ConversationId | undefined>;
   changed(): void;
 }): Desk {
-  const { zorro, patience, watched, changed } = options;
+  const { zorro, patience, watched, asker, changed } = options;
   const { owner } = zorro.config;
   let control: Desk["control"] = "zorro";
   /** Resolved when the owner hands the browser back. */
   let turn = Promise.withResolvers<void>();
   let pending: Desk["pending"];
 
-  const nudge = async (text: string) => {
+  /** Says in the chat that asked that something waits. The answer itself is only given at /computer. */
+  const nudge = async (id: string, text: string) => {
     if (watched()) return;
-    await zorro.main.submit(
-      {
+    const target = await ownerChat(zorro, await asker?.());
+    await zorro.harness.commit(async (tx) => {
+      const chat = await deliveryChat(zorro, tx, target);
+      await chat.admit(tx, {
         type: "write",
         entry: { kind: "zorro.nudge", data: { text, at: Date.now(), source: "computer" } },
-      },
-      zorro.ctx,
-    );
+        requestId: `computer:nudge:${id}`,
+      });
+    }, zorro.ctx);
   };
 
   /** Undefined when time ran out. Throws when the work is stopped. */
@@ -100,6 +107,7 @@ export function createDesk(options: {
       changed();
       try {
         await nudge(
+          question.id,
           question.kind === "question"
             ? `I need you in the browser: ${question.summary}\n\nOpen /computer to answer or take over.`
             : `May I do this in the browser? ${question.summary}\n\nApprove or decline it at /computer.`,

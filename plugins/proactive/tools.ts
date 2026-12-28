@@ -1,7 +1,8 @@
 /** What Zorro gets in its chats: the open commitments, and tools to act on what the owner says about all this. */
-import { type ConversationId, defineTool, section } from "@earendil-works/pi-durable";
+import { defineTool, section } from "@earendil-works/pi-durable";
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { type PluginParts, say, type Zorro } from "../../src/plugin.ts";
+import { ownerChat } from "../chat/owner.ts";
 import { ownerQuote } from "./chat.ts";
 import { Commitments, openCommitment } from "./commitments.ts";
 import type { Controls } from "./controls.ts";
@@ -15,10 +16,6 @@ export function createTools(
 ): NonNullable<PluginParts["extension"]> {
   const { owner } = zorro.config;
   const { show } = pace;
-  /** Feedback is the owner's. Work without them, such as a specialist's, may not give any. */
-  const fromOwnerChat = async (id: ConversationId) =>
-    id === zorro.main.id ||
-    ((await zorro.services.threads?.()) ?? []).some((conversation) => conversation.id === id);
 
   return {
     sections: [
@@ -88,7 +85,8 @@ export function createTools(
         }),
         replay: "safe",
         execute: async ({ action, id, category, days }, api) => {
-          if (!(await fromOwnerChat(api.conversationId)))
+          // Feedback is the owner's. Work without them, such as a specialist's, may not give any.
+          if (!(await ownerChat(zorro, api.conversationId)))
             return { ...say(`Only for chats with ${owner}.`), isError: true };
           if (action === "list") {
             const { nudges, categories } = await feedbackData(zorro, pace);

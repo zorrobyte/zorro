@@ -73,8 +73,8 @@ export async function traceOf(
   proposed: Proposers,
 ): Promise<Trace> {
   const { attended, source } = await originOf(tx, taskId, main, () => undefined);
-  // Without the owner's own message behind it, a call counts as background work. Any of their chats will do.
-  const principal: Principal = attended || source === "owner" ? "owner" : "background";
+  // Without the owner's own message in one of their chats behind it, a call counts as background work.
+  const principal: Principal = attended ? "owner" : "background";
   const trace: Trace = { principal, source, tasks: [], untraced: false };
   const conversation = (await tx.task(taskId))?.conversationId;
   const run = conversation === undefined ? undefined : (await tx.doc(LiveDoc, conversation)).run;

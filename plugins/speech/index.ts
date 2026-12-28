@@ -172,12 +172,11 @@ export function createSpeech(
     replay: "safe",
     execute: async (input, api, ctx) => {
       try {
-        const { attended, source } = await api.commit(
+        const { attended } = await api.commit(
           (tx) => originOf(tx, api.taskId, zorro.main.id, () => undefined),
           ctx,
         );
-        if (!attended && source !== "owner")
-          throw new SpeechError(`Only a request from ${owner} can make a recording.`, 403);
+        if (!attended) throw new SpeechError(`Only a request from ${owner} can make a recording.`, 403);
         const saved = await record(input, `speech:${api.taskId}`, ctx.abortSignal);
         const length = saved.durationMs === undefined ? "" : `, ${clock(saved.durationMs)} long`;
         return say(

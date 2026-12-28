@@ -1,8 +1,10 @@
 /** Works out who a proposal traces back to. Reads committed records only, never anything the model says. */
 import { type ConversationId, LiveDoc, type TaskId, type Tx } from "@earendil-works/pi-durable";
+import { hasChat } from "../chat/owner.ts";
+import { APP } from "../chat/threads.ts";
 
 export type Origin = {
-  /** The owner's own messages, and nothing else, started the work. */
+  /** The owner's own messages in one of their chats, and nothing else, started the work. */
   attended: boolean;
   /** Identifies one request or one unattended firing, for grants that cover "this task". */
   task: string;
@@ -22,8 +24,8 @@ export function excerpt(text: string, max = EXCERPT): string {
 }
 
 /**
- * `inherited` gives the origin of an earlier action: the run that reports an approved action's outcome continues
- * the task which proposed it.
+ * `inherited` gives the origin of an earlier approved action: the run that reports its outcome continues the task which
+ * proposed it, as long as that is in the same conversation.
  */
 export async function originOf(
   tx: Tx,
@@ -43,15 +45,16 @@ export async function originOf(
     const submission = await tx.submission(id);
     const entry = submission?.entry === undefined ? undefined : await tx.entry(submission.entry);
     const data = (entry?.kind === "zorro.message" ? entry.data : undefined) as
-      | { text?: unknown; source?: unknown; at?: unknown; action?: unknown }
+      | { text?: unknown; source?: unknown; via?: unknown; at?: unknown; action?: unknown }
       | undefined;
-    const continued =
+    const earlier =
       data?.source === "actions" && typeof data.action === "string" ? inherited(data.action) : undefined;
     origins.push(
-      continued
-        ? { ...continued }
+      earlier?.conversation === conversation
+        ? { ...earlier }
         : {
-            attended: data?.source === "owner",
+            // The main chat also takes the owner's messages from a channel. Any other chat only has the app's.
+            attended: data?.source === "owner" && (conversation === main || data.via === APP),
             task: `request:${id}`,
             source: typeof data?.source === "string" ? data.source : "background work",
             ...(typeof data?.text === "string" ? { text: excerpt(data.text) } : {}),
@@ -62,5 +65,6 @@ export async function originOf(
   // One input the owner did not write is enough to treat the whole run as unattended.
   const first = origins.find((origin) => !origin.attended) ?? origins[0];
   if (!first) return { attended: false, task: `call:${taskId}`, source: "background work", conversation };
-  return { ...first, attended: first.attended && conversation === main, conversation };
+  const attended = first.attended && (await hasChat(tx, main, conversation));
+  return { ...first, attended, conversation };
 }

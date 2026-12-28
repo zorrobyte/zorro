@@ -30,13 +30,13 @@ The target is one exact calendar name, reminders list name, email draft recipien
 
 A waiting request expires after 24 hours. Permissions has a setting for 1 to 168 hours, which applies to new requests. At most 50 requests can wait at once.
 
-After an action you approved has run, Zorro gets a message with its status and continues the task. This starts a model run.
+After an action you approved has run, Zorro gets one message with its status and continues the task. This starts a model run. The message goes to the chat that asked, the main one or a side chat, also when that is archived. If you deleted the side chat, it goes to the main chat. If Zorro is busy there, the message waits. Stop does not discard it: Zorro reads it with your next message in that chat. Jobs and specialists that work outside your chats get no message.
 
 ## Rules and unattended work
 
 Permissions in the desk sets a rule for each action kind on each connector. Allow runs it without asking, Ask is the default, and Never refuses it even if a permission would allow it. A changed connector address starts again at Ask.
 
-Work is unattended unless every message that started the run is your own and it runs in the main chat. Reminders, scheduled jobs and background reviews are unattended. Such work has its own rule, which is never looser than the one for your own requests. It can use a permission only if you granted it for unattended work. Permissions from earlier versions cover your own requests only and have no end date.
+Work is unattended unless every message that started the run is your own and it runs in the main chat or a side chat you have not deleted. In a side chat only messages from the signed-in app count as your own. The message about an approved action continues the request it came from, but only in the same chat. Requests that side chats made under earlier versions stay unattended. Reminders, scheduled jobs and background reviews are unattended. Such work has its own rule, which is never looser than the one for your own requests. It can use a permission only if you granted it for unattended work. Permissions from earlier versions cover your own requests only and have no end date.
 
 Zorro checks rules, permissions and expiry again right before an action starts. Revoking a permission returns its approved actions that have yet to start to pending review. Actions already running can still finish. After a restart, Zorro resumes approved actions waiting to start, up to an hour after approval. It marks actions running at the time of interruption as uncertain. Check the destination before proposing an uncertain action again.
 

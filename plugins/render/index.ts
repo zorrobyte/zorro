@@ -9,13 +9,14 @@
  *       pollSeconds: 3                    # optional
  *
  * A request becomes a durable render: work.ts sends it, follows it and keeps the image in the library, where the
- * gallery shows it. The outcome comes back to the chat that asked, as a message.
+ * gallery shows it. The outcome comes back to the chat that asked, as a message; to the main one if that was deleted.
  */
 import { defineTool, section, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { readJson, sendJson } from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { type Origin, originOf } from "../actions/origin.ts";
+import { ownerChat } from "../chat/owner.ts";
 import { faultOf } from "./faults.ts";
 import { createFriday } from "./friday.ts";
 import { openPictures, Problem, type Size, sizeLike, toInput } from "./pictures.ts";
@@ -163,15 +164,13 @@ const plugin: Plugin = (zorro, options) => {
       throw new Error(shown(error));
     }
   };
-  /** The chat that asked, or the main one when it was background work the owner does not read. */
-  const chatFor = async (id: ConversationId) =>
-    ((await zorro.services.threads?.()) ?? []).some((thread) => thread.id === id) ? id : zorro.main.id;
   const order = (input: Record<string, unknown>, api: Pick<ToolExecutionApi, "taskId" | "conversationId">) =>
     answer(async () => {
       const given = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
       const { id, title } = await create(parseWanted(given), {
         by: "zorro",
-        from: await chatFor(api.conversationId),
+        // The chat that asked, or the main one when it was background work the owner does not read.
+        from: ((await ownerChat(zorro, api.conversationId)) ?? zorro.main).id,
         origin: (tx) => originOf(tx, api.taskId, zorro.main.id, () => undefined),
         call: api.taskId,
       });

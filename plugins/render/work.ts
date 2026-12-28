@@ -7,6 +7,7 @@
  */
 import { defineTask, type Tx } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
+import { deliveryChat, ownerChat } from "../chat/owner.ts";
 import type { SavedImage } from "./artifacts.ts";
 import { faultOf } from "./faults.ts";
 import { type Friday, type Job, Refused, Unavailable, Unsent } from "./friday.ts";
@@ -248,14 +249,21 @@ export function createWork(options: {
             : undefined;
         const clean = seen.status !== "active" && (await cleanUp(seen, runtime.now(), runtime.signal));
 
-        const chat =
-          (await runtime.conversation(seen.from, ctx)) ?? (await runtime.conversation(zorro.main.id, ctx));
+        // Looked up here, as the commit below cannot. Pi still has the conversation of a deleted chat, so the commit
+        // checks again whether the owner does.
+        const telling = step?.kind === "wait" ? step.uncertain : !seen.reported;
+        const asker = telling ? await ownerChat(zorro, seen.from) : undefined;
         /** False when the chat cannot be told right now. */
-        const tell = async (tx: Tx, text: string, about: string) => {
+        const tell = async (tx: Tx, text: string, about: "uncertain" | "report") => {
           try {
-            if (!chat) throw new Error("There is no chat to report to.");
-            const requestId = `render:${about}:${id}`;
-            await chat.admit(tx, { ...zorro.message(text, "render"), whenBusy: "steer", requestId });
+            const chat = await deliveryChat(zorro, tx, asker);
+            await chat.admit(tx, {
+              ...zorro.message(text, "render"),
+              whenBusy: "steer",
+              // It is told only once, so a stop of the chat must not drop an outcome that waits in its queue.
+              onAbort: about === "report" ? "keep" : "withdraw",
+              requestId: `render:${about}:${id}`,
+            });
             return true;
           } catch (error) {
             runtime.report(new Error(`Could not tell the chat about render ${id}: ${faultOf(error)}`));

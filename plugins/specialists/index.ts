@@ -1,9 +1,10 @@
 /**
- * Specialists the main agent hands work to: research, analysis, writing and review.
+ * Specialists that Zorro hands work to from the owner's chats: research, analysis, writing and review.
  *
  * Each works in a conversation of its own that selects its extensions by name: none, or only the counted web tools.
  * So no other plugin's tools, prompt sections or hooks run there, and it sees nothing but its brief. The `delegate`
  * call owns that conversation: stopping the call stops the specialist, and after a restart the call picks it up again.
+ * The result is the result of that call, so it can only land in the chat that asked.
  */
 import { setTimeout as delay } from "node:timers/promises";
 import { awaitWithContext, type Context, withAbortSignal } from "@earendil-works/chord/context";
@@ -14,13 +15,18 @@ import {
   defineExtension,
   defineTool,
   type Extension,
+  hook,
+  LiveDoc,
   type TaskId,
   type ToolExecutionApi,
+  ToolTask,
   type Tx,
 } from "@earendil-works/pi-durable";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { toMessage } from "../../src/history.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
+import { hasChat } from "../chat/owner.ts";
+import { APP } from "../chat/threads.ts";
 import web from "../web/index.ts";
 import { hasLegacyJobs, readLegacyJobs } from "./legacy.ts";
 
@@ -112,6 +118,26 @@ function describe(job: Job): string {
   return `Result from the ${job.role} specialist:\n\n${job.result}\n\n${grounding}`;
 }
 
+/**
+ * Whether this conversation may start a specialist: the main chat, or a side chat while the owner's own messages from
+ * the app, and nothing else, started the run. It reads committed records only, never what the model says.
+ */
+async function mayDelegate(tx: Tx, main: ConversationId, id: ConversationId): Promise<boolean> {
+  if (id === main) return true;
+  if (!(await hasChat(tx, main, id))) return false;
+  const { run } = await tx.doc(LiveDoc, id);
+  if (!run?.inputs.length) return false;
+  for (const input of [...run.inputs]) {
+    const placed = (await tx.submission(input))?.entry;
+    const entry = placed === undefined ? undefined : await tx.entry(placed);
+    const data = (entry?.kind === "zorro.message" ? entry.data : undefined) as
+      | { source?: unknown; via?: unknown }
+      | undefined;
+    if (data?.source !== "owner" || data.via !== APP) return false;
+  }
+  return true;
+}
+
 /** Closes jobs whose call was stopped: a stopped call can no longer write, so its own record tells. */
 async function closeStopped(tx: Tx, jobs: JobMap) {
   for (const job of Object.values(jobs)) {
@@ -184,6 +210,11 @@ const specialists: Plugin = async (zorro, options) => {
       const { jobs } = await tx.doc(Jobs);
       const known = jobs[id];
       if (known && !known.restart) return copy(known);
+      // Only for new work: a replayed call goes on with what was allowed when it was made.
+      if (!(await mayDelegate(tx, zorro.main.id, api.conversationId)))
+        throw new Error(
+          "Only the main chat, and a side chat while you answer the owner in the app, can use specialists.",
+        );
 
       const now = api.now();
       await closeStopped(tx, jobs);
@@ -334,6 +365,17 @@ const specialists: Plugin = async (zorro, options) => {
   return {
     privateExtension: webAccess,
     extension: {
+      hooks: [
+        hook(ToolTask, {
+          /** A stop can come after the job was saved as done and before its call ended. The result then still counts. */
+          afterTool: async (call, result, api, ctx) => {
+            if (call.name !== "delegate" || !result.isError) return undefined;
+            const id = (await api.snapshot(DelegateReceipt, api.taskId, ctx))?.id;
+            const job = id === undefined ? undefined : (await api.snapshot(Jobs, ctx))?.jobs[id];
+            return job?.status === "done" ? say(describe(job)) : undefined;
+          },
+        }),
+      ],
       tools: [
         defineTool({
           name: "delegate",
@@ -353,8 +395,6 @@ const specialists: Plugin = async (zorro, options) => {
           }),
           replay: "safe",
           execute: async ({ role, task, context = "", access = "none" }, api, ctx) => {
-            if (api.conversationId !== zorro.main.id)
-              return refuse("Only the main chat can use specialists.");
             if (!task.trim()) return refuse("Describe the task.");
             if (task.length > MAX_TASK) return refuse(`Keep the task under ${MAX_TASK} characters.`);
             if (context.length > MAX_CONTEXT)

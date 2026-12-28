@@ -7,8 +7,9 @@
  *       executable: /usr/bin/google-chrome-stable
  *
  * The chat hands over a task. A separate conversation, which has the browser tools and nothing else, works on it in the
- * background and its result comes back to the chat. That conversation reads untrusted pages, so what it may do is
- * decided in code: the owner approves steps in the page at /computer, and no model can.
+ * background, and its questions and result come back to that chat, or to the main one if it was deleted. That
+ * conversation reads untrusted pages, so what it may do is decided in code: the owner approves steps in the page at
+ * /computer, and no model can.
  *
  * This file only puts the parts together.
  */
@@ -46,6 +47,7 @@ function enabledPlugin(zorro: Zorro, settings: Settings, open: OpenBrowser): Plu
     zorro,
     patience: settings.approvalMinutes * 60_000,
     watched: () => live.watched,
+    asker: async () => (await store.read())?.tasks.find((task) => task.id === session.task)?.from,
     changed,
   });
   const session = createSession({
