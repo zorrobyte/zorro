@@ -11,25 +11,71 @@ Reminders and recurring jobs. A due job is sent to the main chat as a message to
 
 ## How tasks behave
 
-- A run that fails is retried after 5 seconds, then at growing intervals up to 5 minutes. A restart does not lose or repeat it.
-- **Run now** leaves the schedule of a repeating task as it is. A one-time task is finished by it. During a retry wait it retries at once.
+- A run that fails is retried after 5 seconds, then at growing intervals up to 5 minutes, until `maxAttempts` is reached. A restart does not lose or repeat it.
+- **Run now** leaves the schedule of a repeating task as it is. A one-time task is finished by it. During a retry wait it retries at once. After a problem it is the way to retry by hand.
 - **Pause** lets a run in progress finish, and ends one that was waiting to retry. Resuming skips the repeats that were missed. A one-time reminder that was missed is given on resume.
 - **Edit** is refused while the task runs. Editing a task that waits to retry ends that run. If its time is unchanged and has passed, it starts again with the new text.
 - **Stop** ends the current run, including its tool calls. A stopped run is not retried.
 - **Delete** does not stop an answer that has already started.
 
+### Tasks that belong to a goal
+
+`zorro.services.goalJobs` lets the goals plugin delete a goal's own tasks. The contract is in `plugins/goals/deletion.ts`. It is for the owner's confirmed deletion only; no tool reaches it.
+
+- The tasks go in the same commit as the goal, all or none, exactly as with **Delete**: their timers are let go, and their runs and changes stay in the history.
+- Unlike **Delete**, it refuses while one of the tasks runs, because that run may already have changed something. Stop it or let it finish first.
+- A task whose earlier run may have changed something can be deleted, and the owner is told so before confirming.
+- Any change to a task, a run included, makes an earlier confirmation invalid. A restart alone does not.
+- One-time tasks that are done count as gone. When this plugin is off, the goal cannot be deleted until its own tasks are unlinked.
+
+There can be 200 tasks. A title has at most 200 characters, a task 20,000 and a cron rule 200. A rule has five fields, so once a minute is the most often it can run.
+
 The last 500 runs and 300 changes are kept. Jobs saved by earlier versions need no migration.
+
+## How a run can end
+
+| Outcome | Meaning |
+|---|---|
+| `done` | Zorro answered, and no action it took was refused, failed or left waiting |
+| `submitted` | Zorro answered, but something it asked for waits for approval or still runs. `requests` says where its outcome is recorded |
+| `blocked` | Zorro answered, but the owner's rules refused its last action |
+| `failed` | Zorro answered, but its last action failed. Also a run that failed while the task was paused |
+| `uncertain` | It broke off after an action without a clear result, so the action may have happened |
+| `exhausted` | Every allowed attempt failed |
+| `stopped`, `cancelled` | The owner stopped it, or changed the task before it ended |
+
+The outcome comes from the recorded tool results, not from what Zorro says. A failed look-up does not count as a failed action.
+
+After `blocked`, `failed`, `uncertain` or `exhausted`, a one-time task stays in the list until it is retried, edited or deleted. A repeating task goes on with its next time, until `maxFailedRuns` runs in a row went wrong. Then it waits for the owner to retry or resume it.
+
+## Not doing things twice
+
+- An attempt that took no action is simply asked again.
+- An attempt whose actions all have a clear result is continued, so Zorro sees what it did. When it cannot be continued, the run ends as `uncertain`.
+- An attempt with an action that failed or has no recorded result ends as `uncertain` at once. Tools that only look something up or file a request do not count here.
+- The next run after an uncertain one tells Zorro to check what was done first.
+
+A tool this plugin does not know counts as one that may have changed something. The lists are in `evidence.ts`.
+
+## Missed times and changing clocks
+
+- When Zorro was off or busy, one late run stands for all the times that passed. The later ones are counted as missed. Times skipped by a pause are not counted. Counting stops at 1,000 at a time.
+- A task for a fixed hour runs once a day. If the clocks skip its time, it runs as much later as they jumped. If its time comes twice, it runs the first time.
+- A task for every hour (`*` in the hour field) follows the hours that really pass.
+- When the configured timezone changes, repeating tasks move to the new clock at the next start. One-time tasks keep their moment.
 
 ## Options
 
 ```yaml
 plugins:
   schedule:
+    maxAttempts: 8 # Attempts per run, from 1 to 20. The default is 8, over about 10 minutes.
+    maxFailedRuns: 3 # Failed runs in a row before a repeating task waits for you, from 1 to 100. The default is 3.
     dailyTokens: 2000000 # Optional. Shows a meter and a warning on the page.
     warnPercent: 80 # When the warning starts. The default is 80.
 ```
 
-The limit only warns. It does not stop Zorro. A day starts at midnight in the configured timezone. Specialists and intelligence reviews are not counted, because their use is not recorded in the main ledger.
+The token limit only warns. It does not stop Zorro. A day starts at midnight in the configured timezone. Specialists and intelligence reviews are not counted, because their use is not recorded in the main ledger.
 
 ## Routes
 
@@ -45,3 +91,18 @@ The limit only warns. It does not stop Zorro. A day starts at midnight in the co
 | `POST /tasks/work/cancel` | `{ id }` from `running` in `/tasks/data` |
 
 `at` is local time as `YYYY-MM-DDTHH:MM`. A refused request gets `{ error }` with status 400, 404 or 409.
+
+Each task in `/tasks/data` has a `state`: `scheduled`, `waiting`, `running`, `retrying`, `paused`, or the outcome of a last run that went wrong. Next to it are `reason`, `trigger` and `attempts` of the latest run, `maxAttempts`, `retryAt`, `overdue` with `dueAt`, `missed`, `failures` (runs in a row) and `held` (it waits for the owner). Each run has `reason`, `trigger`, `dueAt`, `attempts`, `missed`, `calls`, `failedCalls` and `requests`.
+
+## Files
+
+| File | What is in it |
+|---|---|
+| `index.ts` | Options, routes, tools and start |
+| `state.ts` | What is stored, and the run history |
+| `time.ts` | Timezones, cron rules and changing clocks |
+| `delivery.ts` | The durable task that sends, follows and retries a run |
+| `evidence.ts` | What an attempt really did |
+| `controls.ts` | What the owner can change |
+| `goal-jobs.ts` | Deleting the tasks of a goal together with it |
+| `views.ts`, `http.ts`, `tasks.html` | The page and its data |

@@ -23,7 +23,8 @@
   .card { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin: 12px 0; }
   .top { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
   .tag { flex: none; font-size: 13px; font-weight: 600; border-radius: 20px; padding: 2px 10px; background: var(--soft); }
-  .tag.done { color: var(--ok); } .tag.running, .tag.retrying, .tag.failed { color: var(--go); }
+  .tag.done { color: var(--ok); }
+  .tag.running, .tag.retrying, .tag.failed, .tag.blocked, .tag.uncertain, .tag.exhausted { color: var(--go); }
   .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   button { font: inherit; font-size: 15px; font-weight: 600; color: var(--fg); background: var(--soft); border: 0;
     border-radius: 12px; min-height: 44px; padding: 0 16px; cursor: pointer; }
@@ -120,10 +121,12 @@
     return node;
   };
   const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  const STATES = { scheduled: "Scheduled", paused: "Paused", running: "Running", retrying: "Retrying", waiting: "Due now" };
-  const OUTCOMES = { done: "Done", failed: "Failed", stopped: "Stopped", cancelled: "Cancelled", running: "Running",
+  const TROUBLE = { failed: "Failed", blocked: "Refused by your rules", uncertain: "Uncertain", exhausted: "Gave up" };
+  const STATES = { scheduled: "Scheduled", paused: "Paused", running: "Running", retrying: "Retrying", waiting: "Due now", ...TROUBLE };
+  const OUTCOMES = { ...TROUBLE, done: "Done", submitted: "Submitted", stopped: "Stopped", cancelled: "Cancelled", running: "Running",
     retrying: "Retrying", unfinished: "No result", proposed: "Awaiting review", pending: "Awaiting review", approved: "Approved",
-    succeeded: "Done", uncertain: "Uncertain", denied: "Declined" };
+    succeeded: "Done", denied: "Declined" };
+  const REQUESTED = { "/desk#actions": "Open in Actions", "/connections": "Open Connections", "/workspace": "Open Workspace", "/computer": "Open Computer" };
   let zone, data, drawn = "", shownActivity = "", limit = 50, editing, busy = false;
   const unfolded = new Set();
 
@@ -199,10 +202,17 @@
     if (focused) [...list.querySelectorAll("[data-key]")].find((node) => node.dataset.key === focused)?.focus();
   }
 
+  const times = (n, one, many) => n + " " + (n === 1 ? one : many);
   function runLine(run) {
-    const words = [when(run.startedAt), run.trigger === "manual" ? "run now" : "", run.attempts > 1 ? run.attempts + " attempts" : ""];
+    const words = [when(run.startedAt), run.trigger === "manual" ? "run now" : "", run.attempts > 1 ? run.attempts + " attempts" : "",
+      run.calls ? times(run.calls, "step", "steps") + (run.failedCalls ? ", " + run.failedCalls + " failed" : "") : ""];
+    const facts = [run.reason, run.missed ? times(run.missed, "later time", "later times") + " passed without a run." : ""].filter(Boolean).join(" ");
+    const places = [...new Set((run.requests ?? []).map((request) => request.href))].filter((href) => Object.hasOwn(REQUESTED, href));
     return { at: run.startedAt, node: el("li", {},
       el("div", { className: "top" }, el("span", { className: "dim", textContent: words.filter(Boolean).join(" · ") }), tag(run.outcome, OUTCOMES)),
+      facts ? el("p", { className: "dim", textContent: facts }) : "",
+      places.length ? el("p", {}, "It asked for something that had not finished when it answered. ",
+        ...places.flatMap((href, index) => [index ? " · " : "", el("a", { href, textContent: REQUESTED[href] })])) : "",
       run.reply ? el("p", { className: "pre", textContent: run.reply }) : "",
       run.error ? el("p", { className: "bad", textContent: run.error }) : "") };
   }
@@ -212,8 +222,10 @@
   function card(task) {
     const { id, title, state } = task;
     const post = (action, done) => () => act("/tasks/" + action, { id }, done);
+    const troubled = Object.hasOwn(TROUBLE, state);
     const next = state === "running" ? (task.nextAt ? "Next run: " + when(task.nextAt) : "")
-      : state === "retrying" ? (task.retryAt ? "Next try: " + when(task.retryAt) : "Trying again")
+      : state === "retrying" ? (task.retryAt ? "Next try: " + when(task.retryAt) : "Trying again") + ". " + task.attempts + " of " + task.maxAttempts + " attempts used."
+      : task.held && !task.paused ? "It does not run by itself until you retry" + (task.cron ? " or resume it." : " it.")
       : state === "waiting" ? "Starts when the chat is free"
       : state === "paused" ? "Paused. " + (task.nextAt > data.now ? "Next run if resumed: " + when(task.nextAt) : "It was due " + when(task.nextAt) + ". Resuming runs it now.")
       : "Next run: " + when(task.nextAt);
@@ -222,16 +234,19 @@
       el("div", { className: "top" }, el("h3", { textContent: title }), tag(state, STATES)),
       el("p", { className: "dim", textContent: task.cron ? describe(task.cron) : "Once" }),
       next ? el("p", { textContent: next }) : "",
+      task.overdue ? el("p", { className: "bad", textContent: "Overdue since " + when(task.dueAt) + "." }) : "",
+      task.missed ? el("p", { className: "dim", textContent: (task.missed >= 1000 ? "At least " : "") + times(task.missed, "scheduled time", "scheduled times") + " passed without a run of " + (task.missed === 1 ? "its" : "their") + " own." }) : "",
+      state === "uncertain" ? el("p", { textContent: "Check what was done before you retry it." }) : "",
       task.paused && state === "running" ? el("p", { textContent: "Pauses after this run." }) : "",
       task.error ? el("p", { className: "bad", textContent: task.error }) : "",
       fold(id + ":task", "What Zorro does", el("p", { className: "pre", textContent: task.task })),
       fold(id + ":history", "History", lines.length ? el("ul", { className: "lines" }, ...lines) : el("p", { className: "dim", textContent: "It has not run yet." })),
       el("div", { className: "row", role: "group", ariaLabel: "Actions for " + title },
         state === "running" ? button(id + ":stop", "Stop", post("stop", "Stopped."), "warn")
-          : button(id + ":run", "Run now", post("run", "Started “" + title + "”. The answer appears in the chat."), "main"),
+          : button(id + ":run", troubled || state === "retrying" ? "Retry now" : "Run now", post("run", "Started “" + title + "”. The answer appears in the chat."), "main"),
         state === "running" ? "" : button(id + ":edit", "Edit", () => edit(task)),
-        task.paused ? button(id + ":pause", "Resume", post("resume", "Resumed."))
-          : button(id + ":pause", "Pause", post("pause", "Paused.")),
+        task.paused || (task.held && task.cron) ? button(id + ":pause", "Resume", post("resume", "Resumed."))
+          : task.held ? "" : button(id + ":pause", "Pause", post("pause", "Paused.")),
         button(id + ":delete", "Delete", () => remove(task), "warn")));
   }
 

@@ -37,7 +37,14 @@ type Activity = {
   items: { what: string; detail: string; outcome: string; result: string; chat: string }[];
   more: boolean;
 };
-type Usage = { today: { tokens: number }; limit?: number; level: string; models: { name: string }[] };
+type Used = { tokens: number; cost: number; unpricedTokens: number };
+type Usage = {
+  today: Used;
+  limit?: number;
+  level: string;
+  models: (Used & { name: string; input: number; output: number })[];
+  complete: boolean;
+};
 
 function fixture(t: TestContext, options: Record<string, unknown> = {}, before: Record<string, Plugin> = {}) {
   let now = Date.parse("2027-01-02T12:00Z");
@@ -251,6 +258,12 @@ test("run now keeps the schedule and leaves the answer in the history and the ac
   const usage = await zorro.get<Usage>("/tasks/usage");
   assert.ok(usage.today.tokens > 0);
   assert.deepEqual([usage.limit, usage.level, usage.models.length], [1, "over", 1]);
+  assert.equal(usage.complete, true);
+  // The page formats these as numbers, also when the price is unknown.
+  const [model] = usage.models;
+  assert.equal(model!.input + model!.output, model!.tokens);
+  assert.deepEqual([usage.today.cost, model!.cost], [0, 0]);
+  assert.deepEqual([usage.today.unpricedTokens, model!.unpricedTokens], [usage.today.tokens, model!.tokens]);
 });
 
 test("a failed run waits for its retry, can be retried at once and stops retrying when paused", async (t) => {
@@ -346,4 +359,7 @@ test("jobs saved before pauses and history still run and are recorded", async (t
 
 test("options that make no sense stop the start", async (t) => {
   await assert.rejects(fixture(t, { dailyTokens: 0 }).open(), /dailyTokens/);
+  await assert.rejects(fixture(t, { maxAttempts: 0 }).open(), /maxAttempts/);
+  await assert.rejects(fixture(t, { maxAttempts: 21 }).open(), /maxAttempts/);
+  await assert.rejects(fixture(t, { maxFailedRuns: 1.5 }).open(), /maxFailedRuns/);
 });

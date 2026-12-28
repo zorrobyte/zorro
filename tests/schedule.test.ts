@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
 import schedule, { localTime } from "../plugins/schedule/index.ts";
+import { countRuns, dayStart, localStamp, MOST_COUNTED, nextRun } from "../plugins/schedule/time.ts";
 import type { Config } from "../src/config.ts";
 import { history } from "../src/history.ts";
 import { openZorro } from "../src/kernel.ts";
@@ -16,6 +17,90 @@ test("local reminders reject invalid wall times and choose the first repeated mi
   assert.throws(() => localTime("2027-02-29T08:00", zone), /Not a date/);
   assert.throws(() => localTime("2027-03-14T02:30", zone), /does not exist/);
   assert.equal(localTime("2027-11-07T01:30", zone), Date.parse("2027-11-07T05:30Z"));
+});
+
+test("a daily time runs once a day when the clocks change, and an hourly one follows the real hours", () => {
+  const zone = "America/Indiana/Indianapolis";
+  const at = (text: string) => Date.parse(text);
+  const runs = (cron: string, from: string, count: number, timeZone = zone) => {
+    const found: string[] = [];
+    let after = at(from);
+    while (found.length < count) {
+      after = nextRun(cron, after, timeZone);
+      found.push(new Date(after).toISOString().slice(0, 16));
+    }
+    return found;
+  };
+  // 02:30 does not exist on March 14, 2027. The run comes an hour later by the clock, and only that day.
+  assert.deepEqual(runs("30 2 * * *", "2027-03-13T12:00Z", 2), ["2027-03-14T07:30", "2027-03-15T06:30"]);
+  assert.deepEqual(runs("0 * * * *", "2027-03-14T06:00Z", 2), ["2027-03-14T07:00", "2027-03-14T08:00"]);
+  // 01:30 comes twice on November 7, 2027.
+  assert.deepEqual(runs("30 1 * * *", "2027-11-07T00:00Z", 2), ["2027-11-07T05:30", "2027-11-08T06:30"]);
+  assert.deepEqual(runs("30 1 * * *", "2027-11-07T06:10Z", 1), ["2027-11-08T06:30"]);
+  assert.deepEqual(runs("*/30 * * * *", "2027-11-07T05:00Z", 4), [
+    "2027-11-07T05:30",
+    "2027-11-07T06:00",
+    "2027-11-07T06:30",
+    "2027-11-07T07:00",
+  ]);
+  assert.deepEqual(runs("0 8 * * 1-5", "2027-01-01T14:00Z", 2, "UTC"), [
+    "2027-01-04T08:00",
+    "2027-01-05T08:00",
+  ]);
+  assert.equal(localStamp(at("2027-07-01T12:00Z"), zone), "2027-07-01T08:00");
+});
+
+test("scheduled times are counted up to a bound", () => {
+  const from = Date.parse("2027-01-03T08:00Z");
+  const count = (cron: string, until: string) => countRuns(cron, from, Date.parse(until), "UTC");
+  assert.equal(count("0 8 * * *", "2027-01-03T12:00Z"), 0);
+  assert.equal(count("0 8 * * *", "2027-01-05T08:00Z"), 2);
+  assert.equal(count("0 8 * * *", "2027-01-02T08:00Z"), 0);
+  assert.equal(count("* * * * *", "2027-06-01T00:00Z"), MOST_COUNTED);
+});
+
+test("counting stays quick for a rule by the second, even while the clocks change", () => {
+  const zone = "America/Indiana/Indianapolis";
+  const started = performance.now();
+  // The tools refuse such a rule, but one could be stored.
+  for (const from of ["2027-03-14T07:00Z", "2027-11-07T05:30Z", "2027-07-01T00:00Z"])
+    assert.equal(
+      countRuns("* * * * * *", Date.parse(from), Date.parse("2028-01-01T00:00Z"), zone),
+      MOST_COUNTED,
+    );
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 5_000, `Took ${elapsed} ms.`);
+});
+
+test("times stay in order where the clocks change by half an hour, and a day can begin after midnight", () => {
+  const next = (cron: string, from: string, count: number) => {
+    const found: string[] = [];
+    let after = Date.parse(from);
+    while (found.length < count) {
+      after = nextRun(cron, after, "Australia/Lord_Howe");
+      found.push(new Date(after).toISOString().slice(0, 16));
+    }
+    return found;
+  };
+  // 02:00 becomes 02:30. The skipped 02:15 moves to 02:45, which the rule names too, and 02:30 still comes first.
+  assert.deepEqual(next("15,30,45 2 * * *", "2027-10-02T12:00Z", 3), [
+    "2027-10-02T15:30",
+    "2027-10-02T15:45",
+    "2027-10-03T15:15",
+  ]);
+  // 02:00 becomes 01:30, so 01:30 and 01:45 come twice.
+  assert.deepEqual(next("*/15 * * * *", "2027-04-03T14:30Z", 4), [
+    "2027-04-03T14:45",
+    "2027-04-03T15:00",
+    "2027-04-03T15:15",
+    "2027-04-03T15:30",
+  ]);
+  assert.deepEqual(next("45 1 * * *", "2027-04-03T12:00Z", 2), ["2027-04-03T14:45", "2027-04-04T15:15"]);
+  // Midnight does not exist in Santiago on September 5, 2027.
+  assert.equal(
+    dayStart(Date.parse("2027-09-05T12:00Z"), "America/Santiago"),
+    Date.parse("2027-09-05T04:00Z"),
+  );
 });
 
 test("schedule mutations replay safely and reminders retry across reopen", {

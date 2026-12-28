@@ -72,6 +72,8 @@
     completed: () => "Completed",
     archived: () => "Archived",
     reopened: () => "Reopened",
+    muted: () => "Muted",
+    unmuted: () => "Unmuted",
     linked: (text) => "Linked “" + text + "”",
     unlinked: (text) => "Removed the link to “" + text + "”",
   };
@@ -217,6 +219,8 @@
     };
     const byId = (id) => goals.find((goal) => goal.id === id);
     const partsOf = (goal) => goals.filter((other) => other.parent === goal.id);
+    const mutedBy = (goal) =>
+      goal.muted ? "Muted" : goal.parent && byId(goal.parent)?.muted ? "Muted with its main goal" : "";
     /** An active part of a goal that is over stands on its own, so it stays in view. */
     const isMain = (goal) => {
       const parent = goal.parent && byId(goal.parent);
@@ -289,6 +293,7 @@
       const facts = [
         goal.status !== "active" && STATUS[goal.status],
         goal.completedAt && new Date(goal.completedAt).toLocaleDateString(),
+        mutedBy(goal),
         goal.parent && byId(goal.parent) && "Part of " + byId(goal.parent).title,
         parts.length && finished + " of " + parts.length + " subgoals done",
         goal.links.length && goal.links.length + (goal.links.length === 1 ? " linked item" : " linked items"),
@@ -369,9 +374,15 @@
       const title = el("h2", { id: "outcome-title", tabIndex: -1 });
       const body = el("div");
       const dialog = el("dialog", { className: "outcome-dialog", "aria-labelledby": "outcome-title" });
-      /** What can be linked, by kind. A plugin that is off offers nothing. */
+      /** What can be linked, by kind. A kind that could not be loaded is missing. */
       let choices = {};
       const picker = el("select");
+      /** The line below each linked task, by the task's id. */
+      let taskNotes = new Map();
+      // These two are filled on their own, and stay when the rest is drawn again.
+      const briefings = el("div");
+      const removal = el("div");
+      let asked = 0;
 
       const after = (key) => keep.focus(key, title);
       /** Changes this goal. `key` is the control that has the focus afterwards, `saved` the form that was sent. */
@@ -418,29 +429,149 @@
         const item = choices[kind].find((other) => other.id === ref);
         await change({ kind, ref, title: item.title || ref }, "link", undefined, "/goals/link");
       };
-      const linkRow = ({ kind, ref, title: saved }) => {
+      /** Only what the task's own history has on record. Nothing until the tasks are loaded. */
+      function describeTask(ref) {
+        if (!choices.task) return [];
+        const task = choices.task.find((item) => item.id === ref);
+        if (!task) return ["No longer among your tasks. It finished or was deleted."];
+        const run = task.runs?.[0];
+        if (!run) return ["No run on record."];
+        return ["Last run on record: " + run.outcome + " · ", date(run.endedAt ?? run.startedAt)];
+      }
+      const linkRow = ({ kind, ref, title: saved, owned }) => {
         const { name, href } = LINKS[kind];
         const label = choices[kind]?.find((item) => item.id === ref)?.title || saved;
         const remove = button("unlink:" + kind + ":" + ref, "Remove link", () =>
           change({ kind, ref }, "link", undefined, "/goals/unlink"),
         );
         remove.setAttribute("aria-label", "Remove link to " + label);
+        let own;
+        let note;
+        if (kind === "task") {
+          const key = "own:" + ref;
+          own = button(key, owned ? "Keep when goal is deleted" : "Delete with this goal", () =>
+            change({ kind, ref, owned: !owned }, key, undefined, "/goals/link"),
+          );
+          note = el("small", {}, describeTask(ref));
+          taskNotes.set(ref, note);
+        }
         return el(
           "li",
           {},
-          el("small", { textContent: name }),
+          el("small", { textContent: owned ? "This goal’s own task, deleted with it" : name }),
           el("a", { href: href(ref), textContent: label }),
           " ",
           remove,
+          own,
+          note,
         );
       };
+      /** Keys that start with `entry:<id>:` are forgotten once the note is saved, so its form folds again. */
+      const noteEditor = ({ id: note, text }) =>
+        keep.add(
+          "entry:" + note + ":fold",
+          el(
+            "details",
+            {},
+            el("summary", { textContent: "Edit note" }),
+            form("entry:" + note + ":form", "Save note", [["text", "Note text", text, "area"]], (values) =>
+              change({ note, ...values }, undefined, "entry:" + note + ":", "/goals/note"),
+            ),
+            button("entry:" + note + ":delete", "Delete note", () =>
+              change({ note }, undefined, "entry:" + note + ":", "/goals/note/delete"),
+            ),
+          ),
+        );
       const event = (update) =>
         el(
           "li",
           {},
           el("p", { textContent: EVENTS[update.kind]?.(update.text) ?? update.text }),
-          el("small", {}, AUTHORS[update.by] ?? update.by, update.at && " · ", update.at && date(update.at)),
+          el(
+            "small",
+            {},
+            AUTHORS[update.by] ?? update.by,
+            update.at && [" · ", date(update.at)],
+            update.editedAt && [" · Edited ", date(update.editedAt)],
+          ),
+          update.kind === "note" && noteEditor(update),
         );
+
+      const briefing = ({ at, text, sources = [] }) => [
+        el("small", {}, date(at)),
+        el("p", { textContent: text }),
+        sources
+          .filter(({ url }) => url?.startsWith("https://"))
+          .map(({ url }) => el("p", {}, el("a", { href: url, textContent: url, rel: "noreferrer" }))),
+      ];
+      /** `/intelligence` leaves out a briefing once its goal has changed, so one that is stale does not show. */
+      async function loadBriefings() {
+        const turn = ++asked;
+        const { items = [], workflows = [], error } = await call("/intelligence").catch((error) => ({ error }));
+        const goal = byId(id);
+        if (turn !== asked || !goal) return;
+        const current = items.find((item) => item.kind === "briefing" && item.title === goal.title);
+        const studied = workflows.find(({ name }) => name === "study")?.lastRunAt;
+        const earlier = current?.previous ?? [];
+        const parts = [
+          el("h3", { textContent: "Briefings" }),
+          error && el("p", { textContent: "Briefings could not be loaded. " + error.message }),
+          !error && !current && el("p", { textContent: "No briefing on the goal as it is now." }),
+          current && briefing(current),
+          earlier.length > 0 &&
+            el(
+              "details",
+              {},
+              el("summary", { textContent: "Earlier briefings · " + earlier.length }),
+              earlier.map(briefing),
+            ),
+          studied && el("small", {}, "Last goal study on record · ", date(studied)),
+        ];
+        briefings.replaceChildren(el("div", {}, parts));
+      }
+
+      const names = (title, items) =>
+        items.length > 0 && [
+          el("p", { textContent: title }),
+          el(
+            "ul",
+            {},
+            items.map((item) => el("li", { textContent: item.title })),
+          ),
+        ];
+      async function confirmDeletion() {
+        const plan = await call("/goals/delete/preview", { id });
+        const [goal, ...subgoals] = plan.goals;
+        const heading = el("h3", { textContent: "Delete “" + goal.title + "” for good?", tabIndex: -1 });
+        const erase = button("erase", "Delete for good", async () => {
+          try {
+            await call("/goals/delete", { id, confirm: plan.token });
+          } catch (error) {
+            // What was shown may no longer be right, so it has to be looked at again.
+            removal.replaceChildren();
+            throw error;
+          }
+          await refresh();
+          status.textContent = "Deleted “" + goal.title + "”.";
+        });
+        const cancel = button("cancel-delete", "Cancel", () => {
+          removal.replaceChildren();
+          after("delete");
+        });
+        const parts = [
+          heading,
+          el("p", { textContent: "Its history and briefings will no longer be shown. This cannot be undone." }),
+          names("Subgoals that are deleted too", subgoals),
+          names("Tasks that are deleted too", plan.jobs),
+          names("Kept, only the links go", plan.kept),
+          names("Its own tasks that are gone already", plan.gone),
+          names("Its own tasks that cannot be deleted from here. Remove their links first", plan.blocked),
+          !plan.blocked.length && erase,
+          cancel,
+        ];
+        removal.replaceChildren(el("div", {}, parts));
+        heading.focus();
+      }
 
       const summaryPart = (goal) => [
         el("h3", { textContent: "Summary" }),
@@ -542,8 +673,11 @@
         if (!goal) return dialog.close();
         const parts = partsOf(goal);
         const parent = goal.parent && byId(goal.parent);
+        removal.replaceChildren();
+        loadBriefings();
         keep.redraw(() => {
           title.textContent = goal.title;
+          taskNotes = new Map();
           fillPicker();
           body.replaceChildren(
             ...[
@@ -553,6 +687,7 @@
                 STATUS[goal.status],
                 goal.completedAt && " · ",
                 goal.completedAt && date(goal.completedAt),
+                mutedBy(goal) && " · " + mutedBy(goal),
               ),
               parent && el("p", {}, "Part of ", opener(parent, keep, "parent")),
               goal.why && el("p", { textContent: goal.why }),
@@ -567,11 +702,17 @@
                     () => change({ status: next }),
                   ),
                 ),
+              button("mute", goal.muted ? "Unmute" : "Mute", () =>
+                change({ muted: !goal.muted }, "mute", undefined, "/goals/mute"),
+              ),
               detailsPart(goal, parts),
               ...summaryPart(goal),
               ...(goal.parent ? [] : partsPart(goal, parts)),
               ...linksPart(goal),
+              briefings,
               ...activityPart(goal),
+              button("delete", "Delete goal…", confirmDeletion),
+              removal,
             ].filter(Boolean),
           );
         }, saved);
@@ -610,13 +751,15 @@
       const offers = Object.entries(LINKS).map(async ([kind, { path, list: name }]) => {
         const items = await call(path).then(
           (answer) => answer[name] ?? [],
-          () => [],
+          () => undefined,
         );
         choices = { ...choices, [kind]: items };
       });
       Promise.all(offers).then(() => {
-        // Only the picker: drawing everything would move the cursor of someone who is already typing.
-        if (opened?.draw === draw) fillPicker();
+        // Only these: drawing everything would move the cursor of someone who is already typing.
+        if (opened?.draw !== draw) return;
+        fillPicker();
+        for (const [ref, note] of taskNotes) note.replaceChildren(...describeTask(ref));
       });
     }
 

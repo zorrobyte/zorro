@@ -16,17 +16,37 @@ export type LinkKind = (typeof LINK_KINDS)[number];
 export type Origin = { by: "owner" | "zorro"; conversation?: number };
 
 export type Summary = Origin & { text: string; at: number };
-export type Link = Origin & { kind: LinkKind; ref: string; title: string; at: number };
+export type Link = Origin & {
+  kind: LinkKind;
+  ref: string;
+  title: string;
+  at: number;
+  /** Only on a task: the owner said it belongs to this goal, so it goes when the goal is deleted. */
+  owned?: true;
+};
 export type UpdateKind =
-  "created" | "note" | "renamed" | "summary" | "completed" | "archived" | "reopened" | "linked" | "unlinked";
+  | "created"
+  | "note"
+  | "renamed"
+  | "summary"
+  | "completed"
+  | "archived"
+  | "reopened"
+  | "muted"
+  | "unmuted"
+  | "linked"
+  | "unlinked";
 /** Notes from before updates were recorded carry their date in the text, and nobody knows who wrote them. */
 export type Update = {
+  /** Never changes, also when the text does. */
   id: string;
   kind: UpdateKind;
   text: string;
   at: number | null;
   by: Origin["by"] | "unknown";
   conversation?: number;
+  /** When the owner last changed the text of a note. */
+  editedAt?: number;
 };
 
 export type Goal = {
@@ -36,8 +56,13 @@ export type Goal = {
   status: Status;
   why?: string;
   next?: string;
-  /** The notes as dated lines, for prompts and the goal study. `updates` has the same notes with their origin. */
+  /**
+   * The notes as dated lines, for prompts and the goal study. `updates` has the same notes in the same order, with
+   * their origin.
+   */
   notes: string[];
+  /** The owner does not want Zorro to bring it up. Says nothing about its status. */
+  muted?: true;
   summary?: Summary;
   /** Earlier summaries, oldest first. */
   summaries?: Summary[];
@@ -62,8 +87,8 @@ export const Goals = defineDoc<{ goals: GoalMap }>({
 });
 
 export type Failure = { error: string; status: number };
-const fail = (error: string, status = 400): Failure => ({ error, status });
-const missing = fail("That goal does not exist.", 404);
+export const fail = (error: string, status = 400): Failure => ({ error, status });
+export const missing = fail("That goal does not exist.", 404);
 
 const MAX_TITLE = 240;
 const MAX_TEXT = 4000;
@@ -213,13 +238,79 @@ export function saveGoal(
   return { id };
 }
 
+/** Changes the text of a note, or removes the note when there is no text. Other updates are a record and stay. */
+export function changeNote(
+  goals: GoalMap,
+  id: string,
+  noteId: string,
+  text: string | null,
+  now: Moment,
+): { id: string } | Failure {
+  const goal = entryById(goals, id)?.[1];
+  if (!goal) return missing;
+  const updates = goal.updates ?? importedUpdates(goal);
+  const index = updates.findIndex((update) => update.id === noteId);
+  const update = updates[index];
+  if (!update) return fail("That note does not exist.", 404);
+  if (update.kind !== "note") return fail("Only notes can be changed.");
+  const wanted = text?.trim();
+  if (wanted === "") return fail("A note needs a text.");
+  if (wanted && wanted.length > MAX_TEXT) return fail(`A text can have at most ${MAX_TEXT} characters.`);
+  if (wanted === update.text) return { id };
+
+  const line = updates.slice(0, index).filter(({ kind }) => kind === "note").length;
+  if (wanted === undefined) {
+    updates.splice(index, 1);
+    goal.notes.splice(line, 1);
+  } else {
+    // The line starts with its date, except for old notes, whose text is the whole line.
+    const date = goal.notes[line]!.slice(0, -update.text.length);
+    goal.notes[line] = date + wanted;
+    update.text = wanted;
+    update.editedAt = now.at;
+  }
+  goal.id = id;
+  goal.updates ??= updates;
+  goal.updatedAt = now.at;
+  return { id };
+}
+
+/** Apart from `saveGoal`, which Zorro uses too: only the owner mutes. */
+export function muteGoal(
+  goals: GoalMap,
+  id: string,
+  muted: boolean,
+  origin: Origin,
+  now: Moment,
+): { id: string } | Failure {
+  const goal = entryById(goals, id)?.[1];
+  if (!goal) return missing;
+  if (muted === (goal.muted ?? false)) return { id };
+  goal.id = id;
+  if (muted) goal.muted = true;
+  else delete goal.muted;
+  record(goal, muted ? "muted" : "unmuted", "", origin, now);
+  return { id };
+}
+
+/** The ids of the muted goals and of their subgoals. */
+export function mutedIds(goals: readonly GoalView[]): Set<string> {
+  const muted = new Set(goals.filter((goal) => goal.muted).map((goal) => goal.id));
+  const parts = goals.filter((goal) => goal.parent && muted.has(goal.parent));
+  return new Set([...muted, ...parts.map((goal) => goal.id)]);
+}
+
+export function removeGoals(goals: GoalMap, ids: ReadonlySet<string>) {
+  for (const [key, goal] of Object.entries(goals)) if (ids.has(idOf(key, goal))) delete goals[key];
+}
+
 const isControl = (character: string) => character < " " || character === "\u007f";
 
-/** Adds a link, or gives the one that is there its current title. */
+/** Adds a link, or gives the one that is there its current title. `owned` is for the owner alone to set. */
 export function linkGoal(
   goals: GoalMap,
   id: string,
-  link: { kind: LinkKind; ref: string; title?: string },
+  link: { kind: LinkKind; ref: string; title?: string; owned?: boolean },
   origin: Origin,
   now: Moment,
 ): { id: string } | Failure {
@@ -227,17 +318,28 @@ export function linkGoal(
   if (!found) return missing;
   const ref = link.ref.trim();
   if (!ref || ref.length > MAX_REF || [...ref].some(isControl)) return fail("That is not a valid id.");
+  if (link.owned) {
+    if (link.kind !== "task") return fail("Only a task can belong to a goal.");
+    const taken = Object.entries(goals).some(
+      ([key, other]) =>
+        idOf(key, other) !== id && other.links?.some((task) => task.owned && task.ref === ref),
+    );
+    if (taken) return fail("This task belongs to another goal.", 409);
+  }
   const title = (link.title?.trim() || ref).slice(0, MAX_TITLE);
   const goal = found[1];
   const same = goal.links?.find((other) => other.kind === link.kind && other.ref === ref);
   if (same) {
     if (link.title?.trim()) same.title = title;
+    if (link.owned) same.owned = true;
+    else if (link.owned === false) delete same.owned;
     return { id };
   }
   if ((goal.links?.length ?? 0) >= MAX_LINKS) return fail(`A goal can have at most ${MAX_LINKS} links.`, 409);
   goal.id = id;
   goal.links ??= [];
-  goal.links.push({ kind: link.kind, ref, title, at: now.at, ...origin });
+  const owned = link.owned ? { owned: true as const } : {};
+  goal.links.push({ kind: link.kind, ref, title, at: now.at, ...origin, ...owned });
   record(goal, "linked", title, origin, now);
   return { id };
 }
@@ -262,19 +364,21 @@ export function unlinkGoal(
   return { id };
 }
 
-/** The active goals for the prompt, each followed by its active subgoals. */
+/** The active goals for the prompt, each followed by its active subgoals. Muted ones have only their name. */
 export function describeGoals(goals: readonly GoalView[]): string {
   const active = goals.filter((goal) => goal.status === "active");
   const ids = new Set(active.map((goal) => goal.id));
+  const muted = mutedIds(goals);
+  const details = (goal: GoalView) => [
+    goal.why && `why: ${goal.why}`,
+    goal.summary && `summary: ${goal.summary.text}`,
+    goal.next && `next step: ${goal.next}`,
+    ...goal.links.map((link) => `linked ${link.kind} ${link.ref}: ${link.title}`),
+    ...goal.notes.slice(-3).map((note) => `note: ${note}`),
+  ];
   const describe = (goal: GoalView, indent: string): string[] => [
-    `${indent}- ${goal.title} (id ${goal.id})`,
-    ...[
-      goal.why && `why: ${goal.why}`,
-      goal.summary && `summary: ${goal.summary.text}`,
-      goal.next && `next step: ${goal.next}`,
-      ...goal.links.map((link) => `linked ${link.kind} ${link.ref}: ${link.title}`),
-      ...goal.notes.slice(-3).map((note) => `note: ${note}`),
-    ].flatMap((line) => (line ? [`${indent}  ${line}`] : [])),
+    `${indent}- ${goal.title} (id ${goal.id}${muted.has(goal.id) ? ", muted" : ""})`,
+    ...(muted.has(goal.id) ? [] : details(goal)).flatMap((line) => (line ? [`${indent}  ${line}`] : [])),
     ...active.filter((part) => part.parent === goal.id).flatMap((part) => describe(part, `${indent}  `)),
   ];
   return active

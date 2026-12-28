@@ -3,8 +3,10 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { type Plugin, say } from "../../src/plugin.ts";
+import { deleteGoal, planDeletion } from "./deletion.ts";
 import {
   type Change,
+  changeNote,
   describeGoals,
   type Failure,
   type Goal,
@@ -13,6 +15,8 @@ import {
   type LinkKind,
   linkGoal,
   type Moment,
+  mutedIds,
+  muteGoal,
   type Origin,
   resolveGoal,
   STATUSES,
@@ -22,7 +26,8 @@ import {
   viewGoals,
 } from "./model.ts";
 
-export { type Goal, Goals } from "./model.ts";
+export type { GoalJobs } from "./deletion.ts";
+export { type Goal, Goals, mutedIds, viewGoals } from "./model.ts";
 
 type Outcome = { id: string } | Failure;
 
@@ -113,9 +118,9 @@ const plugin: Plugin = (zorro) => {
       "POST /goals/link": async (request) => {
         const body = await readBody(request);
         if (!body || !isText(body.id) || !isText(body.ref) || !isLinkKind(body.kind)) return invalid();
-        const { id, ref, kind, title } = body;
-        if (!isOptionalText(title)) return invalid();
-        return change((goals) => linkGoal(goals, id, { kind, ref, title }, OWNER, moment()));
+        const { id, ref, kind, title, owned } = body;
+        if (!isOptionalText(title) || !(owned === undefined || typeof owned === "boolean")) return invalid();
+        return change((goals) => linkGoal(goals, id, { kind, ref, title, owned }, OWNER, moment()));
       },
 
       "POST /goals/unlink": async (request) => {
@@ -124,12 +129,60 @@ const plugin: Plugin = (zorro) => {
         const { id, ref, kind } = body;
         return change((goals) => unlinkGoal(goals, id, { kind, ref }, OWNER, moment()));
       },
+
+      "POST /goals/mute": async (request) => {
+        const body = await readBody(request);
+        if (!body || !isText(body.id) || typeof body.muted !== "boolean") return invalid();
+        const { id, muted } = body;
+        return change((goals) => muteGoal(goals, id, muted, OWNER, moment()));
+      },
+
+      "POST /goals/note": async (request) => {
+        const body = await readBody(request);
+        if (!body || !isText(body.id) || !isText(body.note) || !isText(body.text)) return invalid();
+        const { id, note, text } = body;
+        return change((goals) => changeNote(goals, id, note, text, moment()));
+      },
+
+      "POST /goals/note/delete": async (request) => {
+        const body = await readBody(request);
+        if (!body || !isText(body.id) || !isText(body.note)) return invalid();
+        const { id, note } = body;
+        return change((goals) => changeNote(goals, id, note, null, moment()));
+      },
+
+      /** Changes nothing. The token it gives confirms the deletion. */
+      "POST /goals/delete/preview": async (request) => {
+        const body = await readBody(request);
+        if (!body || !isText(body.id)) return invalid();
+        const { id } = body;
+        const plan = await zorro.harness.commit(
+          async (tx) => planDeletion(tx, (await tx.doc(Goals)).goals, id, zorro.services.goalJobs),
+          zorro.ctx,
+        );
+        return "error" in plan ? refuse(plan) : Response.json(plan);
+      },
+
+      "POST /goals/delete": async (request) => {
+        const body = await readBody(request);
+        if (!body || !isText(body.id)) return invalid();
+        const { id, confirm } = body;
+        if (!isText(confirm)) return refuse({ error: "Confirm what is deleted first.", status: 400 });
+        const done = await zorro.harness.commit(
+          async (tx) => deleteGoal(tx, (await tx.doc(Goals)).goals, id, confirm, zorro.services.goalJobs),
+          zorro.ctx,
+        );
+        return "error" in done ? refuse(done) : Response.json({ ok: true, deleted: done });
+      },
     },
     extension: {
       sections: [
         section("goals", async ({ read }, ctx) => {
-          const list = describeGoals(viewGoals((await read.snapshot(Goals, ctx))?.goals));
-          return `${zorro.config.owner}'s goals. Keep them current with goal_save: when they mention something they want to achieve, make progress, or change their mind. A goal is only a record: saving one schedules nothing, so set a reminder or recurring job only when they ask for it.\n${list || "(none yet)"}`;
+          const goals = viewGoals((await read.snapshot(Goals, ctx))?.goals);
+          const quiet = mutedIds(goals).size
+            ? " Do not bring up muted goals yourself; help with one when they do. Only they can mute or unmute, on the Goals page."
+            : "";
+          return `${zorro.config.owner}'s goals. Keep them current with goal_save: when they mention something they want to achieve, make progress, or change their mind. A goal is only a record: saving one schedules nothing, so set a reminder or recurring job only when they ask for it.${quiet}\n${describeGoals(goals) || "(none yet)"}`;
         }),
       ],
       tools: [
