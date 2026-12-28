@@ -17,6 +17,7 @@ All of them listen on 127.0.0.1 only. The app and the backend must run on the sa
 | Services that start by themselves, remote access, upgrades | [deploy/README.md](deploy/README.md) |
 | Bringing the program to a Linux host as one checked archive | [deploy/linux.md](deploy/linux.md) |
 | Checking an installation | [deploy/doctor.md](deploy/doctor.md) |
+| Public links to single pages, off by default | [deploy/pages.md](deploy/pages.md) |
 | Backups and moving to another host | [Backup and restore](#backup-and-restore) |
 | What works, what does not, and what has only been tested with stand-ins | `docs/coverage.md` |
 
@@ -40,7 +41,7 @@ Each wrapper is an npm project of its own, with its own packages. `npm ci` in th
 - An OpenAI-compatible model server. It is separate from Zorro.
 - On Linux, `flock`, which is part of util-linux and on nearly every distribution.
 
-Memory needs no other program, database or port. Connected apps, speech, images and [local embeddings](deploy/embeddings.md) are optional and have their own setup.
+Memory needs no other program, database or port. Connected apps, speech, images, video clips and [local embeddings](deploy/embeddings.md) are optional and have their own setup.
 
 ## First start
 
@@ -101,6 +102,16 @@ The doctor looks at Node, packages, permissions, settings, ports and services. I
 | `npm run doctor -- --smoke-model` | Has the model answer one fixed sentence, which can cost money |
 
 While Zorro runs, `/status` shows how its parts are. See [deploy/doctor.md](deploy/doctor.md) for every check.
+
+Two more scripts try out memory and chats on made-up words, in a temporary home that they delete at the end. Your own chats and facts are not read, so Zorro can keep running.
+
+| Command | Effect |
+| --- | --- |
+| `node scripts/check-memory.ts --check-model` | Has your model learn a made-up fact, then recalls, corrects and forgets it. Can cost money |
+| `node scripts/check-chats.ts` | Checks that chats stay apart and that deleted messages stay gone. Asks no model |
+| `node scripts/check-chats.ts --check-model` | Also has the model answer from other chats. Only with a model on this machine or a private network |
+
+With `--check-model` they read the configuration, key and chosen model from your home. A pass holds for that model and that run. `--help` lists the options, and the [chat README](plugins/chat/README.md#checking-that-chats-stay-apart-and-find-each-other) says what the second one does not show.
 
 ## Install the desktop and mobile apps
 
@@ -163,6 +174,7 @@ In the app, enter your server's HTTPS address and sign in with the access key. T
 | `ZORRO_BACKEND_PORT` | App | Default 7800. Must match `port` in `config.yaml` |
 | `ZORRO_ORIGIN` | App | Turns on remote mode. Also read by the backend, to keep Zorro's own browser away from the app |
 | `ZORRO_ACCESS_KEY` | App | Sign-in key for remote mode |
+| `ZORRO_PAGES_ORIGIN`, `ZORRO_PAGES_PORT` | App | Address and port for [public pages](deploy/pages.md). Off unless both are set |
 
 The app does not read `config.yaml` or `secrets.env`. Its variables come from its environment.
 
@@ -172,13 +184,13 @@ The app does not read `config.yaml` or `secrets.env`. Its variables come from it
 | --- | --- | --- |
 | `chat` | On. Transcription and video frames need setup | [README](plugins/chat/README.md) |
 | `memory` | On. Search by meaning needs setup | [Memory](#memory), [README](plugins/memory/README.md) |
-| `importer` | On. Needs `memory` to check and save facts | [Import from another assistant](#import-from-another-assistant) |
+| `importer` | On. Needs `memory` to check and save facts | [Import from another assistant](#import-from-another-assistant), [README](plugins/importer/README.md) |
 | `intelligence` | On. Nightly review at 03:00, goal study every 6 hours | [README](plugins/intelligence/README.md) |
 | `proactive` | On. At most 2 messages a day, quiet from 21:00 to 08:00 | [README](plugins/proactive/README.md), options below |
 | `preferences` | On | Below |
 | `goals` | On | Managed in chat and in the desk |
 | `watches` | On. Needs `proactive` | [README](plugins/watches/README.md) |
-| `spaces` | On | [README](plugins/spaces/README.md) |
+| `spaces` | On. Public pages are off | [README](plugins/spaces/README.md) |
 | `gallery` | On. Shows files from `library`, `workspace` and `spaces` | [The interface](#the-interface) |
 | `mail` | Off. The Inbox needs `enabled: true` and Gmail connected through `connections` | [Inbox](#inbox) |
 | `specialists` | On. 3 at once, 20 an hour, 10 minutes each | Below |
@@ -189,12 +201,15 @@ The app does not read `config.yaml` or `secrets.env`. Its variables come from it
 | `actions` | Every kind of action is off until you list it | [README](plugins/actions/README.md) |
 | `approvals`, `activity` | On. They show what other plugins recorded | [approvals](plugins/approvals/README.md), [activity](plugins/activity/README.md) |
 | `status`, `usage` | On | [status](plugins/status/README.md), [usage](plugins/usage/README.md) |
+| `help` | On | [README](plugins/help/README.md) |
 | `connections` | Needs a Composio key and user id | [README](plugins/connections/README.md) |
 | `channels` | Every channel is off | [README](plugins/channels/README.md) |
 | `triggers` | Off. Lets Composio wake the Gmail and Calendar channels sooner | [deploy/triggers.md](deploy/triggers.md) |
 | `notify` | Needs an ntfy topic | [Notifications](#notifications), [README](plugins/notify/README.md) |
-| `speech` | Needs your own speech service | [Voice and images](#voice-and-images), [README](plugins/speech/README.md) |
-| `render` | Off. Needs an image service on the same machine | [Voice and images](#voice-and-images), [README](plugins/render/README.md) |
+| `speech` | Off. Needs a speech service of yours, or a Mac set up for it | [Voice, images and video](#voice-images-and-video), [README](plugins/speech/README.md) |
+| `podcasts` | On, for programs that record a script. Needs `speech` and `library` | [README](plugins/podcasts/README.md) |
+| `render` | Off. Needs an image service on the same machine | [Voice, images and video](#voice-images-and-video), [README](plugins/render/README.md) |
+| `clips` | Off. Needs ffmpeg and `library` | [Voice, images and video](#voice-images-and-video), [README](plugins/clips/README.md) |
 | `computer` | Off | [README](plugins/computer/README.md) |
 
 Options that have no README of their own:
@@ -238,7 +253,7 @@ curl -fsS http://127.0.0.1:7800/api/initiative/events \
 | Where | What |
 | --- | --- |
 | `/` | Main chat, side chats, search, attachments, dictation, live voice and calls |
-| Zorro's panel, from the avatar in the chat | Activity, schedule, approvals, identity and memory, inbox. It only reads |
+| Zorro's panel, from the avatar in the chat | Activity, schedule, approvals, identity and memory, inbox. Decisions are made on other pages, but you can edit `IDENTITY.md` and `SOUL.md` here |
 | `/desk` | Feed, ideas, goals, actions, permissions, watches, reflections, activity, settings |
 | `/approvals` | Everything that waits for your decision, in one list |
 | `/tasks` | Reminders, scheduled work and its app permissions, running work, activity and usage |
@@ -248,13 +263,35 @@ curl -fsS http://127.0.0.1:7800/api/initiative/events \
 | `/devices` | Signed-in devices, in remote mode. Served by the app only |
 | `/gallery` | Documents, images, videos, audio, Spaces and workspace files |
 | `/files`, `/workspace` | Finished documents, and the shared working folder |
-| `/spaces` | Small interactive pages with saved data |
+| `/clips` | Videos made from your images, when `clips` is set up |
+| `/spaces` | Small interactive pages with saved data, their snapshots and public pages |
 | `/import-memory` | Bringing facts over from another assistant. Also under Data controls in the settings window |
+| `/help` | A short guide, and a problem report that only you copy or save. Nothing is sent |
 | `/knowledge`, `/computer`, `/connections`, `/channels`, `/preferences`, `/feedback` | See the sections and plugin pages for each |
 
 The settings window opens from the rail or with Ctrl+, (⌘, on a Mac). It gathers settings from the pages above and marks what Zorro cannot do as unavailable. Appearance, voice and shortcut choices are kept in the browser, not on the server.
 
 A page whose plugin is off is left out of the menus.
+
+### Main chat and side chats
+
+There is one main chat, which goes on for as long as you use Zorro. Scheduled tasks and Telegram arrive there. Side chats are for separate subjects. They run in parallel, and you can name, pin, archive or delete them.
+
+- **Search.** The search above the chat list finds messages that hold every word, newest first. Put words in quotes to find them side by side. Ctrl+K (⌘K on a Mac) searches chats, goals, files and Spaces together. Both go by words, not by meaning.
+- **Looking up other chats.** Each chat has its own context. When you ask in the app, Zorro can list, search and read your other chats, and link to the messages it used. Scheduled tasks, Telegram and specialists cannot.
+- **What stays out.** Zorro does not see messages you deleted or hid, and sees archived chats only when you mean them. See the [chat README](plugins/chat/README.md#looking-up-other-chats).
+
+### Snapshots and public pages
+
+At `/spaces` you can publish a Space in two ways. Only you can do either; Zorro has no tool for it.
+
+| | Snapshot | Public page |
+| --- | --- | --- |
+| Who can open it | You, signed in | Anyone with the link |
+| What it holds | The working page and its saved data, frozen | Text, styles and pictures only, without scripts or saved data |
+| Setup | None | Off by default. Needs `publicOrigin`, a public HTTPS name and a port of its own |
+
+You approve each public page as it will be shown, and every update again. The app then answers one address on a separate port, so the app itself can stay on a private network. You run the proxy and the address yourself. Follow [deploy/pages.md](deploy/pages.md). It works with `npm run app`, not with `npm start`.
 
 ### Preferences
 
@@ -333,13 +370,17 @@ The old facts are not converted. Their database folder stays where it is, see [A
 
 Open `/import-memory`, or Data controls in the settings window.
 
-1. Copy the message on the page and send it to your other assistant.
-2. Paste its answer. Zorro lists the facts it finds, up to 300 at a time.
+1. Start in one of two ways:
+   - **An answer.** Copy the message on the page, send it to your other assistant and paste what it answers. No model is asked.
+   - **An export of your chats.** Choose the file you got from ChatGPT, Claude, Gemini or Meta AI: ZIP, JSON or text, up to 100 MB. Zorro picks out the messages you wrote and shows them. Only when you press the button do they go to the model of your main chat, which looks for facts.
+2. Zorro lists the facts it finds, up to 300 at a time.
 3. Edit or untick facts, and confirm. Only the ones you chose are saved, one by one, in the words you see.
+
+A large export is read in part: the newest chats first, in at most 10 parts of 200 messages or 24,000 characters. The page says how many messages are left. In remote mode, the example proxy stops anything over 8 MiB at this address. For a larger file, raise its limit for `/import-memory/upload`.
 
 Before you confirm, each fact is compared with what Zorro already knows, so memory must be on and ready. Facts that look like passwords, codes or account numbers, or that ask not to be remembered, cannot be imported as they are. This goes by patterns and can miss some.
 
-Only facts are imported, not chats or files. Zorro does not connect to the other assistant.
+Only facts are kept. The chats themselves are not brought over, and the file is not stored. Zorro does not connect to the other assistant. The [importer README](plugins/importer/README.md#files) has the formats it reads.
 
 ## Connected apps and Telegram
 
@@ -397,7 +438,7 @@ Phone alerts cover local actions and connected apps, but not workspace commands 
 
 ### Scheduled tasks
 
-Ask in the chat for a reminder or a recurring task. A due task is sent to the main chat, where Zorro does it and answers. At `/tasks` you can edit, pause, resume, run, stop and delete tasks, and see how each run ended.
+Ask in the chat for a reminder or a recurring task, or choose **New task** at `/tasks`. A due task is sent to the main chat, where Zorro does it and answers. At `/tasks` you can edit, pause, resume, run, stop and delete tasks, and see how each run ended.
 
 - A run that fails is tried up to 8 times by default. An attempt that may already have changed something is not repeated. It ends as `uncertain`, and you check what happened.
 - If Zorro was off, one late run stands for all the times it missed.
@@ -430,21 +471,45 @@ plugins:
 
 Phone alerts have a fixed text without any content. They wait in a stored queue and are tried again when the server cannot be reached. "Sent" means that the ntfy server took the alert, not that your phone showed it. See the [notify README](plugins/notify/README.md).
 
-## Voice and images
+## Voice, images and video
 
-Dictation, live mode and calls work with the browser's own speech, which may send audio to its maker. With `speech`, they use a speech service of your own instead, and Zorro can record a text as a podcast:
+All of this is optional and off at first. Zorro installs none of the programs, services or models it needs. Add only the parts you want, under `plugins`.
+
+**Speech.** Dictation, live mode and calls work with the browser's own speech, which may send audio to its maker. With `speech` they can use an engine of your own, and Zorro can record a text you give it as audio in the library. There are two engines:
 
 ```yaml
-plugins:
-  speech:
+  speech:                            # a Friday voice service that you run
     url: http://127.0.0.1:7740
     tokenEnv: ZORRO_SPEECH_TOKEN     # a variable in secrets.env
-  render:                            # makes and edits images
+```
+
+```yaml
+  speech:                            # or the Mac that Zorro runs on, with Apple silicon
+    engine: mac
+    enabled: true
+    python: /absolute/path/to/python # one that has mlx-whisper
+    model: /absolute/path/to/whisper-large-v3-turbo
+```
+
+The Mac engine speaks with the system's `say` command and listens with a local copy of Whisper. See the [speech README](plugins/speech/README.md#speech-on-this-mac). A recording holds one text of at most 8,000 characters.
+
+**Attachments.** To have Zorro read audio and video files that you attach, set up `chat.media` with a transcription endpoint and ffmpeg. That is separate from `speech`. See the [chat README](plugins/chat/README.md#settings).
+
+**Images.** `render` makes and edits images with a Friday image service on the same machine. It needs an instance of its own and access to Zorro Home, so read the [render README](plugins/render/README.md) first. Without it, Zorro can still draw simple pictures from SVG.
+
+```yaml
+  render:
     enabled: true
     tokenEnv: FRIDAY_INTERNAL_TOKEN  # a variable in secrets.env
 ```
 
-Both are optional and need a Friday service that you install and run yourself. Zorro contains neither. Read the [speech](plugins/speech/README.md) and [render](plugins/render/README.md) guides before you turn them on: the image service needs an instance of its own and access to Zorro Home. Without `render`, Zorro can still draw simple pictures from SVG.
+**Clips.** At `/clips` you put 1 to 24 images from the library into an MP4 of up to 5 minutes, with a slow zoom if you like and a sound file as narration. ffmpeg does this on the computer that runs Zorro. It shows your own pictures and does not generate video. See the [clips README](plugins/clips/README.md).
+
+```yaml
+  clips:
+    enabled: true
+    ffmpeg: /usr/bin/ffmpeg          # absolute path, a build with libx264 and aac
+```
 
 ## Backup and restore
 
@@ -477,6 +542,7 @@ This packs the backend, the app and their guides into one archive for another ho
 - **On one machine** there is no sign-in. Any program on that machine can use the API. Never put port 7800 or a local-mode 7802 behind a tunnel or public proxy. The one exception is the single address for [Composio triggers](deploy/triggers.md#the-proxy).
 - **From other devices**, use the app in remote mode behind an HTTPS proxy. It asks for an access key. See [deploy/README.md](deploy/README.md#access-from-other-devices). `npm start` has no remote mode.
 - `/devices` lists the open sign-ins and can end them. After 10 wrong keys in a minute, sign-in is closed to everyone until that minute is over. See [app/README.md](app/README.md).
+- **Public pages** are off until you set them up. They use a port and an address of their own, which answers nothing but approved pages. Whoever has a link can pass it on, until you replace or end it. See [deploy/pages.md](deploy/pages.md#limits).
 - Approvals are enforced in code, not by the model. If an outcome is "uncertain", check the app concerned before you ask again.
 - Workspace commands are off by default. **Without `isolation: bubblewrap`, an approved command is not sandboxed** and can read everything your user can, including `secrets.env`. The sandbox needs Linux. See the [workspace README](plugins/workspace/README.md#commands-off-by-default).
 
@@ -484,8 +550,9 @@ This packs the backend, the app and their guides into one archive for another ho
 
 `docs/coverage.md` has the full picture. The main limits:
 
-- One owner. There are no accounts or roles.
-- Images and podcasts need your own services, see [Voice and images](#voice-and-images). Videos cannot be made: the gallery only writes a request for the chat.
+- One owner. There are no accounts, roles or shared chats. A public page is a fixed copy that others can only read.
+- The interface is in English only. Zorro can answer in other languages if the model can.
+- Images and recordings need the setup in [Voice, images and video](#voice-images-and-video). Clips are made only from images in the library. Zorro cannot generate video or edit an existing one: **New video** in the gallery only writes a request for the chat.
 - No wallet, payments or saved passwords. You enter those yourself in Zorro's browser.
 - Zorro cannot see or control your desktop. It can only run the action kinds you list, and use a browser of its own.
 - `/health` says only that the API answers. `/status` and the doctor also look at memory and, when asked, the model server. Neither contacts Composio.
@@ -495,7 +562,7 @@ This packs the backend, the app and their guides into one archive for another ho
 - The setup guide for Zorro's own browser covers Linux only.
 - Web tools reach public sites over IPv4 only.
 - Voice and calls take turns, so you cannot talk over Zorro. They need HTTPS or the machine itself, and do not work in every browser.
-- In the desktop app, dictation and calls need your own speech service, because Electron has no speech recognition. The mobile app has no notifications of its own and cannot save the chat export from the settings. Their READMEs list the other limits.
+- In the desktop app, dictation and calls need `speech` set up, because Electron has no speech recognition. The mobile app has no notifications of its own and cannot save the chat export from the settings. Their READMEs list the other limits.
 - Watches and channels poll, so something that changes and changes back between checks can be missed.
 - Memory depends on the model to pick out facts, so it can miss or misread some. The optional embeddings are made for English.
 - Forgetting a fact or deleting a file does not remove it from old chat records or backups.
@@ -510,7 +577,7 @@ npm test
 
 `npm run check` covers types and lint. It needs the development tools, so do not install with `--omit=dev` here.
 
-The tests are in the project's source, not in a release. They use temporary folders and stand-ins for the model, the embeddings, Composio, ntfy, the speech and image services, and Zorro's browser. They need no accounts or keys, and do not touch `~/.zorro`. They do not prove that your own model server, services or connected apps work. For that, follow the [checks after a start](deploy/README.md#check-that-it-works).
+The tests are in the project's source, not in a release. They use temporary folders and stand-ins for the model, the embeddings, Composio, ntfy, ffmpeg, the speech and image services, and Zorro's browser. They need no accounts or keys, and do not touch `~/.zorro`. You can also run [clips with a real ffmpeg](plugins/clips/README.md#trying-it-with-a-real-ffmpeg) and [speech with the real programs on a Mac](plugins/speech/README.md#is-it-ready). Those tests are skipped unless you ask for them. They do not prove that your own model server, services or connected apps work. For that, follow the [checks after a start](deploy/README.md#check-that-it-works).
 
 ### Desktop and mobile apps
 
