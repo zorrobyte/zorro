@@ -9,8 +9,10 @@ import type { ChatMessage } from "../../src/history.ts";
 import { type PluginParts, say, type Zorro } from "../../src/plugin.ts";
 import { APP, ChatError, entryId, type ThreadStore } from "./threads.ts";
 
-/** Characters of one message. A longer one is cut, and says so. */
+/** Characters of one message in one answer. A longer one is cut, and says where it goes on. */
 const MAX_TEXT = 8_000;
+/** Bytes those may take as JSON. Only text full of control characters, at six bytes each, is cut sooner for it. */
+const MAX_TEXT_BYTES = 24_000;
 /** Bytes of messages in one answer, below where Pi would cut it. What does not fit is left for the next page. */
 const MAX_PAGE = 30_000;
 
@@ -41,6 +43,22 @@ const isOwnerTurn = (api: ToolExecutionApi, ctx: Context): Promise<boolean> =>
     }
     return true;
   }, ctx);
+
+/** Whether a cut at `index` would leave half a character on either side. */
+const splitsPair = (text: string, index: number) =>
+  /^[\uD800-\uDBFF][\uDC00-\uDFFF]$/.test(text.slice(Math.max(0, index - 1), index + 1));
+
+/** Where the part of a message that starts at `from` ends. The next part starts there, so nothing is lost or repeated. */
+function partEnd(text: string, from: number): number {
+  let end = Math.min(from + MAX_TEXT, text.length);
+  for (;;) {
+    if (splitsPair(text, end)) end--;
+    // Without the quotes around it.
+    const size = Buffer.byteLength(JSON.stringify(text.slice(from, end))) - 2;
+    if (size <= MAX_TEXT_BYTES) return end;
+    end = from + Math.floor(((end - from) * MAX_TEXT_BYTES) / size);
+  }
+}
 
 /** The items around `anchor` that fit in one answer, as a range. The one at `anchor` always does. */
 function fitting(items: readonly object[], anchor: number): [from: number, to: number] {
@@ -85,18 +103,21 @@ export function createTranscripts(
     }
   };
 
-  /** Only these fields leave a message. Attachments are counted, not read. */
-  const view = (chat: string, { id, role, at, text, replyTo, attachments }: ChatMessage) => ({
-    id,
-    speaker: speaker(role),
-    ...time(at),
-    link: messageLink(chat, id),
-    // A cut through a surrogate pair would not be valid text.
-    text: text.length > MAX_TEXT ? text.slice(0, MAX_TEXT).replace(/[\uD800-\uDBFF]$/, "") : text,
-    ...(text.length > MAX_TEXT ? { cut: true } : {}),
-    ...(replyTo ? { replyTo: replyTo.id } : {}),
-    ...(attachments?.length ? { attachments: attachments.length } : {}),
-  });
+  /** Only these fields leave a message. Attachments are counted, not read. `from` is where in the text to start. */
+  const view = (chat: string, { id, role, at, text, replyTo, attachments }: ChatMessage, from = 0) => {
+    const end = partEnd(text, from);
+    return {
+      id,
+      speaker: speaker(role),
+      ...time(at),
+      link: messageLink(chat, id),
+      ...(from > 0 ? { offset: from } : {}),
+      text: text.slice(from, end),
+      ...(end < text.length ? { cut: true, rest: { around: id, offset: end } } : {}),
+      ...(replyTo ? { replyTo: replyTo.id } : {}),
+      ...(attachments?.length ? { attachments: attachments.length } : {}),
+    };
+  };
 
   const chat = str({ description: 'Chat id from chat_list or chat_search; "main" is the main chat' });
 
@@ -176,37 +197,55 @@ export function createTranscripts(
       }),
       defineTool({
         name: "chat_read",
-        description: `Read messages of one of ${owner}'s chats with you, in chat order: the newest ones, or those before, after or around a message id. Pass \`older\` or \`newer\` from the answer to go on. A message with cut: true is longer than shown.`,
+        description: `Read messages of one of ${owner}'s chats with you, in chat order: the newest ones, or those before, after or around a message id. Pass \`older\` or \`newer\` from the answer to go on. A message with cut: true is longer than shown: pass its \`rest\` for the next part of that message alone, until a part has no \`rest\`.`,
         parameters: obj({
           chat,
           around: opt(str({ description: "Message id, such as one from chat_search" })),
           before: opt(str({ description: "Only messages older than this message id" })),
           after: opt(str({ description: "Only messages newer than this message id" })),
+          offset: opt(int({ minimum: 0, description: "Only with around: where in that message to go on" })),
           limit: opt(int({ minimum: 1, maximum: 50, description: "Default: 20" })),
         }),
         replay: "safe",
-        execute: ({ chat: id, around, before, after, limit = 20 }, api, ctx) =>
+        execute: ({ chat: id, around, before, after, offset, limit = 20 }, api, ctx) =>
           lookUp(api, ctx, async () => {
             if ([around, before, after].filter((value) => value !== undefined).length > 1)
               throw new ChatError(400, "Give only one of around, before and after");
+            if (offset !== undefined && around === undefined)
+              throw new ChatError(400, "Give offset only together with around");
             const at = { around: optionalId(around), before: optionalId(before), after: optionalId(after) };
             const conversation = await threads.open(id);
-            const page = await threads.page(conversation, limit, at, true);
-            const messages = page.messages.flatMap((item) => (item.role === "note" ? [] : [view(id, item)]));
-            const target = messages.findIndex((message) => Number(message.id) === at.around);
+            const page = await threads.page(conversation, offset === undefined ? limit : 1, at, true);
+            const found = page.messages.flatMap((item) => (item.role === "note" ? [] : [item]));
+            const target = found.findIndex((message) => Number(message.id) === at.around);
             if (at.around !== undefined && target < 0) throw new ChatError(404, "No such message");
+            const head = {
+              chat: id,
+              title: named(await threads.titleForZorro(conversation)),
+              link: chatLink(id),
+            };
+            if (offset !== undefined) {
+              const message = found[target]!;
+              if (offset > 0 && (offset >= message.text.length || splitsPair(message.text, offset)))
+                throw new ChatError(
+                  400,
+                  "No part of that message starts there. Use the offset from its rest",
+                );
+              return { ...head, messages: [view(id, message, offset)] };
+            }
+            const messages = found.map((message) => view(id, message));
             const [from, to] = fitting(
               messages,
               at.around !== undefined ? target : at.after !== undefined ? 0 : messages.length - 1,
             );
             const shown = messages.slice(from, to);
+            const [first, last] = [shown[0], shown.at(-1)];
             return {
-              chat: id,
-              title: named(await threads.titleForZorro(conversation)),
-              link: chatLink(id),
+              ...head,
               messages: shown,
-              ...(page.older || from > 0 ? { older: { before: shown[0]!.id } } : {}),
-              ...(page.newer || to < messages.length ? { newer: { after: shown.at(-1)!.id } } : {}),
+              // Without a message there is nothing to go on from.
+              ...(first && (page.older || from > 0) ? { older: { before: first.id } } : {}),
+              ...(last && (page.newer || to < messages.length) ? { newer: { after: last.id } } : {}),
             };
           }),
       }),
