@@ -1074,7 +1074,9 @@
       chats.push({ id: thread.id, title: thread.title, archived: Boolean(thread.archived), messages });
     }
     if (mine !== turn) return false;
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), chats }, null, 2)], { type: "application/json" }));
+    // Only these go into the file, in quotes too. What else a message has, like its `clientId`, is for the open pages.
+    const fields = ["exportedAt", "chats", "id", "title", "archived", "messages", "role", "text", "at", "attachments", "replyTo"];
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), chats }, fields, 2)], { type: "application/json" }));
     el("a", { href: url, download: `zorro-chats-${new Date().toISOString().slice(0, 10)}.json` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60e3);
   }

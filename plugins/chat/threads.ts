@@ -19,10 +19,12 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import {
+  APP,
   type ChatItem,
   type ChatMessage,
   CONTEXT_CHANGE,
   type ContextChange,
+  clientIdFrom,
   type HistoryRange,
   scanHistory,
   toItem,
@@ -182,8 +184,8 @@ const NOTE = "zorro.note";
 type NoteData = { about: number; key: string };
 const QUOTE = "\n[In reply to ";
 const MAIN = "main";
-/** `via` of a message the owner sent from the signed-in app. */
-export const APP = "app";
+
+export { APP };
 
 /** What the owner sees a chat called. Empty for a side chat without a name, unless it continues from a message. */
 const titleOf = (id: string, thread: Partial<Thread> | undefined) =>
@@ -803,6 +805,7 @@ export function createThreads(zorro: Zorro) {
     const conversation = await openToWrite(input.thread);
     const id = threadId(conversation);
     const { id: requestId } = input;
+    const clientId = clientIdFrom(requestId);
     const digest = digestOf(input);
     const accepted = (submission: number): Accepted => ({
       status: "accepted",
@@ -862,6 +865,8 @@ export function createThreads(zorro: Zorro) {
             ...(base.entry!.data as JsonObject),
             // Tells what the owner wrote in the app from what a channel passed on in their name: see transcripts.ts.
             via: APP,
+            // Only `toItem` reads it, for the owner's pages.
+            ...(clientId ? { clientId } : {}),
             ...(replyTo ? { replyTo } : {}),
             ...(input.attachments.length ? { attachments: input.attachments } : {}),
           },

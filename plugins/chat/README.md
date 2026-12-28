@@ -59,6 +59,7 @@ The type of a file is read from its content. HTML and SVG open as plain text, so
 
 - **Accepted is not finished.** `/send` answers once the message is stored. The work goes on when the client leaves. `live.busy` says whether a thread is working. `/send/status` says how far one message is: `queued`, `working`, `done`, `stopped` or `failed`. `message` and `answer` are message ids.
 - **Repeating a request.** `id` is chosen by the client, for example a UUID, and counts within one thread. The same `id` with the same message gets the same answer, also after a restart, and changes nothing. That holds even if the quoted message or an attachment is gone by then. The same `id` with another text, `replyTo` or list of attachments gets 409. Without an `id`, every request is a new message.
+- **`clientId`** is an optional field of the owner's messages in `history` and `message` events: the `id` a message was posted with. The page posts a UUID from `crypto.randomUUID()`. While a message is on its way, `nav.js` shows it until one with that `clientId` arrives in the same thread, before or after the answer to `/send`. The same words with another `clientId` are another message, for example from another device. A message without the field is matched by its words, and only if it is newer than what the chat had at the first try. The field is never shown.
 - **After a stop** a repeated request is still the old one and starts nothing. To ask again, send a new `id`. A message stopped while it was `queued` may never appear in the chat.
 - **404 from `/send/status`** means that no message was accepted with that `id`. Sending again with it is safe.
 - **What is stored.** Pi Durable records which submission an `id` stands for. The chat adds a digest of the text, `replyTo` and attachments, without the words, for the newest 500 ids of a thread. An older `id` is compared with the message in the chat. If that message is not in the chat yet, or was stopped before it got there, the answer is 409, since a repeat cannot be told from another message.
@@ -119,11 +120,27 @@ node scripts/check-chats.ts                 # offline, asks no model
 node scripts/check-chats.ts --check-model   # also lets the configured model answer
 ```
 
-- **Offline** it does not look at your Zorro home. It checks that the main chat and two side chats each keep their own messages, and that a deleted message and a deleted chat stay gone after a restart. Whether a chat can read another is not tried: those steps say `SKIP`, and the check can still pass.
-- **With `--check-model`** the model has to answer from other chats, in the three chats and in new ones, and must not find what was deleted. An answer counts only if a tool brought the words. The model has to be on this machine or a private network; otherwise it is not asked.
+The report has one line for each step, in this order:
+
+| Step | What it checks | Offline |
+| --- | --- | --- |
+| `config` | The configured model can be used and is on this machine or a private network | `SKIP` |
+| `isolate` | The main chat and two side chats each keep their own messages | yes |
+| `tools` | The chat plugin registers tools | yes. Without any it says `SKIP`, and with a model it fails |
+| `across` | The model answers from the other chats, in each of the three | `SKIP` |
+| `forget` | A deleted message and a deleted chat stay gone after a restart | yes |
+| `fresh` | New chats find what was kept | `SKIP` |
+| `gone` | New chats do not find what was deleted | `SKIP` |
+| `branch` | A side chat that continues from a message gets it and the one before it with its first question, also after a restart, and no later or hidden one | yes |
+| `beyond` | Such a chat answers from a later message only after a tool returned it | `SKIP` |
+| `cut` | Once that message or its whole chat is deleted, such a chat gets nothing of it after a restart | yes |
+| `cleanup` | The temporary home is deleted | yes |
+
+- **Offline** it does not look at your Zorro home. A stand-in inside the script takes the place of the model, so `branch` and `cut` can look at what a model would be sent. The steps that need real answers say `SKIP`, and the check can still pass.
+- **With `--check-model`** the configured model answers in all steps that ask something. An answer about another chat counts only if a tool brought the words. In `branch` the words come with the question, and the answer must have them. A model that is not on this machine or a private network is not asked.
 - **A home of its own.** Both ways use a new temporary home with made-up chats, and delete it at the end. If that fails, or the check is killed, a `zorro-check-chats-…` folder stays in the system's temporary folder. It holds made-up words only and can be deleted.
 - **Your home is only read,** and only with `--check-model`: the configuration, the key and the chosen model. The default is `ZORRO_HOME` or `~/.zorro`; `--home FOLDER` names another. Your chats are neither opened nor sent, so Zorro can keep running.
-- **Time.** The model gets ten questions, each with at most three minutes and eight requests. A slow model can fail for that reason alone.
+- **Time.** The model gets fifteen questions, each with at most three minutes and eight requests. A slow model can fail for that reason alone.
 - **The report** has fixed sentences only, without keys, addresses, model names or answers. `--json` prints it as JSON. The exit code is 0 if no step failed, 1 if one did, and 2 for wrong usage or if the check itself broke off.
 
 What it does not show:
@@ -134,12 +151,12 @@ What it does not show:
 
 ### Known gaps when sending
 
-These are in `app/public/page.html`, and the server cannot close them:
+The page keeps unconfirmed messages with their ids in `sessionStorage`, also over a reload, and asks `/send/status` about them. One that arrived leaves the message box, and one that did not goes out again under its old id. These gaps are left, in `app/public/page.html` and `nav.js`:
 
-- The id of an unconfirmed message is only in memory, while its draft is in `sessionStorage`. After a reload the draft goes out with a new id, so the message can appear twice. Store the id with the draft.
-- Only the last unconfirmed message keeps its id. Sending something else in between forgets it, with the same result.
-- If only the answer to `/send` was lost, the text returns to the box even though the message arrives in the chat. The page could ask `/send/status` before it calls a message unconfirmed.
-- The page does not repeat a failed send by itself, and `fetch` has no time limit. On a stalled mobile connection the box stays locked until the browser gives up.
-- Messages have no request id, so `nav.js` finds the server's copy by its text. Two equal messages under way can be taken for each other.
+- **Only so much is kept:** the newest ten unconfirmed messages of a tab, and about 200,000 characters of them over a reload. If storage is blocked, they last until the page closes. Another tab or device does not know them. A message that is forgotten this way goes out with a new id, so it can appear twice.
+- **Without an answer from `/send/status`** the text stays in the box although the message may be in the chat. Sending it unchanged is safe. With other words, another reply or other files it is a new message, next to the first one if that arrived.
+- **The page does not repeat a failed send by itself,** and `fetch` has no time limit. On a stalled mobile connection nothing else can be sent until the browser gives up.
+- **Messages without a `clientId`,** as from an older server, are matched by their words. The same words from another device can then be taken for a message on its way, and two equal ones for each other.
+- **A message that was accepted but stopped** before it got into the chat stays there as "Sent" until the page is loaded again.
 
 Text from PDF, Office and OpenDocument files comes from `src/documents.ts`, which the library uses too. It reads PDFs with `pdfjs-dist` and the other formats without a package. The chat runs it in a worker thread, so a damaged file that takes too long or too much memory can be stopped.

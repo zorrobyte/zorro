@@ -629,7 +629,13 @@
     outbox = outbox.filter((other) => other !== sent);
   }
   const sentWith = (id) => outbox.find((sent) => sent.id === id);
-  const isCopy = (message, sent) => message.role === "owner" && message.text === sent.text && Number(message.id) > sent.after;
+  /**
+   * Whether this is the server's copy. `clientId` is the id it was posted with, so the same words from another device are
+   * told apart. Without one, as from an older server, it is told by the words and by being newer.
+   */
+  const isCopy = (message, sent) => message.role === "owner" && (message.clientId
+    ? message.clientId === sent.id
+    : message.text === sent.text && Number(message.id) > sent.after);
   let attempt = {}; // the message sent last, and the newest one in the chat when it was first tried
   window.addEventListener("zorro-sending", ({ detail: { id, thread, text, attachments } }) => {
     forget(sentWith(id));
@@ -640,7 +646,7 @@
     const row = make("div", { className: "owner sending" }, bubble, make("div", { className: "tools" }, label));
     // The log is read out as it grows, and the server's copy follows.
     row.setAttribute("aria-hidden", "true");
-    // Only something newer can be this message. The owner may have written the same words before.
+    // Told by its words, only something newer can be this message. The owner may have written the same words before.
     outbox.push({ id, thread, text, after: attempt.after, label, row });
     showOutbox();
     if (atLatest) log.scrollTop = log.scrollHeight;

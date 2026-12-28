@@ -3,6 +3,7 @@
  * diagnostics, and decisions that were offered before something changed. Complete backups are in recovery.test.ts.
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +23,7 @@ import memory from "../plugins/memory/index.ts";
 import type { ShownFact } from "../plugins/memory/types.ts";
 import status from "../plugins/status/index.ts";
 import type { Config } from "../src/config.ts";
-import type { ChatMessage } from "../src/history.ts";
+import type { ChatMessage, ClientMessage } from "../src/history.ts";
 import { openZorro } from "../src/kernel.ts";
 import type { Plugin, PluginParts } from "../src/plugin.ts";
 
@@ -122,7 +123,7 @@ async function fixture(t: TestContext) {
     assert.equal(response.status, 200, `${path}: ${text}`);
     return JSON.parse(text);
   };
-  const history = async (thread: string): Promise<ChatMessage[]> =>
+  const history = async (thread: string): Promise<ClientMessage[]> =>
     (await ok(`/history?thread=${thread}`)).messages;
 
   return {
@@ -136,10 +137,14 @@ async function fixture(t: TestContext) {
     ok,
     history,
     createThread: async (title: string): Promise<string> => (await ok("/threads", { title })).id,
-    /** Sends a message, waits for the answer to it, and returns the id of the message. */
-    async say(thread: string, text: string, replyTo?: string): Promise<string> {
+    /**
+     * Sends a message, waits for the answer to it, and returns the id of the message. `clientId` is the id that a page
+     * sends along.
+     */
+    async say(thread: string, text: string, replyTo?: string, clientId?: string): Promise<string> {
       const { zorro } = app;
-      await ok("/send", { thread, text, ...(replyTo === undefined ? {} : { replyTo }) });
+      // JSON leaves out what is undefined.
+      await ok("/send", { thread, text, replyTo, id: clientId });
       const conversation =
         thread === "main"
           ? zorro.main
@@ -261,6 +266,49 @@ test("the chat download has what the owner still sees, and nothing they deleted"
     ["Paint the fence.", undefined],
     ["Same place as last year.", undefined],
   ]);
+  assert.deepEqual(f.outside, []);
+});
+
+test("the chat download leaves out the ids that pages send messages with, and nothing else", {
+  timeout: 20_000,
+}, async (t) => {
+  const f = await fixture(t);
+  const errands = await f.createThread("Errands");
+  const [first, second] = [randomUUID(), randomUUID()];
+  // The word itself is the owner's to keep.
+  const words = 'Paint "clientId" on the locker.';
+  const locker = await f.say(errands, words, undefined, first);
+  await f.say(errands, "In blue.", locker, second);
+
+  const shown = await f.history(errands);
+  // The pages do get the ids, so their absence from the file means something.
+  assert.deepEqual(
+    shown.flatMap(({ clientId }) => clientId ?? []),
+    [first, second],
+  );
+  assert.deepEqual(shown.find(({ text }) => text === "In blue.")?.replyTo, {
+    id: locker,
+    role: "owner",
+    text: words,
+  });
+  const expected = shown.map(({ clientId: _, ...message }) => message);
+
+  /** The same answers, as if a quote had the id of its message too. The app does not send that today. */
+  const ok: Fixture["ok"] = async (path, body) => {
+    const answer = await f.ok(path, body);
+    for (const { replyTo } of answer.messages ?? []) if (replyTo) replyTo.clientId = first;
+    return answer;
+  };
+  for (const source of [f, { ...f, ok }]) {
+    const { saved, text = "" } = await downloadChats(source);
+    assert.equal(saved.length, 1);
+    for (const id of [first, second]) assert.equal(text.includes(id), false);
+    const { chats } = JSON.parse(text) as { chats: ExportedChat[] };
+    assert.deepEqual(
+      chats.find(({ id }) => id === errands),
+      { id: errands, title: "Errands", archived: false, messages: expected },
+    );
+  }
   assert.deepEqual(f.outside, []);
 });
 

@@ -25,7 +25,26 @@ export interface ChatNote {
   text: string;
   at?: number;
 }
-export type ChatItem = ChatMessage | ChatNote;
+
+/** A message as the owner's pages get it. What Zorro reads is a `ChatMessage`, without the id. */
+export interface ClientMessage extends ChatMessage {
+  /** The id the app sent the message with, so that a page can tell its own from an equal one of another page. */
+  clientId?: string;
+}
+export type ChatItem = ClientMessage | ChatNote;
+
+/** `via` of a message the owner sent from the signed-in app. */
+export const APP = "app";
+
+/**
+ * A request id that pages may see: only one that looks as `crypto.randomUUID` writes it. Any other id can be made of
+ * something its sender did not mean to show.
+ */
+export const clientIdFrom = (requestId: unknown): string | undefined =>
+  typeof requestId === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)
+    ? requestId
+    : undefined;
 
 /** Records messages taken out of Zorro's context, or put back. `data` is a `ContextChange`; its edits change the context. */
 export const CONTEXT_CHANGE = "zorro.context";
@@ -65,7 +84,7 @@ export function toMessage(entry: EntryRecord): ChatMessage | undefined {
   return text ? { id, role: "zorro", text, at: message.timestamp } : undefined;
 }
 
-/** A message, or a note where the context was reset or summarised. */
+/** For the owner's pages only: a message, or a note where the context was reset or summarised. */
 export function toItem(entry: EntryRecord): ChatItem | undefined {
   const id = String(entry.id);
   const at = entry.model?.[0]?.timestamp;
@@ -78,7 +97,11 @@ export function toItem(entry: EntryRecord): ChatItem | undefined {
       text: "Zorro now has a summary of the messages above. You keep them all.",
       at,
     };
-  return toMessage(entry);
+  const message = toMessage(entry);
+  if (message?.role !== "owner") return message;
+  const { via, clientId: stored } = entry.data as { via?: unknown; clientId?: unknown };
+  const clientId = via === APP ? clientIdFrom(stored) : undefined;
+  return clientId ? { ...message, clientId } : message;
 }
 
 export interface HistoryRange {
