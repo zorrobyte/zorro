@@ -113,7 +113,6 @@ const plugin: Plugin = (zorro) => {
         }),
       ],
     },
-    routes: { "GET /schedule": async () => Response.json(await all()) },
     start() {
       const run = () => tick().catch((error) => zorro.log("schedule", String(error)));
       timer = setInterval(run, 5_000);

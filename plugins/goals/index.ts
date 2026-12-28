@@ -20,7 +20,6 @@ const Goals = defineDoc<{ goals: Record<string, Goal> }>({
 });
 
 const plugin: Plugin = (zorro) => {
-  const all = async () => (await zorro.harness.snapshot(Goals, zorro.ctx))?.goals ?? {};
   return {
     extension: {
       sections: [
@@ -63,7 +62,6 @@ const plugin: Plugin = (zorro) => {
         }),
       ],
     },
-    routes: { "GET /goals": async () => Response.json(Object.values(await all())) },
   };
 };
 export default plugin;

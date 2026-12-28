@@ -73,7 +73,7 @@ The chat so far:
 ${chat.join("\n") || "(empty)"}
 
 Is there something ${owner} would be glad to hear right now? For example: something coming up they should prepare for, a goal with an obvious next step you can take or research yourself, news about something they care about, a loose end from the chat. Do the work first (search, read), then send one short, specific message with message_owner.
-Do not send greetings, general check-ins, anything you already told them, or anything they showed they don't want. Think of the time: don't write at night unless it can't wait. Most of the time the right answer is to send nothing: then just reply "nothing".`,
+If there is nothing, just reply "nothing".`,
         "proactive",
       ),
       ctx,
@@ -88,7 +88,6 @@ Do not send greetings, general check-ins, anything you already told them, or any
       model: agent.model,
       thinkingLevel: agent.thinkingLevel,
       instructions: agent.instructions,
-      maxTurns: 20,
     };
   };
 
@@ -109,12 +108,6 @@ Do not send greetings, general check-ins, anything you already told them, or any
 
   return {
     privateExtension: voice,
-    routes: {
-      "POST /think": async () => {
-        await think();
-        return Response.json({ ok: true });
-      },
-    },
     start() {
       timer = setInterval(() => tick().catch((error) => zorro.log("proactive", String(error))), 30_000);
     },

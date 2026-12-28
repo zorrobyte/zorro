@@ -44,7 +44,6 @@ export class Hindsight {
           HINDSIGHT_API_LLM_API_KEY: process.env[llm.key] ?? "",
           HINDSIGHT_API_LLM_MODEL: model.join("/"),
           HINDSIGHT_API_LLM_REASONING_EFFORT: "low",
-          HINDSIGHT_API_LLM_MAX_CONCURRENT: "4",
           HINDSIGHT_API_DATABASE_URL: `pg0://zorro?data_dir=${join(this.home, "hindsight")}`,
         },
         stdio: ["ignore", log("hindsight.log"), log("hindsight.err.log")],
