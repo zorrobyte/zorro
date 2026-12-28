@@ -149,11 +149,11 @@ In the app, enter your server's HTTPS address and sign in with the access key. T
 
 ## Configuration
 
-- Restart the backend after changing `config.yaml`, `secrets.env` or `persona.md`. An invalid main setting stops the start with an error.
+- Restart the backend after changing `config.yaml` or `secrets.env`. An invalid main setting stops the start with an error.
 - Your `providers` and `plugins` sections replace the built-in ones as a whole. They are not merged.
 - A variable that is already set in the environment wins over `secrets.env`.
-- `persona.md` is created on the first start and holds Zorro's character. Edit it freely.
-- What you save at `/preferences` wins over `model`, `thinking` and `persona.md`. See [Preferences](#preferences).
+- `IDENTITY.md` (name and self-description) and `SOUL.md` (character and values) are created on the first start. Edit them freely, without a restart. See [Preferences](#preferences).
+- The model and thinking level you save at `/preferences` win over `model` and `thinking`.
 - Every plugin is loaded unless you set it to `false`, for example `memory: false`. Some do nothing until you configure them.
 
 | Variable | Read by | Meaning |
@@ -262,7 +262,16 @@ A page whose plugin is off is left out of the menus.
 
 At `/preferences`, or under General in the settings window, you set the assistant's name, persona, model and thinking level. Changes apply at once and also cover specialists, browser tasks and background reviews. Work that is already running keeps the model it started with. Memory uses the new one from its next request.
 
-They are saved in `~/.zorro/preferences.json`. Zorro never writes to `config.yaml` or `secrets.env` for this, so only models listed under `providers` can be chosen. "Use defaults" returns to `config.yaml` and `persona.md`.
+The name and persona are kept in two Markdown files in `~/.zorro`:
+
+- `IDENTITY.md` has the name on a line `Name: Zorro`. Everything else in it is how the assistant describes itself.
+- `SOUL.md` is the persona: how it talks, behaves and decides.
+
+You can also edit them in any text editor. The main chat and side chats use an edit within a few seconds. Keep them regular files: links are not followed. Only you change these files, never a conversation or anything from outside. If one cannot be used, the settings say why and the earlier version stays in use. Fix it before the next restart, because Zorro does not start with a file it cannot read.
+
+An older `persona.md`, and a name or persona in `preferences.json`, are taken over once when the new files do not exist yet. After that `persona.md` is only read for "Use defaults".
+
+The model and thinking level are saved in `~/.zorro/preferences.json`. Zorro never writes to `config.yaml` or `secrets.env` for this, so only models listed under `providers` can be chosen. "Use defaults" returns to the name Zorro, the original persona and `config.yaml`. It keeps your self-description.
 
 ### Feedback
 
@@ -392,7 +401,7 @@ Phone alerts cover local actions and connected apps, but not workspace commands 
 
 Ask in the chat for a reminder or a recurring task. A due task is sent to the main chat, where Zorro does it and answers. At `/tasks` you can edit, pause, resume, run, stop and delete tasks, and see how each run ended.
 
-- A failed run is tried again, 8 times by default. An attempt that may already have changed something is not repeated. It ends as `uncertain`, and you check what happened.
+- A run that fails is tried up to 8 times by default. An attempt that may already have changed something is not repeated. It ends as `uncertain`, and you check what happened.
 - If Zorro was off, one late run stands for all the times it missed.
 - A repeating task that goes wrong 3 times in a row waits for you.
 

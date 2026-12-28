@@ -89,7 +89,7 @@ A portable backup leaves out what only works on the old host, the env files of Z
 | A folder with a `PG_VERSION` file | Nothing. It is [an old memory database](#an-old-memory-database), which stays in the old home |
 | Logs, `render/`, unfinished uploads and other temporary files | Nothing |
 
-Everything else moves: chats, memory, tasks, deadlines, schedules, approvals, Network connections, files with their trash and versions, attachments that are not sent yet, `config.yaml`, `persona.md` and `preferences.json`.
+Everything else moves: chats, memory, tasks, deadlines, schedules, approvals, Network connections, files with their trash and versions, attachments that are not sent yet, `config.yaml`, `IDENTITY.md`, `SOUL.md`, an older `persona.md` and `preferences.json`.
 
 1. On the Mac, check the pending tasks and schedules, `/approvals` and `/renders`, and settle what should not go on elsewhere. Do this before the backup: the new host shows them only once it has started. Pending work moves with the database and **goes on when Zorro first starts on the new host**. A picture that is being made at that moment is not carried over, and a waiting action that needs a Mac app cannot run on Linux.
 2. Stop Zorro and the action relay, and leave Zorro stopped.

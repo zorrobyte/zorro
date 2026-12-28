@@ -22,9 +22,10 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai";
 import chat from "../plugins/chat/index.ts";
+import { instructionsFor, openProfile } from "../plugins/preferences/identity.ts";
 import { createPreferences } from "../plugins/preferences/index.ts";
 import { choicesOf } from "../plugins/preferences/models.ts";
-import { instructionsFor, readPreferences } from "../plugins/preferences/store.ts";
+import { readPreferences } from "../plugins/preferences/store.ts";
 import specialists from "../plugins/specialists/index.ts";
 import type { Config } from "../src/config.ts";
 import { findPlugins, openZorro } from "../src/kernel.ts";
@@ -131,7 +132,7 @@ test("choices reach the main agent, survive a restart and can be taken back", as
     ["Zorro", PERSONA.trim(), "local/plain", "off", false],
   );
   assert.equal(existsSync(file), false);
-  assert.equal((await agentOf(app)).instructions, PERSONA);
+  assert.equal((await agentOf(app)).instructions, PERSONA.trim());
 
   const saved = await save(app, { name: " Nova ", model: "local/thinker", thinking: "high" });
   assert.deepEqual([saved.name, saved.model, saved.thinking], ["Nova", "local/thinker", "high"]);
@@ -152,18 +153,18 @@ test("choices reach the main agent, survive a restart and can be taken back", as
   assert.deepEqual(await agentOf(next), chosen);
   assert.equal((await view(next)).name, "Nova");
   // main.ts starts with the same instructions.
-  assert.equal(instructionsFor(readPreferences(home).saved, PERSONA), chosen.instructions);
+  assert.equal(instructionsFor(await openProfile(home, "Owner")), chosen.instructions);
 
   const reset = await save(next, { name: null, persona: null, model: null, thinking: null });
   assert.equal(reset.customized, false);
   assert.deepEqual(await agentOf(next), {
     model: "local/plain",
     thinkingLevel: "off",
-    instructions: PERSONA,
+    instructions: PERSONA.trim(),
   });
 });
 
-test("only the preferences file is written, privately and as a whole", async (t) => {
+test("only the preferences and the two pages are written, privately and as a whole", async (t) => {
   const { home, file, open } = fixture(t);
   const untouched = ["config.yaml", "secrets.env", "persona.md"].map((name) => join(home, name));
   for (const path of untouched) writeFileSync(path, `# ${path}\n`);
@@ -173,12 +174,11 @@ test("only the preferences file is written, privately and as a whole", async (t)
     save(app, { persona: "Speak plainly." }),
     save(app, { model: "local/thinker" }),
   ]);
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
-    name: "Nova",
-    persona: "Speak plainly.",
-    model: "local/thinker",
-  });
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { model: "local/thinker" });
+  const pages = ["IDENTITY.md", "SOUL.md"].map((name) => join(home, name));
+  assert.match(readFileSync(pages[0]!, "utf8"), /^Name: Nova\n/);
+  assert.equal(readFileSync(pages[1]!, "utf8"), "Speak plainly.\n");
+  for (const path of [file, ...pages]) assert.equal(statSync(path).mode & 0o777, 0o600, path);
   assert.deepEqual(
     readdirSync(home).filter((name) => name.endsWith(".tmp")),
     [],
@@ -296,8 +296,11 @@ test("saved choices that no longer hold give way to the defaults with a warning"
 
   writeFileSync(file, "{ private words");
   const next = await open();
-  assert.match((await view(next)).warnings.join(" "), /could not be read/);
-  assert.equal((await agentOf(next)).instructions, PERSONA);
+  const broken = await view(next);
+  assert.match(broken.warnings.join(" "), /could not be read/);
+  // The name was adopted at the first start, so it no longer depends on this file.
+  assert.equal(broken.name, "Nova");
+  assert.match((await agentOf(next)).instructions!, /^Your name is Nova\..*Be brief\.$/s);
   assert.equal(readFileSync(file, "utf8"), "{ private words");
   assert.doesNotMatch(logs.join("\n"), /private words/);
   assert.deepEqual((await save(next, { name: "Nova" })).warnings, []);
@@ -309,19 +312,20 @@ test("a failed save is reported, changes nothing and logs nothing personal", asy
   await save(app, { name: "Nova", persona: "Knows about the surprise party." });
   await refused(app, { name: "Secretname\nx" }, /one line/);
   const before = await agentOf(app);
-  // A folder in its place makes the last step of saving fail.
-  rmSync(file);
-  await app.fetch(new Request("http://localhost/preferences/state"));
+  // A folder in its place makes the last step of saving fail, after both pages were written.
   mkdirSync(join(file, "blocked"), { recursive: true });
-  await refused(app, { name: "Secretname" }, /could not be saved/, 500);
+  const change = { name: "Secretname", persona: "Secret words.", model: "local/thinker" };
+  await refused(app, change, /could not be saved/, 500);
   assert.deepEqual(await agentOf(app), before);
-  assert.equal((await view(app)).name, "Nova");
+  assert.deepEqual([(await view(app)).name, (await view(app)).model], ["Nova", "local/plain"]);
+  assert.match(readFileSync(join(home, "IDENTITY.md"), "utf8"), /^Name: Nova\n/);
+  assert.equal(readFileSync(join(home, "SOUL.md"), "utf8"), "Knows about the surprise party.\n");
   assert.deepEqual(
     readdirSync(home).filter((name) => name.endsWith(".tmp")),
     [],
   );
   assert.match(logs.join("\n"), /preferences: could not save/);
-  assert.doesNotMatch(logs.join("\n"), /Nova|Secretname|surprise/);
+  assert.doesNotMatch(logs.join("\n"), /Nova|Secret|surprise/);
   assert.equal(logs.join("\n").includes(home), false);
 });
 

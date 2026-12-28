@@ -1,6 +1,7 @@
 /**
- * What the owner chose on the preferences page, in a file of its own: config.yaml, persona.md and secrets.env are only
- * ever read. A field that is absent follows those files. Errors here never quote what the file or a request contains.
+ * What the owner chose on the preferences page. The model and thinking level are kept in preferences.json; a field that
+ * is absent follows config.yaml, which is only ever read. The name and persona live in IDENTITY.md and SOUL.md, see
+ * identity.ts. Errors here never quote what a file or a request contains.
  */
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -12,7 +13,9 @@ export type Thinking = Config["thinking"];
 export const THINKING: readonly Thinking[] = ["off", "low", "high", "xhigh"];
 
 export interface Preferences {
+  /** In the file only from before IDENTITY.md. It is adopted from there once. */
   name?: string;
+  /** In the file only from before SOUL.md. It is adopted from there once. */
   persona?: string;
   /** "provider/model" */
   model?: string;
@@ -40,12 +43,14 @@ const text = (value: unknown, what: string, max: number) => {
   return trimmed;
 };
 
+export function checkName(value: unknown): string {
+  const name = text(value, "name", MAX_NAME);
+  if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) throw new PreferenceError("Keep the name on one line.");
+  return name;
+}
+
 const FIELDS: Record<keyof Preferences, (value: unknown) => string> = {
-  name(value) {
-    const name = text(value, "name", MAX_NAME);
-    if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) throw new PreferenceError("Keep the name on one line.");
-    return name;
-  },
+  name: checkName,
   persona: (value) => text(value, "persona", MAX_PERSONA),
   model: (value) => text(value, "model", 500),
   thinking(value) {
@@ -80,28 +85,31 @@ export function readPreferences(home: string): { saved: Preferences; unreadable:
   }
 }
 
-/** Replaces the file as a whole, so a crash leaves either the old preferences or the new ones. */
-export async function writePreferences(home: string, saved: Preferences): Promise<void> {
-  const temporary = `${fileIn(home)}.${randomUUID()}.tmp`;
+export const writePreferences = (home: string, saved: Preferences): Promise<void> =>
+  replaceWhole(fileIn(home), `${JSON.stringify(saved, null, 2)}\n`);
+
+/**
+ * Replaces a file as a whole, privately, so a crash leaves either the old content or the new one. `check` runs last and
+ * stops the change by throwing.
+ */
+export async function replaceWhole(
+  path: string,
+  content: string,
+  check?: () => Promise<void>,
+): Promise<void> {
+  const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, "wx", 0o600);
     try {
-      await handle.writeFile(`${JSON.stringify(saved, null, 2)}\n`);
+      await handle.writeFile(content);
       await handle.sync();
     } finally {
       await handle.close();
     }
-    await rename(temporary, fileIn(home));
+    await check?.();
+    await rename(temporary, path);
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {});
     throw error;
   }
-}
-
-/** The main agent's instructions: the chosen persona, or else `persona`, under the chosen name. */
-export function instructionsFor(saved: Preferences, persona: string): string {
-  const chosen = saved.persona ?? persona;
-  return saved.name === undefined
-    ? chosen
-    : `Your name is ${saved.name}. Use it for yourself, whatever other name you are given below or in your tools.\n\n${chosen}`;
 }

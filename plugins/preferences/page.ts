@@ -99,7 +99,6 @@ const SCRIPT = `
     const problems = state.models.filter((model) => model.problem && model.id !== state.model).map((model) => model.problem);
     $("problems").replaceChildren(...[...new Set(problems)].map((text) => el("p", { className: "dim", textContent: text })));
     $("warnings").replaceChildren(...state.warnings.map((text) => el("p", { textContent: text })));
-    $("memory").hidden = !state.memory;
     $("links").replaceChildren(...state.links.map((link) =>
       el("li", {}, el("a", { href: link.href }, link.label, el("span", { className: "dim", textContent: link.about })))));
     $("form").hidden = false;
@@ -164,10 +163,10 @@ export const PAGE = `<!doctype html>
   <form id="form" hidden>
     <label for="name">Name</label>
     <input id="name" maxlength="${MAX_NAME}" required autocomplete="off" aria-describedby="name-about">
-    <p id="name-about" class="dim">What your assistant calls itself.</p>
+    <p id="name-about" class="dim">What your assistant calls itself. Kept in IDENTITY.md, where you can also describe it.</p>
     <label for="persona">Persona</label>
     <textarea id="persona" maxlength="${MAX_PERSONA}" required aria-describedby="persona-about"></textarea>
-    <p id="persona-about" class="dim">How it talks and behaves, in your own words. Used in every chat.</p>
+    <p id="persona-about" class="dim">How it talks and behaves, in your own words. Used in every chat, and kept in SOUL.md.</p>
     <label for="model">Model</label>
     <select id="model" aria-describedby="about"></select>
     <p id="about" class="dim"></p>
@@ -176,7 +175,6 @@ export const PAGE = `<!doctype html>
     <select id="thinking" aria-describedby="thinking-about"></select>
     <p id="thinking-about" class="dim">More thinking gives slower, more careful answers.</p>
     <p class="dim">The model and thinking level also apply to new specialists, browser tasks and proactive reviews. Those already running keep the ones they started with. Memory reviews use the model only.</p>
-    <p id="memory" class="dim" hidden>Long-term memory changes to a new model after the next restart.</p>
     <div class="bar">
       <p id="note" role="status"></p>
       <div class="row"><button id="save" class="main" disabled>Save</button><button id="reset" type="button" hidden>Use defaults</button></div>

@@ -205,7 +205,8 @@ Start the services again afterwards. The archive holds your chats, files, memory
 | `memory/`, `MEMORY.md`, `USER.md` | Memory, as Markdown: a file of notes for each day, and two short summaries |
 | `media/`, `library/`, `workspace/`, `spaces/` | Files. They belong with the database, as memory does, so restore them together |
 | `computer/` | The browser's logins and downloads |
-| `config.yaml`, `persona.md`, `preferences.json`, `*.env` | Settings and keys |
+| `IDENTITY.md`, `SOUL.md` | The assistant's name, self-description and persona. An older `persona.md` is no longer changed |
+| `config.yaml`, `preferences.json`, `*.env` | Settings and keys |
 | `action-relay.sqlite` | Only on a Mac that runs the relay |
 | A folder with a file named `PG_VERSION` in it | The memory database of an earlier version. No longer used, see [recovery.md](recovery.md#an-old-memory-database) |
 
