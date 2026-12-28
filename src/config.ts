@@ -75,8 +75,7 @@ providers:
 # Options per plugin. "name: false" switches one off.
 plugins:
   memory: {}
-  proactive:
-    settings: { reviewTimes: ["08:30", "13:00", "17:30"] }
+  proactive: {}    # Use the plugin's default pace until you set your own.
   # web:
   #   searxng: http://127.0.0.1:8888
 `;

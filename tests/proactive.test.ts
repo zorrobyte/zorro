@@ -75,6 +75,19 @@ test("quiet hours, days and review times follow the owner's clock, also in summe
   assert.deepEqual(reviews("2027-01-02T15:30Z"), [], "a missed review is not made up for later");
 });
 
+test("a fresh Zorro home inherits the same schedule and limits as the plugin", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "zorro-default-pace-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  for (const phase of ["initial", "reopen"]) {
+    const { config } = loadConfig(home);
+    const options = config.plugins.proactive;
+    assert.ok(options);
+    const active = createPace(config.timezone, options.settings).settingsOf(undefined);
+    for (const [field, expected] of Object.entries(paces.active))
+      assert.deepEqual(active[field as keyof typeof paces.active], expected, `${phase} ${field}`);
+  }
+});
+
 test("active pace makes room for six messages, eighteen private reviews and six separate review times", () => {
   const state: State = { nextAt: 0, sent: [], runs: [] };
   const turn = turnOf(state);
