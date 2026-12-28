@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { ChildProcess, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
@@ -12,17 +12,19 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
 import { gateway } from "../app/gateway.ts";
 import chat from "../plugins/chat/index.ts";
-import { type Diagnosis, type DoctorOptions, diagnose, render } from "../scripts/doctor.ts";
+import { createSpeech } from "../plugins/speech/index.ts";
+import { checkSpeech, type Diagnosis, type DoctorOptions, diagnose, render } from "../scripts/doctor.ts";
 import { loadConfig } from "../src/config.ts";
 import { openZorro } from "../src/kernel.ts";
 import { serve } from "../src/server.ts";
@@ -32,6 +34,7 @@ const SECRET = "secret-doctor-token";
 const ACCESS_KEY = "access-key-0123456789-0123456789-abcdef";
 const PRIVATE = "private words of the owner";
 const ORIGIN = "https://zorro.doctor-test.example";
+const PAGES = "https://pages.doctor-test.example";
 const PROJECT = join(import.meta.dirname, "..");
 const DOCTOR = join(PROJECT, "scripts/doctor.ts");
 /** What the memory plugin answers at GET /memory/status. */
@@ -118,6 +121,26 @@ function snapshot(folder: string): string[] {
     });
 }
 
+/** Does the work, and tells where this process connected to meanwhile and how many programs it started. */
+async function watched<T>(t: TestContext, work: () => Promise<T>) {
+  // Below fetch and every function that starts a program without waiting for it, so nothing gets around it.
+  const connect = t.mock.method(Socket.prototype, "connect");
+  const start = t.mock.method(ChildProcess.prototype as unknown as { spawn(): unknown }, "spawn");
+  try {
+    const result = await work();
+    const places = connect.mock.calls.map((call) => {
+      // Node passes on a list whose first entry holds the options.
+      const [first] = call.arguments as unknown[];
+      const { host, port } = (Array.isArray(first) ? first[0] : first) as { host?: string; port?: unknown };
+      return `${host}:${port}`;
+    });
+    return { result, places, started: start.mock.callCount() };
+  } finally {
+    connect.mock.restore();
+    start.mock.restore();
+  }
+}
+
 interface Setup {
   config?: Record<string, unknown>;
   plugins?: Record<string, unknown>;
@@ -200,11 +223,19 @@ async function fixture(t: TestContext, setup: Setup = {}) {
   /** Runs the doctor, and proves each time that it kept its hands off the home and its mouth shut. */
   const run = async (options: Partial<DoctorOptions> = {}) => {
     const before = snapshot(home);
-    const diagnosis = await diagnose({ home, timeout: 2_000, smokeTimeout: 5_000, ...options });
+    const asked = model.seen.length;
+    const work = () => diagnose({ home, timeout: 2_000, smokeTimeout: 5_000, ...options });
+    const { result: diagnosis, places, started } = await watched(t, work);
+    assert.equal(started, 0, "A program was started");
+    const wantsModel = options.checkModel || options.smokeModel;
+    const allowed = [ports.backend, ports.app, ...(wantsModel ? [model.port] : [])];
+    for (const place of places)
+      assert.ok(allowed.map((port) => `127.0.0.1:${port}`).includes(place), `Connected to ${place}`);
+    if (!wantsModel) assert.equal(model.seen.length, asked, "The model was asked without a flag");
     assert.deepEqual(snapshot(home), before, "The home changed");
     assert.deepEqual(outside, [], "A request left this machine");
     const report = `${JSON.stringify(diagnosis)}\n${render(diagnosis)}`;
-    for (const hidden of [SECRET, ACCESS_KEY, PRIVATE, ORIGIN, root, `:${model.port}`])
+    for (const hidden of [SECRET, ACCESS_KEY, PRIVATE, ORIGIN, PAGES, root, `:${model.port}`])
       assert.equal(report.includes(hidden), false, `The report holds ${hidden}`);
     const ids = diagnosis.checks.map(({ id }) => id);
     assert.equal(new Set(ids).size, ids.length, `An id is used twice: ${ids.join(", ")}`);
@@ -696,6 +727,287 @@ test("Composio is judged by its settings alone", async (t) => {
   assert.equal(stateOf(await f.run(), "composio"), "ok");
   f.configure({ plugins: { connections: false } });
   assert.equal(stateOf(await f.run(), "composio"), "skip");
+});
+
+/** A program that leaves a mark when anyone starts it, and a way to prove that nobody did. */
+function trap(root: string, name: string) {
+  const mark = join(root, `${name}-was-started`);
+  const program = join(root, name);
+  writeFileSync(program, `#!/bin/sh\n: > '${mark}'\n`, { mode: 0o755 });
+  return { program, untouched: () => assert.equal(existsSync(mark), false, `${name} was started`) };
+}
+
+type OptionCase = [string, Record<string, unknown> | false, string, RegExp];
+
+test("speech on a Mac is told apart as off, half set up, without a model and ready to try", async (t) => {
+  const f = await fixture(t);
+  const python = trap(f.root, "python");
+  const model = join(f.root, "whisper");
+  const mac = { engine: "mac", enabled: true, python: python.program, model };
+  const look = async (speech: Record<string, unknown> | false, platform = "darwin") => {
+    f.configure({ plugins: { speech } });
+    const diagnosis = await f.run({ platform });
+    const found = find(diagnosis, "speech");
+    assert.ok(found);
+    assert.deepEqual(failures(diagnosis), found.state === "fail" ? ["speech"] : []);
+    return found;
+  };
+  const cases: OptionCase[] = [
+    ["the plugin is off", false, "skip", /plugin is off/],
+    ["never set up", {}, "skip", /not set up/],
+    ["not turned on", { ...mac, enabled: undefined }, "skip", /Set speech\.enabled to true/],
+    ["switched off", { ...mac, enabled: false }, "skip", /switched off/],
+    ["no paths", { engine: "mac", enabled: true }, "warn", /both speech\.python and speech\.model/],
+    ["no Python", { ...mac, python: join(f.root, "none") }, "warn", /speech\.python is missing/],
+    ["a folder for Python", { ...mac, python: f.root }, "warn", /speech\.python is missing/],
+    ["no model", mac, "warn", /speech\.model is missing/],
+    ["another engine", { ...mac, engine: PRIVATE }, "fail", /engine must be friday or mac/],
+    ["the name of a model", { ...mac, model: PRIVATE }, "fail", /speech\.model must be an absolute path/],
+  ];
+  for (const [name, options, state, detail] of cases) {
+    const found = await look(options);
+    assert.equal(found.state, state, name);
+    assert.match(found.detail, detail, name);
+  }
+
+  mkdirSync(model);
+  assert.equal((await look(mac)).state, "warn", "An empty folder is no model");
+  writeFileSync(join(model, "config.json"), "{}");
+  const ready = await look(mac);
+  assert.equal(ready.state, "ok");
+  assert.match(ready.detail, /Neither was tried/);
+  const linux = await look(mac, "linux");
+  assert.equal(linux.state, "warn");
+  assert.match(linux.detail, /needs macOS/);
+  python.untouched();
+});
+
+test("the Friday voice service is judged by its settings and never contacted", async (t) => {
+  const f = await fixture(t);
+  const friday = await loopback(t);
+  const url = `http://127.0.0.1:${friday.port}`;
+  const tokenEnv = "ZORRO_DOCTOR_TEST_SPEECH";
+  const cases: OptionCase[] = [
+    ["half set up", { url }, "warn", /both speech\.url and speech\.tokenEnv/],
+    ["without its token", { url, tokenEnv }, "warn", /Set ZORRO_DOCTOR_TEST_SPEECH/],
+    ["switched off", { url, tokenEnv, enabled: false }, "skip", /switched off/],
+    ["without TLS", { url: "http://192.0.2.10", tokenEnv }, "fail", /must use HTTPS/],
+  ];
+  for (const [name, speech, state, detail] of cases) {
+    f.configure({ plugins: { speech } });
+    const found = find(await f.run(), "speech");
+    assert.equal(found?.state, state, name);
+    assert.match(found?.detail ?? "", detail, name);
+  }
+  f.write("secrets.env", `${KEY}=${SECRET}\n${tokenEnv}=${SECRET}\n`);
+  f.configure({ plugins: { speech: { url, tokenEnv } } });
+  assert.equal(stateOf(await f.run(), "speech"), "ok");
+  assert.equal(friday.connections(), 0);
+});
+
+test("a speech plugin that does not tell its state is not taken for one that is off or ready", async (t) => {
+  const f = await fixture(t);
+  f.configure();
+  const { config } = loadConfig(f.home);
+  const status = (answer: () => Response) => ({ routes: { "GET /speech/status": answer } });
+  const cases: [string, ReturnType<typeof createSpeech>][] = [
+    ["no routes", {}],
+    ["another route", { routes: {} }],
+    ["an error", status(() => Response.json({ enabled: false, detail: PRIVATE }, { status: 500 }))],
+    ["no JSON", status(() => new Response(PRIVATE))],
+    ["no reason", status(() => Response.json({ enabled: false }))],
+    ["not off", status(() => Response.json({ enabled: true, ready: true, detail: PRIVATE }))],
+    [
+      "a fault",
+      status(() => {
+        throw new Error(PRIVATE);
+      }),
+    ],
+  ];
+  for (const [name, parts] of cases) {
+    const found = await checkSpeech(config, "darwin", () => parts);
+    assert.equal(found.state, "warn", name);
+    assert.match(found.detail, /was not checked/, name);
+    assert.equal(JSON.stringify(found).includes(PRIVATE), false, name);
+  }
+});
+
+test("asking why speech is off cannot wake an engine that is there", async (t) => {
+  const f = await fixture(t);
+  const friday = await loopback(t);
+  const python = trap(f.root, "python");
+  const model = join(f.root, "whisper");
+  mkdirSync(model);
+  // Complete by the rules of the plugin, so that only the stopped request keeps Python from being started.
+  const turbo = { n_mels: 128, n_vocab: 51_866, n_audio_layer: 32, n_text_layer: 4 };
+  writeFileSync(join(model, "config.json"), JSON.stringify(turbo));
+  writeFileSync(join(model, "weights.safetensors"), "weights");
+  const tokenEnv = "ZORRO_DOCTOR_TEST_SPEECH";
+  process.env[tokenEnv] = SECRET;
+  const engines = {
+    friday: { url: `http://127.0.0.1:${friday.port}`, tokenEnv },
+    mac: { engine: "mac", enabled: true, python: python.program, model },
+  };
+  for (const [name, speech] of Object.entries(engines)) {
+    f.configure({ plugins: { speech } });
+    const { config } = loadConfig(f.home);
+    // The real plugin without its tool, which is how the doctor would mistake a working engine for none.
+    const { result, places, started } = await watched(t, () =>
+      checkSpeech(config, "darwin", (...options) => ({ routes: createSpeech(...options).routes })),
+    );
+    assert.equal(result.state, "warn", name);
+    assert.match(result.detail, /was not checked/, name);
+    assert.deepEqual({ places, started }, { places: [], started: 0 }, name);
+  }
+  assert.equal(friday.connections(), 0);
+  python.untouched();
+});
+
+test("ffmpeg for clips is looked for but not started", async (t) => {
+  const f = await fixture(t);
+  const ffmpeg = trap(f.root, "ffmpeg");
+  const on = { enabled: true, ffmpeg: ffmpeg.program };
+  const cases: OptionCase[] = [
+    ["the plugin is off", false, "skip", /plugin is off/],
+    ["never set up", {}, "skip", /switched off/],
+    ["a path that is not used", { ffmpeg: join(f.root, "none") }, "skip", /switched off/],
+    ["no path", { enabled: true }, "warn", /must be the absolute path/],
+    ["only a name", { enabled: true, ffmpeg: "ffmpeg" }, "warn", /must be the absolute path/],
+    ["not there", { enabled: true, ffmpeg: join(f.root, "none") }, "warn", /missing or cannot be run/],
+    ["a wrong time", { ...on, timeoutSeconds: 0 }, "warn", /timeoutSeconds/],
+    ["there", on, "ok", /was not started/],
+  ];
+  for (const [name, clips, state, detail] of cases) {
+    f.configure({ plugins: { clips } });
+    const diagnosis = await f.run();
+    const found = find(diagnosis, "clips");
+    assert.equal(found?.state, state, name);
+    assert.match(found?.detail ?? "", detail, name);
+    assert.deepEqual(failures(diagnosis), [], name);
+  }
+
+  chmodSync(ffmpeg.program, 0o644);
+  assert.match(find(await f.run(), "clips")?.action ?? "", /^Install an ffmpeg/);
+  writeFileSync(join(f.bin, "ffmpeg"), "", { mode: 0o755 });
+  assert.match(find(await f.run(), "clips")?.action ?? "", /command -v ffmpeg/);
+  ffmpeg.untouched();
+});
+
+test("public pages need the same origin in the app and the backend", async (t) => {
+  const f = await fixture(t);
+  // The port is only compared, never opened. This one is not handed out to the stand-ins.
+  const app = (origin: string, digits: string | number = 7803) =>
+    `ZORRO_PAGES_ORIGIN=${origin}\nZORRO_PAGES_PORT=${digits}`;
+  const cases: [string, string, string | undefined, string, RegExp][] = [
+    ["not set up", "", undefined, "skip", /Not set up/],
+    ["both", app(PAGES), PAGES, "ok", /same public origin/],
+    ["only the app", app(PAGES), undefined, "warn", /backend makes no links/],
+    ["only the backend", "", PAGES, "warn", /app does not answer/],
+    ["two origins", app(PAGES), "https://other.doctor-test.example", "warn", /different public origins/],
+    ["no port", `ZORRO_PAGES_ORIGIN=${PAGES}`, PAGES, "fail", /app will not start: .*need both/],
+    ["a slash", app(`${PAGES}/`), PAGES, "fail", /app will not start: .*exact HTTPS origin/],
+    ["the app's port", app(PAGES, f.ports.app), PAGES, "fail", /port of their own/],
+    ["a wrong link", app(PAGES), `${PAGES}/`, "fail", /backend will not start: plugins\.spaces\./],
+  ];
+  for (const [name, env, publicOrigin, state, detail] of cases) {
+    f.environmentFiles({ app: env });
+    f.configure({ plugins: { spaces: { publicOrigin } } });
+    const diagnosis = await f.run();
+    const found = find(diagnosis, "pages");
+    assert.equal(found?.state, state, name);
+    assert.match(found?.detail ?? "", detail, name);
+    assert.deepEqual(failures(diagnosis), state === "fail" ? ["pages"] : [], name);
+  }
+
+  f.environmentFiles({
+    app: `ZORRO_ORIGIN=${ORIGIN}\nZORRO_ACCESS_KEY=${ACCESS_KEY}\n${app(ORIGIN)}`,
+  });
+  assert.match(find(await f.run(), "pages")?.detail ?? "", /must differ from ZORRO_ORIGIN/);
+
+  // The app's half does not need config.yaml.
+  rmSync(join(f.home, "config.yaml"));
+  f.environmentFiles({ app: app(PAGES, "none") });
+  assert.deepEqual(failures(await f.run()), ["config", "pages"]);
+  f.environmentFiles({ app: app(PAGES) });
+  assert.equal(stateOf(await f.run(), "pages"), "skip");
+
+  // The app never reads secrets.env.
+  f.configure();
+  f.environmentFiles();
+  f.write("secrets.env", `${KEY}=${SECRET}\n${app(PAGES)}\n`);
+  assert.equal(stateOf(await f.run(), "pages"), "skip");
+});
+
+test("installed launch agents have to find node and this copy of Zorro", async (t) => {
+  const f = await fixture(t);
+  const agents = join(f.root, "Library/LaunchAgents");
+  const run = () => f.run({ platform: "darwin" });
+  assert.equal(stateOf(await run(), "launch-backend"), undefined);
+
+  mkdirSync(agents, { recursive: true });
+  const string = (value: string) => `<string>${value.replaceAll("&", "&amp;")}</string>`;
+  const install = (name: string, script: string, folder: string, path?: string, program?: string) => {
+    const args = [...(program ? [program] : ["/usr/bin/env", "node"]), "--env-file-if-exists=x.env", script];
+    writeFileSync(
+      join(agents, `zorro.${name}.plist`),
+      `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <!-- <key>WorkingDirectory</key><string>/nowhere</string> -->
+  <key>Label</key><string>zorro.${name}</string>
+  <key>WorkingDirectory</key>${string(folder)}
+  <key>ProgramArguments</key>
+  <array>${args.map(string).join("\n")}</array>
+  ${path ? `<key>EnvironmentVariables</key><dict><key>PATH</key>${string(path)}</dict>` : ""}
+</dict></plist>
+`,
+    );
+  };
+  const backend = (folder: string, path?: string, program?: string) =>
+    install("backend", "src/main.ts", folder, path, program);
+
+  // A name with a character that XML escapes, and a link to the project as releases have it.
+  const tools = join(f.root, "R&D");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "node"), "", { mode: 0o755 });
+  const link = join(f.root, "zorro");
+  symlinkSync(PROJECT, link, "dir");
+  const nowhere = join(f.root, "nowhere");
+  const copy = join(f.root, "copy");
+  mkdirSync(join(copy, "src"), { recursive: true });
+  writeFileSync(join(copy, "src/main.ts"), "");
+
+  install("app", "app/main.ts", PROJECT, f.bin);
+  const cases: [string, Parameters<typeof backend>, string, RegExp][] = [
+    ["as in the guide", [PROJECT, tools], "ok", /finds its program/],
+    ["through a link", [link, tools], "ok", /finds its program/],
+    ["node by its path", [PROJECT, nowhere, join(tools, "node")], "ok", /finds its program/],
+    ["node elsewhere", [PROJECT, nowhere], "warn", /does not find the program/],
+    ["a path that is gone", [PROJECT, tools, join(nowhere, "node")], "warn", /does not find the program/],
+    ["no project", [nowhere, tools], "warn", /folder without Zorro/],
+    ["another copy", [copy, tools], "warn", /another copy/],
+  ];
+  for (const [name, agent, state, detail] of cases) {
+    backend(...agent);
+    const diagnosis = await run();
+    const found = find(diagnosis, "launch-backend");
+    assert.equal(found?.state, state, name);
+    assert.match(found?.detail ?? "", detail, name);
+    assert.equal(stateOf(diagnosis, "launch-app"), "ok", name);
+    assert.deepEqual(failures(diagnosis), [], name);
+  }
+
+  // The PATH of the agent counts, not the one in backend.env.
+  backend(PROJECT, tools);
+  f.write("backend.env", `PATH=${nowhere}\n`);
+  assert.equal(stateOf(await run(), "node"), "ok");
+  backend(PROJECT, nowhere);
+  f.environmentFiles();
+  assert.equal(stateOf(await run(), "node"), "warn");
+
+  writeFileSync(join(agents, "zorro.backend.plist"), "bplist00");
+  assert.match(find(await run(), "launch-backend")?.detail ?? "", /cannot be read as XML/);
+  const linux = await f.run({ platform: "linux" });
+  for (const id of ["launch-backend", "launch-app"]) assert.equal(stateOf(linux, id), undefined);
 });
 
 test("the command prints a report and ends with a code that tells the result", async (t) => {

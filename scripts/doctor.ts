@@ -1,20 +1,22 @@
 /**
  * Checks an installation before the first start, and finds out what is wrong with one later.
  *
- * It only looks. Nothing is created or changed in Zorro Home, no program is started, and no request leaves this machine
- * unless the operator asks for the model to be checked. Reports get pasted into chats and tickets, so they never quote a
- * key, a configured address, a path, an answer or anything the owner wrote.
+ * It only looks. Nothing is created or changed in Zorro Home, no program is started, and only Zorro's own ports on this
+ * machine are contacted unless the operator asks for the model to be checked. Reports get pasted into chats and tickets,
+ * so they never quote a key, a configured address, a path, an answer or anything the owner wrote.
  *
  * Whatever needs an installed package is imported late, so that this also runs before `npm ci`.
  */
-import { accessSync, constants, existsSync, readFileSync, type Stats, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { connect } from "node:net";
 import { homedir, userInfo } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { parseArgs, parseEnv } from "node:util";
 import { type Finding, memoryTarget, modelServer, probe, type Target } from "../plugins/status/health.ts";
 import type { Config } from "../src/config.ts";
+import { readJson } from "../src/http.ts";
+import type { PluginParts, Zorro } from "../src/plugin.ts";
 import { defaultHome, runAsProgram } from "./backup.ts";
 
 /** `skip` is for what is off, not needed or not asked for. */
@@ -65,6 +67,8 @@ const SECRET_FILES = ["secrets.env", "app.env", "backend.env"];
 const PRIVATE_FILES = ["config.yaml", "preferences.json", "persona.md", "zorro.sqlite"];
 /** Options of plugins.memory from when memory was a server of its own. */
 const RETIRED_MEMORY_OPTIONS = ["port", "external"];
+/** What launchd gives an agent that sets no PATH. */
+const LAUNCHD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 const SMOKE_PROMPT = "This is a connection test. Reply with the single word: ready";
 const SMOKE_TOKENS = 256;
 
@@ -155,12 +159,13 @@ function checkPackages(): Check {
     : check("packages", "ok", "Every package has the expected version.");
 }
 
+const isProgram = (file: string) => statOf(file)?.isFile() === true && allows(file, constants.X_OK);
+
 const onPath = (name: string, path: string) =>
   path
     .split(delimiter)
     .filter(Boolean)
-    .map((folder) => join(folder, name))
-    .some((file) => statOf(file)?.isFile() && allows(file, constants.X_OK));
+    .some((folder) => isProgram(join(folder, name)));
 
 /** Whether a program is found here and by the services, whose PATH is not the one of a terminal. */
 function checkProgram(name: string, servicePath: string, install: string): Check {
@@ -173,6 +178,69 @@ function checkProgram(name: string, servicePath: string, install: string): Check
         "For systemd, set a full PATH= line in backend.env and app.env. For launchd, change PATH in the launch agents.",
       )
     : check(name, "fail", `${name} is not installed.`, install);
+}
+
+type Agent = { args: string[]; folder: string; path: string };
+
+/** The parts of a launch agent that decide what it starts. Undefined when it is not XML with a program. */
+function readAgent(file: string): Agent | undefined {
+  if (!allows(file, constants.R_OK)) return undefined;
+  const text = readFileSync(file, "utf8").replace(/<!--[\s\S]*?-->/g, "");
+  const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  const plain = (value: string) => value.replace(/&(amp|lt|gt|quot|apos);/g, (_, name) => entities[name]!);
+  const stringOf = (key: string) =>
+    new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(text)?.[1];
+  const list = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(text)?.[1];
+  const args = Array.from((list ?? "").matchAll(/<string>([^<]*)<\/string>/g), (match) => plain(match[1]!));
+  if (!args.length) return undefined;
+  return {
+    args,
+    folder: plain(stringOf("WorkingDirectory") ?? "/"),
+    path: plain(stringOf("PATH") ?? LAUNCHD_PATH),
+  };
+}
+
+/** The launch agents from deploy/README.md that are installed. */
+function readAgents() {
+  return [
+    { id: "launch-backend", label: "zorro.backend", script: "src/main.ts" },
+    { id: "launch-app", label: "zorro.app", script: "app/main.ts" },
+  ].flatMap(({ id, label, script }) => {
+    const file = join(homedir(), "Library/LaunchAgents", `${label}.plist`);
+    return statOf(file)?.isFile() ? [{ id, script, agent: readAgent(file) }] : [];
+  });
+}
+
+/** Whether launchd finds the program and the project. launchctl is not asked, so not whether the agent is loaded. */
+function checkAgent({ id, script, agent }: ReturnType<typeof readAgents>[number]): Check {
+  const compare = "Compare the launch agent with the one in deploy/README.md, then load it again.";
+  if (!agent) return check(id, "warn", "The launch agent cannot be read as XML.", compare);
+  const { args, folder, path } = agent;
+  const program = (args[0] === "/usr/bin/env" ? args[1] : args[0]) ?? "";
+  if (!(isAbsolute(program) ? isProgram(program) : onPath(program, path)))
+    return check(
+      id,
+      "warn",
+      "The launch agent does not find the program it starts, so the service cannot start.",
+      "Add the folder of node to PATH in the launch agent, then load it again.",
+    );
+  const main = resolve(folder, args.find((arg) => arg.endsWith(script)) ?? script);
+  if (!statOf(main)?.isFile())
+    return check(
+      id,
+      "warn",
+      "The launch agent leads to a folder without Zorro, so the service cannot start.",
+      "Set WorkingDirectory in the launch agent to the project folder, then load it again.",
+    );
+  const own = join(ROOT, script);
+  return existsSync(own) && realpathSync(main) === realpathSync(own)
+    ? check(id, "ok", "The launch agent finds its program and this copy of Zorro.")
+    : check(
+        id,
+        "warn",
+        "The launch agent starts another copy of Zorro than the one checked here.",
+        "Run the doctor of that copy, or correct WorkingDirectory in the launch agent.",
+      );
 }
 
 function checkHome(home: string): Check[] {
@@ -324,6 +392,177 @@ async function checkGateway(origin: string | undefined, key: string | undefined)
     "ok",
     "Remote mode: the settings are valid. The certificate and the proxy are not checked from here.",
     "Open your ZORRO_ORIGIN on another device to check those.",
+  );
+}
+
+/**
+ * Both halves of the public pages, each by its own rules. Only here can they be compared: the app does not read
+ * config.yaml, and the backend does not see app.env. Without a configuration only the app's half is judged.
+ */
+async function checkPages(
+  env: Env,
+  app: { origin?: string; ports: number[] },
+  config: Config | undefined,
+): Promise<Check> {
+  if (!existsSync(join(ROOT, "app/public-pages.ts")))
+    return check("pages", "skip", "The app is not installed here.");
+  const { pagesSettings } = await import("../app/public-pages.ts");
+  let served: string | undefined;
+  try {
+    served = pagesSettings(env, app)?.origin;
+  } catch (error) {
+    // A fixed sentence, as is the one below.
+    return check(
+      "pages",
+      "fail",
+      `The app will not start: ${(error as Error).message}.`,
+      "Correct it in app.env, or remove both variables to switch public pages off.",
+    );
+  }
+  if (!config)
+    return served
+      ? check("pages", "skip", "The app's settings are valid. The backend's need a usable configuration.")
+      : check("pages", "skip", "Not set up in the app.");
+  const { publicOriginOf } = await import("../plugins/spaces/static.ts");
+  let linked: string | undefined;
+  try {
+    linked = publicOriginOf(config.plugins.spaces || {});
+  } catch (error) {
+    return check(
+      "pages",
+      "fail",
+      `The backend will not start: plugins.spaces.${(error as Error).message}.`,
+      "Correct it in config.yaml, or remove it to switch public links off.",
+    );
+  }
+  if (!served && !linked) return check("pages", "skip", "Not set up.");
+  const both = "See deploy/pages.md. The same origin belongs in config.yaml and in app.env.";
+  if (!linked)
+    return check("pages", "warn", "The app serves public pages, but the backend makes no links.", both);
+  if (!served)
+    return check("pages", "warn", "The backend makes public links, but the app does not answer them.", both);
+  return served === linked
+    ? check(
+        "pages",
+        "ok",
+        "The app and the backend have the same public origin. The certificate and the proxy are not checked from here.",
+      )
+    : check("pages", "warn", "The app and the backend have different public origins, so links fail.", both);
+}
+
+/** Why speech is off, in the words of the plugin. Undefined when it does not say so. */
+async function whySpeechIsOff({ routes }: PluginParts): Promise<string | undefined> {
+  try {
+    // Stopped before it is sent, so that even an engine that is there starts no program and contacts nobody.
+    const request = new Request("http://localhost/speech/status", { signal: AbortSignal.abort() });
+    const answer = await routes?.["GET /speech/status"]?.(request);
+    const body = answer?.ok ? await readJson(answer, 64 * 1024) : undefined;
+    return body?.enabled === false && typeof body.detail === "string" ? body.detail : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Speech, by the rules of the plugin itself. As with the gateway, it is only made and never used: an engine that was
+ * made has started no program and sent no request, and one that is off tells why. Tests bring their own `make`.
+ */
+export async function checkSpeech(
+  config: Config,
+  platform: string,
+  make?: typeof import("../plugins/speech/index.ts").createSpeech,
+): Promise<Check> {
+  const options = config.plugins.speech ?? {};
+  if (options === false) return check("speech", "skip", "The speech plugin is off.");
+  const [{ createSpeech }, { readSettings, THIS_SYSTEM }] = await Promise.all([
+    import("../plugins/speech/index.ts"),
+    import("../plugins/speech/local.ts"),
+  ]);
+  const system = { ...THIS_SYSTEM, platform: platform as NodeJS.Platform };
+  // Without the owner's other plugins, so that having the tool depends on the engine alone.
+  const zorro = { config: { ...config, plugins: {} } } as unknown as Zorro;
+  let parts: PluginParts;
+  try {
+    parts = (make ?? createSpeech)(zorro, options, system);
+  } catch (error) {
+    // The plugin's own sentence, which names the setting and not its value.
+    return check(
+      "speech",
+      "fail",
+      `The backend will not start: ${(error as Error).message}`,
+      "Correct plugins.speech in config.yaml.",
+    );
+  }
+  const guide = "See plugins/speech/README.md.";
+  if (!parts.extension) {
+    const detail = await whySpeechIsOff(parts);
+    if (!detail)
+      return check(
+        "speech",
+        "warn",
+        "The speech plugin does not tell its state, so speech was not checked.",
+        "Copy the project again, so that all of it has the same version.",
+      );
+    const { engine, enabled, url, tokenEnv } = options;
+    const wanted =
+      enabled === true ||
+      (enabled === undefined && engine !== "mac" && (url !== undefined || tokenEnv !== undefined));
+    return wanted ? check("speech", "warn", detail, guide) : check("speech", "skip", detail);
+  }
+  const settings = options.engine === "mac" ? readSettings(options, system) : undefined;
+  if (!settings || typeof settings === "string")
+    return check("speech", "ok", "Set up with the Friday voice service, which is never contacted from here.");
+  if (!isProgram(settings.python))
+    return check(
+      "speech",
+      "warn",
+      "Speech on this Mac is on, but the program in speech.python is missing or cannot be run.",
+      guide,
+    );
+  // Whether it is the right model is for the plugin to say. This only tells that there is none.
+  if (!statOf(join(settings.model, "config.json"))?.isFile())
+    return check(
+      "speech",
+      "warn",
+      "Speech on this Mac is on, but the folder in speech.model is missing or holds no model.",
+      `Zorro never downloads one. ${guide}`,
+    );
+  return check(
+    "speech",
+    "ok",
+    "Speech on this Mac is on, and its Python and model folder are there. Neither was tried.",
+    "Open /speech/status to see whether they can be used.",
+  );
+}
+
+/** Clips, by the settings of the plugin. ffmpeg is looked for but not started. */
+async function checkClips(config: Config, servicePath: string): Promise<Check> {
+  const options = config.plugins.clips ?? {};
+  if (options === false) return check("clips", "skip", "The clips plugin is off.");
+  const { readSettings } = await import("../plugins/clips/settings.ts");
+  const settings = readSettings(options);
+  if (options.enabled !== true)
+    return check("clips", "skip", "problem" in settings ? settings.problem : "Not turned on.");
+  const problem =
+    "problem" in settings
+      ? settings.problem
+      : isProgram(settings.program)
+        ? undefined
+        : "The program in plugins.clips.ffmpeg is missing or cannot be run.";
+  if (problem)
+    return check(
+      "clips",
+      "warn",
+      problem,
+      onPath("ffmpeg", servicePath)
+        ? "There is an ffmpeg on this machine. command -v ffmpeg shows the path for plugins.clips.ffmpeg."
+        : "Install an ffmpeg with libx264 and aac, and put its full path in plugins.clips.ffmpeg.",
+    );
+  return check(
+    "clips",
+    "ok",
+    "ffmpeg is there. It was not started, so whether it has libx264 and aac is not known.",
+    "Open /clips, which says what is missing.",
   );
 }
 
@@ -585,6 +824,10 @@ export async function diagnose(options: DoctorOptions): Promise<Diagnosis> {
     app: Number(app("ZORRO_APP_PORT") ?? 7802),
     backend: Number(app("ZORRO_BACKEND_PORT") ?? 7800),
   };
+  const pages = {
+    ZORRO_PAGES_ORIGIN: app("ZORRO_PAGES_ORIGIN"),
+    ZORRO_PAGES_PORT: app("ZORRO_PAGES_PORT"),
+  };
 
   const checks = [...checkRuntime(node, platform), checkPackages(), ...checkHome(home)];
   if (backendEnv.ZORRO_HOME && resolve(backendEnv.ZORRO_HOME) !== resolve(home))
@@ -601,7 +844,10 @@ export async function diagnose(options: DoctorOptions): Promise<Diagnosis> {
   const { config, found } = await readConfig(home);
   checks.push(found);
 
+  const agents = platform === "darwin" ? readAgents() : [];
   const servicePath =
+    // launchd looks for node before anything reads backend.env.
+    agents.find(({ id }) => id === "launch-backend")?.agent?.path ??
     backendEnv.PATH ??
     [
       join(homedir(), ".local/bin"),
@@ -613,8 +859,10 @@ export async function diagnose(options: DoctorOptions): Promise<Diagnosis> {
   checks.push(checkProgram("node", servicePath, ""));
   if (platform === "linux")
     checks.push(checkProgram("flock", servicePath, "Install util-linux."), ...checkLinger());
+  checks.push(...agents.map(checkAgent));
 
   checks.push(await checkGateway(origin, accessKey));
+  checks.push(await checkPages(pages, { origin, ports: [ports.app, ports.backend] }, config));
   if (config) {
     const backendOrigin = backendEnv.ZORRO_ORIGIN ?? process.env.ZORRO_ORIGIN;
     checks.push(...(await checkCombinations(config, ports, origin, backendOrigin)));
@@ -652,7 +900,12 @@ export async function diagnose(options: DoctorOptions): Promise<Diagnosis> {
             ),
       ])),
     );
-    checks.push(checkApps(config), ...(await applyPreferences(config, home)));
+    checks.push(
+      checkApps(config),
+      await checkSpeech(config, platform),
+      await checkClips(config, servicePath),
+      ...(await applyPreferences(config, home)),
+    );
     checks.push(...(await checkModelServer(config, options, timeout)));
   } else if (options.checkModel || options.smokeModel)
     checks.push(check("model", "fail", "The model cannot be asked without a usable configuration."));
