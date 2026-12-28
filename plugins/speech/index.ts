@@ -1,23 +1,28 @@
-/** Speech to text and text to speech, by the owner's own Friday voice service. Off until it is configured. */
-import { defineTool, type TaskId } from "@earendil-works/pi-durable";
+/**
+ * Speech to text and text to speech, by the owner's own Friday voice service or by the Mac that Zorro runs on. Off until
+ * it is configured.
+ */
+import { defineTool } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { readJson } from "../../src/http.ts";
-import { type Plugin, say } from "../../src/plugin.ts";
+import { type Plugin, type PluginParts, say, type Zorro } from "../../src/plugin.ts";
 import { originOf } from "../actions/origin.ts";
-import type { Recording } from "../library/service.ts";
+import type { Narration } from "../podcasts/narration.ts";
 import {
   checkPcm,
   connect,
-  type Friday,
+  type Friday as Engine,
   MAX_TEXT,
   parseLanguage,
   parseSpeech,
   readBytes,
   readService,
-  type Speech,
   SpeechError,
 } from "./friday.ts";
+import { connectMac, readSettings, type System, THIS_SYSTEM } from "./local.ts";
 import { isWav, MAX_PCM } from "./wav.ts";
+
+type NarrationInput = Parameters<Narration["record"]>[0];
 
 const PRIVATE = {
   "cache-control": "no-store",
@@ -27,6 +32,8 @@ const PRIVATE = {
 /** JSON can spend six bytes on one character. */
 const MAX_BODY = 6 * MAX_TEXT + 1024;
 const MAX_TITLE = 150;
+/** The library takes 100, of which `narration:` needs 10. */
+const MAX_REQUEST_ID = 90;
 const PCM_TYPES = ["application/octet-stream", "audio/pcm"];
 
 /** Minutes and seconds, such as 1:05. Even the shortest sound takes a second. */
@@ -37,56 +44,120 @@ function clock(milliseconds: number) {
 
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers: PRIVATE });
 
-const plugin: Plugin = (zorro, options) => {
-  const { owner } = zorro.config;
-  const service = readService(options);
-  const shutdown = new AbortController();
-  const friday = typeof service === "string" ? undefined : connect(service, shutdown.signal);
-  const off = typeof service === "string" ? service : "";
+/** The configured engine, or why there is none. Friday needs no `enabled`, as before there was a choice. */
+function choose(options: Record<string, unknown>, shutdown: AbortSignal, system: System): Engine | string {
+  const { engine = "friday", enabled } = options;
+  if (engine !== "friday" && engine !== "mac") throw new Error("speech.engine must be friday or mac.");
+  if (enabled !== undefined && typeof enabled !== "boolean")
+    throw new Error("speech.enabled must be true or false.");
+  if (enabled === false) return "Speech is switched off.";
+  if (engine === "friday") {
+    const service = readService(options);
+    return typeof service === "string" ? service : connect(service, shutdown);
+  }
+  if (!enabled) return "Set speech.enabled to true in config.yaml to use speech on this Mac.";
+  const settings = readSettings(options, system);
+  return typeof settings === "string" ? settings : connectMac(settings, shutdown, system);
+}
 
-  /** Failures of the service are logged by their fixed sentence, which holds no text, sound or token. */
+export function createSpeech(
+  zorro: Zorro,
+  options: Record<string, unknown>,
+  system: System = THIS_SYSTEM,
+): PluginParts {
+  const { owner } = zorro.config;
+  const shutdown = new AbortController();
+  const chosen = choose(options, shutdown.signal, system);
+  const engine = typeof chosen === "string" ? undefined : chosen;
+  const off = typeof chosen === "string" ? chosen : "";
+  /** Says that no other machine is involved. */
+  const place = options.engine === "mac" ? { local: true } : {};
+
+  /** Failures of the engine are logged by their fixed sentence, which holds no text, sound or token. */
   const told = (error: unknown): SpeechError => {
     if (!(error instanceof SpeechError)) throw error;
     if (error.status >= 500) zorro.log("speech", error.message);
     return error;
   };
   const route =
-    (work: (friday: Friday, request: Request) => Promise<Response>) => async (request: Request) => {
-      if (!friday) return json({ error: off }, 503);
+    (work: (engine: Engine, request: Request) => Promise<Response>) => async (request: Request) => {
+      if (!engine) return json({ error: off }, 503);
       try {
-        return await work(friday, request);
+        return await work(engine, request);
       } catch (error) {
         const { message, status } = told(error);
         return json({ error: message }, status);
       }
     };
 
-  /**
-   * Speaks a text into the library. The request id belongs to the tool call, so a repeated call finds the recording it
-   * already made. The library is asked first: nothing is spoken twice, or when it could not be kept.
-   */
-  const record = async (title: string, speech: Speech, taskId: TaskId, signal?: AbortSignal) => {
-    if (!friday) throw new SpeechError(off, 503);
+  /** What a recording needs: an engine to speak it and the library to keep it. */
+  const means = () => {
+    if (!engine) throw new SpeechError(off, 503);
     const { recordings } = zorro.services;
     if (!recordings) throw new SpeechError("The library is not available to keep a recording.", 503);
-    const stopped = signal ? AbortSignal.any([shutdown.signal, signal]) : shutdown.signal;
-    const request = { title, requestId: `speech:${taskId}` };
-    let result: Recording | { error: string };
-    try {
-      const known = await recordings.check(request);
-      if (known) result = known;
-      else {
-        const bytes = await friday.speak(speech, stopped);
-        result = await recordings.save({ ...request, bytes, signal: stopped });
-      }
-    } catch (error) {
-      if (error instanceof SpeechError) throw error;
+    return { engine, recordings };
+  };
+  /** The answer of the library. A fault is logged and becomes an error without a reason. */
+  const answered = <T>(answer: Promise<T>): Promise<T | { error: string }> =>
+    answer.catch((error: unknown) => {
       zorro.log("speech", `The library failed: ${String(error)}`);
-      result = { error: "" };
+      return { error: "" };
+    });
+
+  /**
+   * Speaks a text into the library. A repeated request id finds the recording it already made. The library is asked
+   * first: nothing is spoken twice, or when it could not be kept.
+   */
+  const record = async (
+    { title: wanted, ...input }: Omit<NarrationInput, "requestId">,
+    requestId: string,
+    signal?: AbortSignal,
+  ) => {
+    const title = wanted.trim();
+    if (!title || title.length > MAX_TITLE)
+      throw new SpeechError(`Give a title of at most ${MAX_TITLE} characters.`);
+    const speech = parseSpeech(input);
+    const { engine, recordings } = means();
+    const stopped = signal ? AbortSignal.any([shutdown.signal, signal]) : shutdown.signal;
+    const request = { title, requestId };
+    let result = await answered(recordings.check(request));
+    if (!result) {
+      const bytes = await engine.speak(speech, stopped);
+      result = await answered(recordings.save({ ...request, bytes, signal: stopped }));
     }
     if (!("error" in result)) return result;
     if (stopped.aborted) throw new SpeechError("Stopped.", 499);
     throw new SpeechError(`The recording could not be saved in the library. ${result.error}`.trim(), 500);
+  };
+
+  /**
+   * For trusted plugins only, which answer for who asked: no tool reaches this. Their request ids get a prefix of their
+   * own, so none can ever mean the recording of a tool call, whose ids start with `speech:`.
+   */
+  const narration: Narration = {
+    async ready(signal) {
+      try {
+        const { engine, recordings } = means();
+        // No recording has this id, so the answer is only whether there is room for a new one.
+        const refused = await answered(recordings.check({ title: "Recording", requestId: "narration" }));
+        if (refused && "error" in refused)
+          return { ready: false, reason: refused.error || "The library could not be checked." };
+        const { ready, detail } = await engine.check(signal);
+        return ready ? { ready } : { ready, reason: detail };
+      } catch (error) {
+        if (!(error instanceof SpeechError)) throw error;
+        return { ready: false, reason: error.message };
+      }
+    },
+    async record({ requestId, ...input }, signal) {
+      if (!requestId || requestId.length > MAX_REQUEST_ID)
+        throw new SpeechError(`Give a request id of at most ${MAX_REQUEST_ID} characters.`);
+      try {
+        return await record(input, `narration:${requestId}`, signal);
+      } catch (error) {
+        throw told(error);
+      }
+    },
   };
 
   const narrate = defineTool({
@@ -99,7 +170,7 @@ const plugin: Plugin = (zorro, options) => {
       speed: opt(num({ description: "From 0.5 to 2; 1 is normal" })),
     }),
     replay: "safe",
-    execute: async ({ title, ...input }, api, ctx) => {
+    execute: async (input, api, ctx) => {
       try {
         const { attended, source } = await api.commit(
           (tx) => originOf(tx, api.taskId, zorro.main.id, () => undefined),
@@ -107,10 +178,7 @@ const plugin: Plugin = (zorro, options) => {
         );
         if (!attended && source !== "owner")
           throw new SpeechError(`Only a request from ${owner} can make a recording.`, 403);
-        const name = title.trim();
-        if (!name || name.length > MAX_TITLE)
-          throw new SpeechError(`Give a title of at most ${MAX_TITLE} characters.`);
-        const saved = await record(name, parseSpeech(input), api.taskId, ctx.abortSignal);
+        const saved = await record(input, `speech:${api.taskId}`, ctx.abortSignal);
         const length = saved.durationMs === undefined ? "" : `, ${clock(saved.durationMs)} long`;
         return say(
           `Saved the recording ${JSON.stringify(saved.title)} (id ${saved.id}${length}). ${owner} can play it at /gallery?view=podcasts`,
@@ -122,20 +190,24 @@ const plugin: Plugin = (zorro, options) => {
   });
 
   return {
-    ...(friday && zorro.config.plugins.library !== false ? { extension: { tools: [narrate] } } : {}),
+    ...(engine && zorro.config.plugins.library !== false ? { extension: { tools: [narrate] } } : {}),
+    /** Also when speech is off, to tell why. */
+    start() {
+      zorro.services.narration = narration;
+    },
     stop: () => shutdown.abort(),
 
     routes: {
       "GET /speech/status": async (request) =>
         json(
-          friday
-            ? { enabled: true, ...(await friday.check(request.signal)) }
+          engine
+            ? { enabled: true, ...(await engine.check(request.signal)), ...place }
             : { enabled: false, ready: false, detail: off },
         ),
 
       "GET /speech/voices": async (request) =>
-        friday
-          ? route(async () => json({ enabled: true, ...(await friday.voices(request.signal)) }))(request)
+        engine
+          ? route(async () => json({ enabled: true, ...(await engine.voices(request.signal)) }))(request)
           : json({ enabled: false, voices: [] }),
 
       /** The body is the sound itself; the language is in the address. */
@@ -162,5 +234,7 @@ const plugin: Plugin = (zorro, options) => {
       }),
     },
   };
-};
+}
+
+const plugin: Plugin = (zorro, options) => createSpeech(zorro, options);
 export default plugin;
