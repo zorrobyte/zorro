@@ -101,7 +101,7 @@ export async function traceOf(
     if (data?.source === "schedule")
       return typeof data.job === "string" ? { tasks: [data.job] } : { untraced: true };
     // The report of a request says itself what the request was traced to, as old requests are dropped.
-    if (data?.source === "connections") {
+    if (data?.source === "connections" || data?.source === "workspace") {
       const { tasks, untraced } = data;
       return Array.isArray(tasks) && tasks.every((task) => typeof task === "string")
         ? { tasks: [...tasks], untraced: untraced !== false }

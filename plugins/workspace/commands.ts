@@ -4,10 +4,12 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { defineDoc, defineTool } from "@earendil-works/pi-durable";
+import { defineDoc, defineTool, type Tx } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { say, type Zorro } from "../../src/plugin.ts";
+import { proposers, traceOf } from "../connections/trace.ts";
 import { type Files, WorkspaceError } from "./files.ts";
+import { type CommandOrigin, commandOrigin, createFollowUps, sameOrigin } from "./followup.ts";
 import { type Isolation, type Launch, sandboxed } from "./sandbox.ts";
 
 type Status =
@@ -27,6 +29,8 @@ type Run = {
   status: Status;
   /** What it was proposed and shown with. Older records have none, which means "none". */
   isolation?: Isolation;
+  /** Host calls and older records with no origin get no report. */
+  origin?: CommandOrigin;
   createdAt: number;
   updatedAt: number;
   exitCode?: number;
@@ -201,11 +205,13 @@ export function createCommands(
   let queue: Promise<void> = Promise.resolve();
   let current: { id: string; controller: AbortController } | undefined;
 
-  const change = <T>(update: (runs: Run[]) => T): Promise<T> =>
+  const followUp = createFollowUps(zorro, shutdown.signal);
+
+  const change = <T>(update: (runs: Run[], tx: Tx) => T | Promise<T>): Promise<T> =>
     zorro.harness.commit(async (tx) => {
       const { runs } = await tx.doc(Commands);
       tidy(runs);
-      return update(runs);
+      return update(runs, tx);
     }, ctx);
 
   const launch = async (command: string, limit: number, signal: AbortSignal) =>
@@ -232,17 +238,20 @@ export function createCommands(
   }
 
   async function execute(id: string, limit: number) {
-    const command = await change((runs) => {
+    const claimed = await change((runs) => {
       const run = runs.find((entry) => entry.id === id);
       if (run?.status !== "approved" || shutdown.signal.aborted) return undefined;
       run.status = "running";
       run.updatedAt = Date.now();
-      return run.command;
+      const { command, origin } = run;
+      // Copied all the way down: what belongs to a commit can no longer be read once it has ended.
+      return { command, origin: origin && { ...origin, tasks: [...origin.tasks] } };
     });
-    if (command === undefined) return;
+    if (claimed === undefined) return;
+    const { command, origin } = claimed;
     const controller = new AbortController();
     current = { id, controller };
-    let outcome: Partial<Run>;
+    let outcome: Partial<Run> & Pick<Run, "status">;
     try {
       const signal = AbortSignal.any([shutdown.signal, controller.signal]);
       const work = () => launch(command, limit, signal);
@@ -267,9 +276,12 @@ export function createCommands(
     } finally {
       current = undefined;
     }
-    await change((runs) => {
+    const tell = await followUp(id, origin);
+    await change(async (runs, tx) => {
       const run = runs.find((entry) => entry.id === id);
-      if (run) Object.assign(run, outcome, { updatedAt: Date.now() });
+      if (run?.status !== "running") return;
+      Object.assign(run, outcome, { updatedAt: Date.now() });
+      await tell?.(tx, outcome.status);
     });
   }
 
@@ -292,12 +304,17 @@ export function createCommands(
           const trouble = await check();
           if (trouble !== undefined) throw new WorkspaceError(trouble, 503);
           const fresh = randomUUID();
+          const proposed = await proposers(zorro);
           const id = await api.commit(async (tx) => {
+            const origin = commandOrigin(await traceOf(tx, api.taskId, zorro.main.id, proposed));
             const { runs } = await tx.doc(Commands);
             tidy(runs);
             const pending = runs.filter((run) => run.status === "pending");
-            // Asking again, such as after an interrupted turn, does not put the same request there twice.
-            const same = pending.find((run) => run.command === command && run.reason === reason);
+            // Asking again, such as after an interrupted turn, does not put the same request there twice. Another chat
+            // or a task has its own, or one would hear about the work of the other.
+            const same = pending.find(
+              (run) => run.command === command && run.reason === reason && sameOrigin(run.origin, origin),
+            );
             if (same) return same.id;
             if (pending.length >= MAX_PENDING) return undefined;
             const now = Date.now();
@@ -307,6 +324,7 @@ export function createCommands(
               reason,
               status: "pending",
               isolation,
+              ...(origin ? { origin } : {}),
               createdAt: now,
               updatedAt: now,
             });
@@ -356,7 +374,7 @@ export function createCommands(
         unavailable: unavailable ?? null,
         timeoutSeconds: seconds ?? null,
         runs: runs
-          .map((run) =>
+          .map(({ origin: _, ...run }) =>
             run.status === "pending" && run.createdAt < old ? { ...run, status: "expired" as const } : run,
           )
           .reverse(),
