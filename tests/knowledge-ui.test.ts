@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
-import type { Page } from "../plugins/memory/claims.ts";
+import type { Memory, Page } from "../plugins/memory/claims.ts";
+import { createCleanup, type DerivedItem, PLAN_LIFETIME, type Trace } from "../plugins/memory/cleanup.ts";
 import { PAGE } from "../plugins/memory/page.ts";
 import type {
   Capture,
@@ -101,10 +102,11 @@ class Element {
 }
 
 const settle = () => setTimeout(5);
-const refuse = (error: string, status: number, more: object = {}) =>
-  Response.json({ error, ...more }, { status });
+const refuse = (error: string, status: number) => Response.json({ error }, { status });
 
-/** A memory plugin that keeps everything in this process. */
+type Serve = () => Response | Promise<Response>;
+
+/** A memory plugin that keeps everything in this process. Its plans to forget are made by the real code. */
 function memory() {
   let version = 0;
   const page = (file: Page["file"], text: string): Page => ({ file, text, digest: `v${++version}` });
@@ -119,14 +121,52 @@ function memory() {
     } as Capture,
     pages: [page("USER.md", "# Ada\n"), page("MEMORY.md", "- Likes tea\n")],
     facts: [{ id: "f1", text: "Likes tea" }] as ShownFact[],
+    /** Made from the same message as every fact. Undefined when nobody can look. */
+    entries: [] as DerivedItem[] | undefined,
+    traces: [] as Trace[],
+    /** Forgetting fails after this many facts. */
+    failsAfter: undefined as number | undefined,
     /** Answers instead of the plugin, once per path. An Error is a lost connection. */
-    instead: new Map<string, (serve: () => Response) => Response | Error | Promise<Response>>(),
+    instead: new Map<string, (serve: Serve) => Response | Error | Promise<Response | Error>>(),
     requests: [] as { method: string; path: string; body?: Record<string, unknown> }[],
   };
+  const cleanup = createCleanup({
+    memory: {
+      all: async () =>
+        state.facts.map(({ id, text }) => ({ id, text, status: "active", evidence: ["1"] }) as Memory),
+      forget: async (ids) => {
+        const gone = ids.slice(0, state.failsAfter);
+        state.facts = state.facts.filter(({ id }) => !gone.includes(id));
+        if (state.failsAfter !== undefined) throw new Error("Could not write");
+      },
+    },
+    present: async (facts) => facts.map(({ id, text }) => ({ id, text })),
+    origins: async () =>
+      new Map([["chat-1", { label: "From the main chat", href: "/#thread/main/message/1" }]]),
+    derived: {
+      find: async () => {
+        if (!state.entries) throw new Error("Could not look");
+        return { items: state.entries, digest: JSON.stringify(state.entries), traces: state.traces };
+      },
+      remove: async (_evidence, digest) => {
+        if (JSON.stringify(state.entries) !== digest) return undefined;
+        const ids = (state.entries ?? []).map(({ id }) => id);
+        state.entries = [];
+        return ids;
+      },
+    },
+    changed() {},
+    remains: "Backups stay as they are.",
+    log() {},
+  });
   const write = (file: string, text: string) => {
     state.pages = state.pages.map((old) => (old.file === file ? page(old.file, text) : old));
   };
-  const serve = (method: string, path: string, body: Record<string, unknown> = {}): Response => {
+  const serve = (
+    method: string,
+    path: string,
+    body: Record<string, unknown> = {},
+  ): Response | Promise<Response> => {
     switch (`${method} ${path.split("?")[0]}`) {
       case "GET /memory/status":
         return Response.json(state.status);
@@ -151,11 +191,11 @@ function memory() {
       case "POST /knowledge/correct":
         state.facts = [{ id: "f2", text: body.text as string }];
         return Response.json({ stored: state.facts });
-      case "POST /knowledge/forget":
-        if (body.confirm !== true)
-          return refuse("Confirm first.", 409, { remains: "Backups stay as they are." });
-        state.facts = state.facts.filter(({ id }) => !(body.ids as string[]).includes(id));
-        return Response.json({ remains: "Backups stay as they are." });
+      case "POST /knowledge/forget/plan":
+        return cleanup.plan(body.ids as string[]).then((done) => Response.json(done.body, done));
+      case "POST /knowledge/forget/confirm":
+        if (body.confirm !== true) return refuse("Confirm first.", 409);
+        return cleanup.confirm(body.plan as string).then((done) => Response.json(done.body, done));
       default:
         return refuse("Not found", 404);
     }
@@ -243,6 +283,33 @@ async function open(api: Api) {
     button,
     press,
     file,
+    /** The dialog that shows what would be forgotten. */
+    plan: {
+      open: () => part("forgetting").open,
+      text: () => part("plan").textContent,
+      links: () =>
+        part("plan")
+          .all()
+          .flatMap(({ tag, href }) => (tag === "a" ? [href] : [])),
+      buttons: () =>
+        part("plan")
+          .visible()
+          .flatMap((element) => (element.tag === "button" ? [element.textContent] : [])),
+      press: (label: string) => press(button(part("plan"), label)),
+      box: () =>
+        part("plan")
+          .all()
+          .find(({ type }) => type === "checkbox"),
+      also(checked: boolean) {
+        const box = this.box();
+        assert.ok(box && !box.disabled, "There is no other choice");
+        box.checked = checked;
+        (box.onchange as Handler)({});
+      },
+      /** As with the Escape key. */
+      dismiss: () => part("forgetting").close(""),
+    },
+    forget: () => press(button(part("facts"), "Forget")),
     text: () => body.textContent,
     answer: async (yes: boolean) => {
       assert.ok(part("ask").open, "Nothing was asked");
@@ -438,22 +505,250 @@ test("forgetting shows its limits first, and leaves unsaved text in the files al
   const page = await open(api);
   const file = page.file("MEMORY.md");
   file.type("- mine\n");
-  const forget = () => page.press(page.button(page.part("facts"), "Forget"));
-  await forget();
-  assert.match(page.part("limits").textContent, /Backups stay as they are/);
-  assert.match(page.part("target").textContent, /Likes tea/);
-  await page.answer(false);
+  await page.forget();
+  assert.equal(page.part("planTitle").textContent, "Forget this fact?");
+  assert.match(page.plan.text(), /“Likes tea”/);
+  assert.match(page.plan.text(), /This cannot be undone/);
+  assert.match(page.plan.text(), /Backups stay as they are/);
+  assert.match(page.plan.text(), /Original message: From the main chat/);
+  assert.match(page.plan.text(), /Nothing in Feed, Ideas or Reflections cites/);
+  assert.deepEqual(page.plan.links(), ["/#thread/main/message/1"]);
+  assert.equal(page.focused.on?.textContent, "Keep it");
+  await page.plan.press("Keep it");
+  assert.equal(page.plan.open(), false);
+  assert.equal(page.plan.text(), "");
   assert.equal(api.facts.length, 1);
-  assert.ok(api.posts("/knowledge/forget").every(({ body }) => body!.confirm === undefined));
+  assert.deepEqual(api.posts("/knowledge/forget/plan")[0]!.body, { ids: ["f1"] });
+  assert.deepEqual(api.posts("/knowledge/forget/confirm"), []);
 
   api.write("MEMORY.md", "");
-  await forget();
-  await page.answer(true);
-  assert.deepEqual(api.posts("/knowledge/forget").at(-1)!.body, { ids: ["f1"], confirm: true });
+  await page.forget();
+  await page.plan.press("Forget");
+  const [confirmed, ...more] = api.posts("/knowledge/forget/confirm");
+  assert.equal(confirmed!.body!.confirm, true);
+  assert.deepEqual(more, []);
+  assert.deepEqual(api.facts, []);
+  assert.equal(page.plan.open(), false);
   assert.match(page.part("note").textContent, /Forgotten\. Backups/);
+  assert.match(page.part("none").textContent, /doesn’t know anything yet/);
   assert.equal(file.field.value, "- mine\n");
   assert.equal(file.shows("Replace it with mine"), true);
   assert.equal(page.file("USER.md").field.value, "# Ada\n");
+});
+
+const FEED: DerivedItem = { id: "e1", kind: "feed", title: "<b>Tea</b> this week", href: "/desk#feed" };
+const IDEA: DerivedItem = { id: "e2", kind: "idea", title: "Visit a tea shop", href: "/desk#ideas" };
+
+test("entries from the same message are listed, and go only by a choice of their own", async () => {
+  const api = memory();
+  api.entries = [FEED, IDEA];
+  const page = await open(api);
+  await page.forget();
+  assert.match(page.plan.text(), /Feed: <b>Tea<\/b> this week/);
+  assert.match(page.plan.text(), /Idea: Visit a tea shop/);
+  assert.match(page.plan.text(), /Only these facts are removed/);
+  assert.deepEqual(page.plan.buttons(), ["Keep it", "Forget"]);
+  // Changing one's mind sends nothing.
+  page.plan.also(true);
+  assert.deepEqual(page.plan.buttons(), ["Keep it", "Forget and remove 2 entries"]);
+  assert.match(page.plan.text(), /so are the listed entries/);
+  page.plan.also(false);
+  assert.match(page.plan.text(), /Only these facts are removed/);
+  assert.deepEqual(api.posts("/knowledge/forget/confirm"), []);
+  await page.plan.press("Forget");
+  assert.deepEqual([api.facts.length, api.entries.length], [0, 2]);
+  assert.match(page.part("note").textContent, /^Forgotten\. /);
+
+  api.facts = [{ id: "f2", text: "Likes tea" }];
+  await (page.part("search").onsubmit as Handler)({ preventDefault() {} });
+  await page.forget();
+  assert.ok(!page.plan.box()!.checked, "the wider choice is never made beforehand");
+  page.plan.also(true);
+  await page.plan.press("Forget and remove 2 entries");
+  assert.deepEqual([api.facts.length, api.entries.length], [0, 0]);
+  assert.match(
+    page.part("note").textContent,
+    /^Forgotten, and 2 entries removed\. The original chat messages/,
+  );
+});
+
+test("a plan that no longer fits removes nothing, and a new one waits for the owner", async () => {
+  const api = memory();
+  api.entries = [FEED];
+  const page = await open(api);
+  await page.forget();
+  page.plan.also(true);
+  api.entries = [FEED, IDEA];
+  await page.plan.press("Forget and remove 1 entry");
+  assert.match(page.plan.text(), /nothing was removed\. Make a new plan/);
+  assert.deepEqual([api.facts.length, api.entries.length], [1, 2]);
+  assert.deepEqual(page.plan.buttons(), ["Close", "Look again"]);
+  assert.equal(page.plan.box()!.disabled, true);
+  await settle();
+  assert.equal(api.posts("/knowledge/forget/plan").length, 1);
+  assert.equal(api.posts("/knowledge/forget/confirm").length, 1);
+
+  await page.plan.press("Look again");
+  assert.match(page.plan.text(), /Visit a tea shop/);
+  assert.ok(!page.plan.box()!.checked);
+  assert.deepEqual(page.plan.buttons(), ["Keep it", "Forget"]);
+  assert.equal(api.posts("/knowledge/forget/confirm").length, 1);
+});
+
+test("an expired plan removes nothing", async (t) => {
+  let now = Date.parse("2026-12-01T10:00:00Z");
+  t.mock.method(Date, "now", () => now);
+  const api = memory();
+  const page = await open(api);
+  await page.forget();
+  assert.match(page.plan.text(), /This plan is good until/);
+  now += PLAN_LIFETIME;
+  await page.plan.press("Forget");
+  assert.match(page.plan.text(), /This plan has expired/);
+  assert.equal(api.facts.length, 1);
+  assert.equal(api.posts("/knowledge/forget/plan").length, 1);
+  await page.plan.press("Look again");
+  await page.plan.press("Forget");
+  assert.deepEqual(api.facts, []);
+});
+
+test("after a lost answer only the same plan can be asked about, and it is not carried out twice", async () => {
+  const api = memory();
+  api.entries = [FEED];
+  const page = await open(api);
+  await page.forget();
+  api.instead.set("POST /knowledge/forget/confirm", async (serve) => {
+    await serve();
+    return new Error("offline");
+  });
+  await page.plan.press("Forget");
+  assert.match(page.plan.text(), /it is not known whether anything was removed/);
+  assert.deepEqual(page.plan.buttons(), ["Close", "Ask again"]);
+  assert.equal(page.plan.box()!.disabled, true);
+  // A gateway that gives up in between has not answered for Zorro either.
+  api.instead.set("POST /knowledge/forget/confirm", () => new Response("Bad gateway", { status: 502 }));
+  await page.plan.press("Ask again");
+  assert.deepEqual(page.plan.buttons(), ["Close", "Ask again"]);
+
+  api.facts = [{ id: "f3", text: "Learned meanwhile" }];
+  await page.plan.press("Ask again");
+  const plans = api.posts("/knowledge/forget/confirm").map(({ body }) => body!.plan);
+  assert.equal(plans.length, 3);
+  assert.equal(new Set(plans).size, 1);
+  assert.equal(page.plan.open(), false);
+  assert.match(page.part("note").textContent, /^Forgotten\./);
+  assert.deepEqual(
+    api.facts.map(({ id }) => id),
+    ["f3"],
+  );
+});
+
+test("a forgetting cut short shows what is gone and what is left", async () => {
+  const api = memory();
+  api.facts = [
+    { id: "f1", text: "Likes tea" },
+    { id: "f2", text: "Likes tea" },
+  ];
+  api.entries = [FEED];
+  api.failsAfter = 1;
+  const page = await open(api);
+  await page.forget();
+  assert.equal(page.part("planTitle").textContent, "Forget these 2 facts?");
+  assert.match(page.plan.text(), /The same words, written down again/);
+  page.plan.also(true);
+  await page.plan.press("Forget and remove 1 entry");
+  assert.match(page.plan.text(), /Forgotten “Likes tea” Entries removed Feed: .* Not forgotten “Likes tea”/);
+  assert.match(page.plan.text(), /Not everything was forgotten/);
+  assert.doesNotMatch(page.part("note").textContent, /Forgotten/);
+  assert.deepEqual(page.plan.buttons(), ["Close", "Look again"]);
+
+  // The next plan is for the rest. When only the end of it fails, nothing is left to plan for.
+  await page.plan.press("Look again");
+  assert.deepEqual(api.posts("/knowledge/forget/plan").at(-1)!.body, { ids: ["f2"] });
+  await page.plan.press("Forget");
+  assert.match(page.plan.text(), /The facts are gone from memory, but something went wrong/);
+  assert.deepEqual(page.plan.buttons(), ["Close"]);
+});
+
+test("without a look at entries only facts are offered, and without memory nothing is", async () => {
+  const api = memory();
+  api.entries = undefined;
+  const page = await open(api);
+  await page.forget();
+  assert.match(page.plan.text(), /could not look for entries/);
+  assert.equal(page.plan.box(), undefined);
+  await page.plan.press("Keep it");
+
+  const offline = "Long-term memory is offline. Nothing was changed.";
+  api.instead.set("POST /knowledge/forget/plan", () => refuse(offline, 503));
+  await page.forget();
+  assert.equal(page.plan.open(), false);
+  assert.equal(page.part("note").textContent, offline);
+  assert.equal(page.part("note").className, "bad");
+  assert.equal(page.button(page.part("facts"), "Forget").disabled, false);
+  assert.deepEqual(api.posts("/knowledge/forget/confirm"), []);
+});
+
+test("choosing other facts makes another plan, and one that fails leaves the first as it was", async () => {
+  const api = memory();
+  api.facts.push({ id: "f2", text: "Liked coffee" });
+  api.traces = [{ kind: "fact", id: "f2", title: "An earlier version, kept as history" }];
+  const page = await open(api);
+  await page.press(page.button(page.part("facts").nodes[0] as Element, "Forget"));
+  api.instead.set("POST /knowledge/forget/plan", () => refuse("Broken", 502));
+  await page.plan.press("Forget it too");
+  assert.match(page.plan.text(), /Broken/);
+  assert.deepEqual(page.plan.buttons(), ["Forget it too", "Keep it", "Forget"]);
+
+  api.traces = [];
+  await page.plan.press("Forget it too");
+  assert.deepEqual(api.posts("/knowledge/forget/plan").at(-1)!.body, { ids: ["f1", "f2"] });
+  assert.match(page.plan.text(), /“Likes tea”.*“Liked coffee”/);
+  assert.deepEqual(page.plan.buttons(), ["Leave out", "Leave out", "Keep them", "Forget"]);
+  await page.plan.press("Leave out");
+  assert.deepEqual(api.posts("/knowledge/forget/plan").at(-1)!.body, { ids: ["f2"] });
+  assert.doesNotMatch(page.plan.text(), /Likes tea/);
+  assert.deepEqual(api.posts("/knowledge/forget/confirm"), []);
+  await page.plan.press("Forget");
+  assert.deepEqual(
+    api.facts.map(({ id }) => id),
+    ["f1"],
+  );
+});
+
+test("what comes after the dialog was closed is told on the page, and opens nothing", async () => {
+  const api = memory();
+  const page = await open(api);
+  const hold = (path: string) => {
+    const gate = Promise.withResolvers<void>();
+    api.instead.set(`POST ${path}`, async (serve) => {
+      await gate.promise;
+      return serve();
+    });
+    return async () => {
+      gate.resolve();
+      await settle();
+    };
+  };
+  await page.forget();
+  let release = hold("/knowledge/forget/confirm");
+  api.failsAfter = 0;
+  await page.plan.press("Forget");
+  const box = page.button(page.part("plan"), "Forget");
+  assert.equal(box.disabled, true, "it is sent once");
+  page.plan.dismiss();
+  await release();
+  assert.equal(page.plan.open(), false);
+  assert.match(page.part("note").textContent, /Not everything was forgotten/);
+
+  api.traces = [{ kind: "fact", id: "f1", title: "The version that replaced it" }];
+  await page.forget();
+  release = hold("/knowledge/forget/plan");
+  await page.plan.press("Forget it too");
+  page.plan.dismiss();
+  await release();
+  assert.equal(page.plan.open(), false);
+  assert.equal(page.plan.text(), "");
 });
 
 test("a correction is confirmed before it is sent", async () => {

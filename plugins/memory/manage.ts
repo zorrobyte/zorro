@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import type { PluginParts } from "../../src/plugin.ts";
 import type { Memory } from "./claims.ts";
+import { createCleanup, type Derived } from "./cleanup.ts";
 import type { NativeMemory } from "./native.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
 import { similar, statementKey } from "./runtime-statements.ts";
@@ -20,6 +21,7 @@ const MAX_BODY = 16 * 1024;
 const LISTED = { tokens: 4_000, limit: 100 };
 const ID = /^[\w:.-]{1,200}$/;
 const REQUEST_ID = /^[\w-]{8,64}$/;
+const PLAN = /^[0-9a-f-]{36}$/;
 
 const PRIVATE = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 export const json = (value: unknown, status = 200) => Response.json(value, { status, headers: PRIVATE });
@@ -61,6 +63,17 @@ export async function readBody(
   return undefined;
 }
 
+/** The facts a request is about, each once. */
+function chosenIds(body: Record<string, unknown> | undefined): string[] | undefined {
+  const given = body?.ids;
+  return Array.isArray(given) &&
+    given.length > 0 &&
+    given.length <= 100 &&
+    given.every((id): id is string => typeof id === "string" && ID.test(id))
+    ? [...new Set(given)]
+    : undefined;
+}
+
 /** Runs an action while the memory files are open. Its errors can quote facts, so they stay out of the log. */
 export const whileOpen =
   (memory: NativeMemory, log: (message: string) => void, action: (request: Request) => Promise<Response>) =>
@@ -81,9 +94,11 @@ export function knowledgeRoutes(options: {
   changed: () => void;
   /** Where in the chats these documents come from, as far as that is known. */
   origins: (documentIds: string[]) => Promise<ReadonlyMap<string, ChatOrigin>>;
+  /** What was made from the same messages. Without it, a plan to forget offers the facts alone. */
+  derived?: Derived;
   log: (message: string) => void;
 }): NonNullable<PluginParts["routes"]> {
-  const { memory, owner, changed, origins, log } = options;
+  const { memory, owner, changed, origins, derived, log } = options;
   const online = (action: (request: Request) => Promise<Response>) => whileOpen(memory, log, action);
 
   const present = async (facts: Memory[]): Promise<ShownFact[]> => {
@@ -94,6 +109,16 @@ export function knowledgeRoutes(options: {
     });
     return facts.map((fact) => shown(fact, known));
   };
+
+  const cleanup = createCleanup({
+    memory,
+    present,
+    origins,
+    ...(derived ? { derived } : {}),
+    changed,
+    remains: REMAINS,
+    log,
+  });
 
   const wording = (body: Record<string, unknown> | undefined) => {
     const text = typeof body?.text === "string" ? body.text.trim() : "";
@@ -219,15 +244,8 @@ export function knowledgeRoutes(options: {
 
     "POST /knowledge/forget": online(async (request) => {
       const body = await readBody(request);
-      const given = body?.ids;
-      if (
-        !Array.isArray(given) ||
-        !given.length ||
-        given.length > 100 ||
-        !given.every((id): id is string => typeof id === "string" && ID.test(id))
-      )
-        return refuse("Choose the facts to forget.");
-      const ids = [...new Set(given)];
+      const ids = chosenIds(body);
+      if (!ids) return refuse("Choose the facts to forget.");
       if (body?.confirm !== true)
         return json({ error: "Confirm that these facts should be forgotten.", ids, remains: REMAINS }, 409);
       try {
@@ -236,6 +254,23 @@ export function knowledgeRoutes(options: {
         changed();
       }
       return json({ forgotten: ids, remains: REMAINS });
+    }),
+
+    // The same in two steps, where the owner first sees all that would go and what stays. Planning changes nothing.
+    "POST /knowledge/forget/plan": online(async (request) => {
+      const ids = chosenIds(await readBody(request));
+      if (!ids) return refuse("Choose the facts to forget.");
+      const { status, body } = await cleanup.plan(ids);
+      return json(body, status);
+    }),
+
+    "POST /knowledge/forget/confirm": online(async (request) => {
+      const input = await readBody(request);
+      const plan = input?.plan;
+      if (typeof plan !== "string" || !PLAN.test(plan)) return refuse("Choose the plan to carry out.");
+      if (input?.confirm !== true) return refuse("Confirm that this plan should be carried out.", 409);
+      const { status, body } = await cleanup.confirm(plan);
+      return json(body, status);
     }),
   };
 }

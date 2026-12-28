@@ -1,6 +1,13 @@
 /** The /knowledge page: one self-contained document. */
 import { createHash } from "node:crypto";
-import { CONTROLS_HTML, CONTROLS_SCRIPT, CONTROLS_STYLE } from "./memory-ui.ts";
+import {
+  CONTROLS_HTML,
+  CONTROLS_SCRIPT,
+  CONTROLS_STYLE,
+  FORGET_HTML,
+  FORGET_SCRIPT,
+  FORGET_STYLE,
+} from "./memory-ui.ts";
 
 const STYLE = `
   :root { color-scheme: light dark; --bg: light-dark(#fbfaf8, #161514); --fg: light-dark(#1d1b19, #ece8e3);
@@ -29,7 +36,7 @@ const STYLE = `
   dialog { width: min(440px, calc(100vw - 32px)); color: var(--fg); background: var(--bg); border: 1px solid var(--line);
     border-radius: 16px; padding: 20px; overflow-wrap: anywhere; } dialog::backdrop { background: rgb(0 0 0 / .4); }
   dialog form { margin: 0; } dialog p { margin: 0; } dialog .row { justify-content: flex-end; }
-${CONTROLS_STYLE}`;
+${CONTROLS_STYLE}${FORGET_STYLE}`;
 
 // The script must not contain backslashes, backticks or a dollar sign before a brace.
 const FACTS_SCRIPT = `
@@ -56,7 +63,8 @@ const FACTS_SCRIPT = `
       throw new Error("Couldn’t reach Zorro. Try again.");
     }
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw Object.assign(new Error(data.error || "Something went wrong."), { data });
+    if (!response.ok)
+      throw Object.assign(new Error(data.error || "Something went wrong."), { data, status: response.status });
     return data;
   }
   // One action at a time per button, which is off while it runs.
@@ -85,15 +93,6 @@ const FACTS_SCRIPT = `
   $("askForm").onsubmit = (event) => { event.preventDefault(); $("ask").close("ok"); };
   $("no").onclick = () => $("ask").close("");
 
-  // Nothing is forgotten without a confirmation. The answer says what forgetting would not reach.
-  async function limitsOf(id) {
-    try {
-      return (await call("/knowledge/forget", { ids: [id] })).remains;
-    } catch (error) {
-      if (error.data?.remains) return error.data.remains;
-      throw error;
-    }
-  }
   const local = (href) => new URL(href, location.origin).origin === location.origin;
 
   function row(fact) {
@@ -140,14 +139,7 @@ const FACTS_SCRIPT = `
       item.replaceChildren(form);
       field.focus();
     };
-    forget.onclick = run(async () => {
-      const limits = await limitsOf(fact.id);
-      if (!(await ask({ title: "Forget this fact?", text: "“" + fact.text + "”", limits, ok: "Forget", no: "Keep it" }))) return;
-      const { remains } = await call("/knowledge/forget", { ids: [fact.id], confirm: true });
-      refreshMemory();
-      await load();
-      note("Forgotten. " + remains);
-    });
+    forget.onclick = run(async () => { note(""); await planForget([fact.id]); });
     return item;
   }
 
@@ -177,7 +169,7 @@ const FACTS_SCRIPT = `
   });
   run(load)();
 `;
-const SCRIPT = FACTS_SCRIPT + CONTROLS_SCRIPT;
+const SCRIPT = FACTS_SCRIPT + CONTROLS_SCRIPT + FORGET_SCRIPT;
 
 export const PAGE = `<!doctype html>
 <html lang="en">
@@ -211,7 +203,7 @@ export const PAGE = `<!doctype html>
     <p id="limits" class="dim"></p>
     <div class="row"><button id="no" type="button"></button><button id="yes" class="main"></button></div>
   </form>
-</dialog>
+</dialog>${FORGET_HTML}
 <script>${SCRIPT}</script>
 </html>`;
 

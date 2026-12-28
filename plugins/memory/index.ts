@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { type Plugin, say } from "../../src/plugin.ts";
+import { derivedFrom } from "./cleanup-derived.ts";
 import { createConsent, settle } from "./consent.ts";
 import { createEmbeddings } from "./embeddings.ts";
 import { createLearner, ownerMessage, removedFrom, spoken } from "./learn.ts";
@@ -310,6 +311,7 @@ const plugin: Plugin = (zorro, options) => {
         owner,
         changed: recalled.clear,
         origins: (documentIds) => chatOrigins(zorro, documentIds),
+        derived: derivedFrom(zorro),
         log,
       }),
       ...memoryRoutes(memory, log),

@@ -1,4 +1,7 @@
-/** The part of /knowledge about memory as a whole: pausing what it learns, and editing its two standing files. */
+/**
+ * Two parts of /knowledge: memory as a whole, which is pausing what it learns and editing its two standing files, and
+ * the dialog that forgets facts by a plan the owner sees first.
+ */
 
 export const CONTROLS_STYLE = `
   section { margin: 16px 0 24px; } section > p, details p { margin: 8px 0; overflow-wrap: anywhere; }
@@ -224,4 +227,165 @@ export const CONTROLS_SCRIPT = `
     if ($("text").value.trim() || [...editors.values()].some(({ dirty }) => dirty())) event.preventDefault();
   });
   refreshMemory();
+`;
+
+export const FORGET_STYLE = `
+  #forgetting { width: min(560px, calc(100vw - 32px)); } h3 { font-size: 15px; margin: 16px 0 0; }
+  #plan p { margin: 8px 0; } #plan .list p { margin: 0; }
+  .check { display: flex; align-items: center; gap: 12px; min-height: 44px; font-weight: 600; cursor: pointer; }
+  .check input { flex: none; width: 20px; min-height: 20px; margin: 0; }
+`;
+
+export const FORGET_HTML = `
+<dialog id="forgetting" aria-labelledby="planTitle">
+  <h2 id="planTitle"></h2>
+  <div id="plan"></div>
+</dialog>`;
+
+// Joined to the script of the page as well.
+export const FORGET_SCRIPT = `
+  const ENTRIES = { feed: "Feed", briefing: "Briefing", idea: "Idea", reflection: "Reflection" };
+  const TRACES = {
+    message: "Original message", fact: "Another fact", skill: "Skill", "old-note": "Older note",
+    "started-idea": "Idea already started", commitment: "Commitment", "old-memory": "Earlier memory",
+  };
+  const line = (text, className = "") => el("p", { textContent: text, className });
+  const quoted = ({ text }) => line("“" + text + "”");
+  const entriesIn = (list) => list.length + (list.length === 1 ? " entry" : " entries");
+  const group = (title, items) => items.length
+    ? [el("h3", { textContent: title }), el("ul", { className: "list" }, ...items)] : [];
+  const linked = (label, { title, href }, ...more) => el("li", {}, line(label + ": " + title),
+    ...(href && local(href) ? [el("a", { href, textContent: "Open" })] : []), ...more);
+  const entryRow = (entry) => linked(ENTRIES[entry.kind] ?? entry.kind, entry);
+
+  // "looks" drops the answer to an earlier look, and "showing" is the plan in the open dialog.
+  let looks = 0, showing;
+  $("forgetting").onclose = () => {
+    looks++;
+    showing = undefined;
+    $("plan").replaceChildren();
+  };
+
+  /** Asks what would go and shows it. Only the owner starts this, and it changes nothing. */
+  async function planForget(ids) {
+    const mine = ++looks;
+    const plan = await call("/knowledge/forget/plan", { ids });
+    if (mine === looks) showPlan(ids, plan);
+  }
+
+  function showPlan(ids, plan) {
+    const me = showing = {};
+    const { checked, items, option } = plan.derived;
+    const facts = [...plan.facts, ...plan.repeats];
+    // "unanswered" is a confirmation whose answer was lost, and "over" a plan that cannot be confirmed any more.
+    let busy = false, unanswered = false, over = false, next = ids;
+
+    const said = line("");
+    said.setAttribute("role", "status");
+    const say = teller(said);
+    const effect = line(""), remains = line("", "dim");
+    const also = el("input", { type: "checkbox" });
+    const yes = el("button", { type: "button", className: "main" });
+    const again = el("button", { type: "button", textContent: "Look again" });
+    const close = el("button", { type: "button" });
+    const changes = [];
+
+    const draw = () => {
+      const choice = also.checked ? option : plan;
+      effect.textContent = choice.effect;
+      remains.textContent = choice.remains;
+      yes.textContent = unanswered ? "Ask again" : "Forget" + (also.checked ? " and remove " + entriesIn(items) : "");
+      close.textContent = unanswered || over ? "Close" : facts.length === 1 ? "Keep it" : "Keep them";
+      yes.hidden = over;
+      again.hidden = !over || !next.length;
+      yes.disabled = again.disabled = busy;
+      for (const control of [also, ...changes]) control.disabled = busy || unanswered || over;
+    };
+    const act = (task) => async () => {
+      if (busy) return;
+      busy = true;
+      draw();
+      try { await task(); } catch (error) { say(error.message, true); }
+      busy = false;
+      draw();
+    };
+    /** Another choice of facts is another plan, which is shown and confirmed anew. */
+    const change = (label, name, chosen) => {
+      const button = el("button", { type: "button", textContent: label });
+      button.setAttribute("aria-label", label + ": " + name);
+      button.onclick = act(() => planForget(chosen));
+      changes.push(button);
+      return button;
+    };
+
+    const body = el("div", {},
+      ...group("Facts to forget", [
+        ...plan.facts.map((fact) => el("li", {}, quoted(fact), ...(ids.length > 1
+          ? [change("Leave out", fact.text, ids.filter((id) => id !== fact.id))] : []))),
+        ...plan.repeats.map((fact) => el("li", {}, quoted(fact), line("The same words, written down again", "dim"))),
+      ]),
+      ...group("Made from the same messages", items.map(entryRow)),
+      ...(option ? [el("label", { className: "check" }, also, "Also remove " + entriesIn(items) + " listed here")]
+        : [line(checked ? "Nothing in Feed, Ideas or Reflections cites the same messages."
+          : "Zorro could not look for entries made from the same messages, so only the facts can be forgotten now.", "dim")]),
+      line("This cannot be undone.", "bad"), effect,
+      ...group("What stays", plan.reachable.map((trace) => linked(TRACES[trace.kind] ?? trace.kind, trace,
+        ...(trace.id ? [change("Forget it too", trace.title, [...ids, trace.id])] : [])))),
+      ...(plan.moreReachable ? [line("And " + plan.moreReachable + " more.", "dim")] : []),
+      remains, ...plan.limits.map((text) => line(text, "dim")),
+      line("Nothing is removed until you confirm. This plan is good until " + when(plan.expiresAt) + ".", "dim"));
+
+    /** What a forgetting cut short did and did not do, as far as Zorro could tell. */
+    const outcome = ({ forgotten = [], left, derivedRemoved }) => {
+      const named = (list) => facts.filter(({ id }) => list.includes(id)).map((fact) => el("li", {}, quoted(fact)));
+      return [
+        ...group("Forgotten", named(forgotten)),
+        ...group("Entries removed", items.filter(({ id }) => derivedRemoved.includes(id)).map(entryRow)),
+        ...(left ? group("Not forgotten", named(left)) : [line("Which facts are gone could not be read.")]),
+        remains,
+      ];
+    };
+
+    also.onchange = draw;
+    close.onclick = () => $("forgetting").close("");
+    again.onclick = act(() => planForget(next));
+    yes.onclick = act(async () => {
+      const { plan: key } = also.checked ? option : plan;
+      say("Forgetting…");
+      let result, failure;
+      try { result = await call("/knowledge/forget/confirm", { plan: key, confirm: true }); } catch (error) { failure = error; }
+      // Also after a failure, which can come when some of it is done.
+      refreshMemory();
+      await load().catch(() => {});
+      if (result?.forgotten) {
+        if (showing === me) $("forgetting").close("");
+        const removed = result.derivedRemoved;
+        note("Forgotten" + (removed.length ? ", and " + entriesIn(removed) + " removed" : "") + ". " + result.remains);
+        return;
+      }
+      // Without words of Zorro's own, such as from a gateway in between, it is no answer.
+      const data = failure?.data?.error ? failure.data : undefined;
+      if (!data) {
+        unanswered = true;
+        say("No answer came back, so it is not known whether anything was removed. You can ask again: this plan is never carried out twice.", true);
+      } else {
+        let text = failure.message;
+        if (failure.status === 410 && unanswered) text += " What the first try did is not known. Look again to see what is there.";
+        over = true;
+        if (data.derivedRemoved) {
+          body.replaceChildren(...outcome(data));
+          next = data.left ?? ids;
+          if (!next.length) text = "The facts are gone from memory, but something went wrong after that. Check the memory files on this page.";
+        }
+        say(text, true);
+      }
+      if (showing !== me) note(said.textContent, true);
+    });
+
+    draw();
+    $("planTitle").textContent = facts.length === 1 ? "Forget this fact?" : "Forget these " + facts.length + " facts?";
+    $("plan").replaceChildren(body, said, el("div", { className: "row" }, close, again, yes));
+    if (!$("forgetting").open) $("forgetting").showModal();
+    close.focus();
+  }
 `;
