@@ -65,11 +65,43 @@ export function mayNavigate(url: string, origin: string, isMainFrame: boolean): 
   return classify(url, origin) === "app" || (!isMainFrame && /^about:(blank|srcdoc)$/.test(url));
 }
 
-/** Everything that is not listed is refused, including microphone, camera, screen, location and devices. */
+/**
+ * Everything that is not listed is refused, including camera, screen, location and devices.
+ * "media" is refused here too: only microphone.ts can make an exception, and only for sound.
+ */
 export function permissionRule(permission: string): "allow" | "ask" | "deny" {
   if (permission === "notifications") return "ask";
   // Writing text after a click on "Copy". Reading the clipboard is refused.
   return permission === "clipboard-sanitized-write" ? "allow" : "deny";
+}
+
+/** Sound alone, for Zorro's own page and never for a frame inside it. Anything unclear is a no. */
+export function mayListen(
+  request: {
+    isMainFrame: boolean;
+    requestingUrl?: string;
+    securityOrigin?: string;
+    mediaTypes?: readonly (string | undefined)[];
+  },
+  origin: string,
+): boolean {
+  const { isMainFrame, requestingUrl = "", securityOrigin, mediaTypes = [] } = request;
+  return (
+    isMainFrame &&
+    mediaTypes.length > 0 &&
+    mediaTypes.every((type) => type === "audio") &&
+    classify(requestingUrl, origin) === "app" &&
+    (securityOrigin === undefined || sameOrigin(securityOrigin, origin))
+  );
+}
+
+export type SystemAccess = "allowed" | "ask" | "blocked";
+
+/** Reads the system's privacy status. Only macOS can ask the owner, and Linux has no status. */
+export function systemAccess(platform: string, status: string | undefined): SystemAccess {
+  if (platform !== "darwin") return status === "denied" || status === "restricted" ? "blocked" : "allowed";
+  if (status === "granted") return "allowed";
+  return status === "not-determined" ? "ask" : "blocked";
 }
 
 /** On macOS the Dock brings a hidden window back. Elsewhere only the tray can. */

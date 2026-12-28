@@ -1,5 +1,7 @@
 # Third-party notice
 
+`npm run package:mac` makes an app that contains Electron, which is under the MIT License, and with it Chromium and other software under licenses of their own. The app holds this notice and the license texts that come with Electron, in `Contents/Resources/licenses`.
+
 Parts of this app are adapted from the Friday desktop shell (`@friday/desktop` 0.1.0) by Ross Fisher, under the MIT License. The files concerned say so at the top:
 
 `src/policy.ts`, `src/guard.ts`, `src/window-state.ts`, `src/settings.ts`, `src/menus.ts`, `src/icon.ts`, `src/window.ts`, `src/shell.ts` and `tests/window-state.test.ts`.

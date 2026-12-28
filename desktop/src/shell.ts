@@ -9,18 +9,26 @@ import {
   nativeImage,
   powerSaveBlocker,
   shell,
+  systemPreferences,
   Tray,
 } from "electron";
 import { COMMANDS, type Command, type CommandId, callScript } from "./commands.ts";
-import { guardPage, guardSession } from "./guard.ts";
+import { type Consent, guardPage, guardSession } from "./guard.ts";
 import { drawMark } from "./icon.ts";
 import { appMenu, type MenuActions, type MenuState, SHOW_HIDE_KEYS, type Toggle, trayMenu } from "./menus.ts";
+import { Microphone } from "./microphone.ts";
 import { noticePage } from "./notice.ts";
-import { classify, hidesOnClose } from "./policy.ts";
+import { classify, hidesOnClose, type SystemAccess, systemAccess } from "./policy.ts";
 import type { SettingsStore } from "./settings.ts";
 import { createWindow, hideWindow, revealWindow } from "./window.ts";
 
 const MAC = process.platform === "darwin";
+
+function microphoneAccess(): SystemAccess {
+  // Electron has no such status on Linux.
+  const known = MAC || process.platform === "win32";
+  return systemAccess(process.platform, known ? systemPreferences.getMediaAccessStatus("microphone") : undefined);
+}
 
 function mark(pixels: number, style: "tile" | "template" = "tile", scaleFactor = 1) {
   const { data, width, height } = drawMark(pixels, style);
@@ -33,9 +41,13 @@ export class Shell {
   readonly #window: BrowserWindow;
   readonly #tray: Tray | undefined;
   readonly #actions: MenuActions;
+  readonly #microphone: Microphone;
   #quitting = false;
   #offering = false;
-  #unreachable = false;
+  /** The page is being ended to close the microphone, so it can't ask to stay. */
+  #dropping = false;
+  /** The window shows a page of its own, such as the notice, instead of Zorro. */
+  #ownPage = false;
   #awake: number | undefined;
 
   constructor(origin: string, settings: SettingsStore) {
@@ -53,6 +65,15 @@ export class Shell {
     if (MAC) app.dock?.setIcon(icon);
     this.#window = createWindow(settings.value.window, icon, (window) => settings.update({ window }));
     this.#tray = this.#createTray();
+    this.#microphone = new Microphone(this.#window.webContents, origin, {
+      chosen: () => settings.value.microphone[origin] === true,
+      focused: () => this.#window.isVisible() && this.#window.isFocused(),
+      system: microphoneAccess,
+      askSystem: () => systemPreferences.askForMediaAccess("microphone"),
+      systemChanged: () => this.#refreshMenus(),
+      dropPage: () => void this.#dropPage(),
+      now: () => performance.now(),
+    });
     this.#guard();
 
     this.#window.on("close", (event) => {
@@ -95,17 +116,17 @@ export class Shell {
       openHere: (url) => void setImmediate(() => this.#load(url)),
       offerExternal: (url) => void this.#offerExternal(url),
       loadFailed: (url, reason) => {
-        this.#unreachable = true;
+        this.#ownPage = true;
         this.#load(noticePage(url, reason));
       },
       loaded: () => {
         // "Back" should not lead to the notice.
-        if (this.#unreachable) contents.navigationHistory.clear();
-        this.#unreachable = false;
+        if (this.#ownPage) contents.navigationHistory.clear();
+        this.#ownPage = false;
       },
-      confirmLeave: () => this.#confirmLeave(),
+      confirmLeave: () => this.#dropping || this.#confirmLeave(),
     });
-    guardSession(contents.session, this.#origin, {
+    const notifications: Consent = {
       saved: () => this.#settings.value.notifications[this.#origin],
       ask: async () => {
         const allowed = await this.#confirm({
@@ -113,10 +134,22 @@ export class Shell {
           detail: `${this.#origin}\n\nYou can change this later in the Options menu.`,
           buttons: ["Allow", "Don’t Allow"],
         });
-        this.#saveNotifications(allowed);
+        this.#saveAnswer("notifications", allowed);
         return allowed;
       },
-    });
+    };
+    guardSession(contents.session, this.#origin, notifications, this.#microphone);
+  }
+
+  /** Replaces the page at once, even if Zorro does not respond, and then opens it again. */
+  async #dropPage(): Promise<void> {
+    if (this.#dropping) return;
+    const contents = this.#window.webContents;
+    const url = contents.getURL();
+    this.#dropping = this.#ownPage = true;
+    await contents.loadURL("about:blank").catch(() => {});
+    this.#dropping = false;
+    this.#load(classify(url, this.#origin) === "app" ? url : `${this.#origin}/`);
   }
 
   #load(url: string): void {
@@ -208,7 +241,8 @@ export class Shell {
   }
 
   #menuState(): MenuState {
-    const { closeToTray, keepAwake, globalShortcut: shortcut, notifications } = this.#settings.value;
+    const { closeToTray, keepAwake, globalShortcut: shortcut, notifications, microphone } = this.#settings.value;
+    const listens = microphone[this.#origin] === true;
     return {
       mac: MAC,
       visible: this.#window.isVisible() && !this.#window.isMinimized(),
@@ -216,6 +250,8 @@ export class Shell {
       keepAwake,
       globalShortcut: shortcut,
       notifications: notifications[this.#origin] === true,
+      microphone: listens,
+      microphoneBlocked: listens && microphoneAccess() === "blocked",
     };
   }
 
@@ -228,7 +264,11 @@ export class Shell {
 
   #toggle(id: Toggle): void {
     const on = !this.#menuState()[id];
-    if (id === "notifications") return this.#saveNotifications(on);
+    if (id === "notifications" || id === "microphone") {
+      this.#saveAnswer(id, on);
+      if (id === "microphone" && !on) this.#microphone.revoke();
+      return;
+    }
     this.#settings.update({ ...this.#settings.value, [id]: on });
     if (id === "keepAwake") this.#applyKeepAwake();
     if (id === "globalShortcut" && !this.#applyGlobalShortcut()) {
@@ -238,8 +278,10 @@ export class Shell {
     this.#refreshMenus();
   }
 
-  #saveNotifications(allowed: boolean): void {
-    this.#settings.update({ notifications: { ...this.#settings.value.notifications, [this.#origin]: allowed } });
+  /** For this address only. */
+  #saveAnswer(id: "notifications" | "microphone", allowed: boolean): void {
+    const { value } = this.#settings;
+    this.#settings.update({ ...value, [id]: { ...value[id], [this.#origin]: allowed } });
     this.#refreshMenus();
   }
 

@@ -3,6 +3,7 @@
  * Adapted in part from Friday's desktop shell (MIT, see NOTICE.md).
  */
 import type { Session, WebContents } from "electron";
+import type { Microphone } from "./microphone.ts";
 import { classify, mayNavigate, permissionRule, sameOrigin } from "./policy.ts";
 
 /** Chromium's code for a load that was stopped on purpose, also by this guard or a download. */
@@ -54,7 +55,12 @@ export interface Consent {
   ask(): Promise<boolean>;
 }
 
-export function guardSession(session: Session, origin: string, consent: Consent): void {
+export function guardSession(
+  session: Session,
+  origin: string,
+  consent: Consent,
+  microphone: Pick<Microphone, "allows" | "request">,
+): void {
   let asking: Promise<boolean> | undefined;
   const decide = () => {
     const saved = consent.saved();
@@ -65,13 +71,18 @@ export function guardSession(session: Session, origin: string, consent: Consent)
     });
     return asking;
   };
-  session.setPermissionRequestHandler((_contents, permission, callback, details) => {
+  session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (permission === "media") {
+      microphone.request(contents, details).then(callback, () => callback(false));
+      return;
+    }
     const rule = permissionRule(permission);
     if (rule === "deny" || !details.isMainFrame || !sameOrigin(details.requestingUrl, origin)) callback(false);
     else if (rule === "allow") callback(true);
     else decide().then(callback, () => callback(false));
   });
-  session.setPermissionCheckHandler((_contents, permission, requestingOrigin) => {
+  session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    if (permission === "media") return microphone.allows(contents, requestingOrigin, details);
     const rule = permissionRule(permission);
     if (rule === "deny" || !sameOrigin(requestingOrigin, origin)) return false;
     return rule === "allow" || consent.saved() === true;

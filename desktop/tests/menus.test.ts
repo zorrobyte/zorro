@@ -13,6 +13,8 @@ const STATE: MenuState = {
   keepAwake: false,
   globalShortcut: false,
   notifications: false,
+  microphone: false,
+  microphoneBlocked: false,
 };
 
 function recorder() {
@@ -61,10 +63,22 @@ test("options show their state, and macOS has no tray choice", () => {
   const { calls, actions } = recorder();
   const boxes = (state: MenuState) =>
     flat(appMenu(state, actions)).flatMap(({ type, checked }) => (type === "checkbox" ? [checked] : []));
-  assert.deepEqual(boxes(STATE), [true, false, false, false]);
-  assert.deepEqual(boxes({ ...STATE, mac: true, keepAwake: true }), [true, false, false]);
+  assert.deepEqual(boxes(STATE), [true, false, false, false, false]);
+  assert.deepEqual(boxes({ ...STATE, mac: true, keepAwake: true }), [true, false, false, false]);
+  assert.deepEqual(boxes({ ...STATE, microphone: true }), [true, false, false, false, true]);
   click(appMenu(STATE, actions), "Keep Computer Awake");
-  assert.deepEqual(calls, ["toggle keepAwake"]);
+  click(appMenu(STATE, actions), "Allow Microphone");
+  assert.deepEqual(calls, ["toggle keepAwake", "toggle microphone"]);
+});
+
+test("the menu says when the system blocks the microphone", () => {
+  const { actions } = recorder();
+  const notes = (state: MenuState) => flat(appMenu(state, actions)).filter(({ enabled }) => enabled === false);
+  assert.deepEqual(notes({ ...STATE, microphone: true }), []);
+  const [note, ...others] = notes({ ...STATE, microphone: true, microphoneBlocked: true });
+  assert.match(note?.label ?? "", /Microphone.*Privacy Settings/);
+  assert.equal(note?.click, undefined);
+  assert.equal(others.length, 0);
 });
 
 test("the tray shows or hides the window and can quit", () => {

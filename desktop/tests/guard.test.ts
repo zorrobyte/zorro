@@ -98,7 +98,8 @@ class FakeSession extends EventEmitter {
 
 function session(consent: Consent) {
   const fake = new FakeSession();
-  guardSession(fake as unknown as Session, ORIGIN, consent);
+  // The microphone has its own tests.
+  guardSession(fake as unknown as Session, ORIGIN, consent, { allows: () => false, request: async () => false });
   const request = (permission: string, requestingUrl = `${ORIGIN}/`, isMainFrame = true) =>
     new Promise<boolean>((resolve) => fake.request(null, permission, resolve, { isMainFrame, requestingUrl }));
   return { fake, request };

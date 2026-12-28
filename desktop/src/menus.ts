@@ -12,12 +12,15 @@ const TOGGLES = {
   keepAwake: "Keep Computer Awake",
   globalShortcut: `Show or Hide With ${SHOW_HIDE_KEYS} Anywhere`,
   notifications: "Allow Notifications",
+  microphone: "Allow Microphone",
 } as const;
 export type Toggle = keyof typeof TOGGLES;
 
 export interface MenuState extends Record<Toggle, boolean> {
   mac: boolean;
   visible: boolean;
+  /** The owner said yes here, but the system's privacy settings say no. */
+  microphoneBlocked: boolean;
 }
 
 export interface MenuActions {
@@ -46,7 +49,17 @@ export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstru
   const settings = command("settings", actions);
   const places: CommandId[] = ["chat", "goals", "feed", "ideas", "gallery", "network"];
   // macOS always keeps the app in the Dock, so the tray choice means nothing there.
-  const toggles: Toggle[] = [...(mac ? [] : (["closeToTray"] as const)), "keepAwake", "globalShortcut", "notifications"];
+  const toggles: Toggle[] = [
+    ...(mac ? [] : (["closeToTray"] as const)),
+    "keepAwake",
+    "globalShortcut",
+    "notifications",
+    "microphone",
+  ];
+  const blocked: MenuItemConstructorOptions = {
+    label: "Microphone Is Off for Zorro in the System’s Privacy Settings",
+    enabled: false,
+  };
   return [
     ...(mac
       ? [
@@ -93,7 +106,10 @@ export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstru
         { role: "toggleDevTools" },
       ],
     },
-    { label: "&Options", submenu: toggles.map((id) => toggle(id, state, actions)) },
+    {
+      label: "&Options",
+      submenu: [...toggles.map((id) => toggle(id, state, actions)), ...(state.microphoneBlocked ? [blocked] : [])],
+    },
     { role: "windowMenu" },
   ];
 }

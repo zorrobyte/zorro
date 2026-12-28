@@ -12,6 +12,7 @@ const DEFAULTS = {
   keepAwake: false,
   globalShortcut: false,
   notifications: {},
+  microphone: {},
 };
 
 function folder(t: TestContext): string {
@@ -28,6 +29,23 @@ test("everything that reaches further is off until chosen", () => {
 test("only clear answers about notifications are kept", () => {
   const notifications = { "https://a.example": true, "https://b.example": false, "https://c.example": "true" };
   assert.deepEqual(parseSettings({ notifications }).notifications, { "https://a.example": true, "https://b.example": false });
+});
+
+test("the microphone needs a clear yes, apart from notifications", (t) => {
+  for (const microphone of [true, "yes", ["https://a.example"], { "https://a.example": 1 }])
+    assert.deepEqual(parseSettings({ microphone }).microphone, {});
+  const path = join(folder(t), "settings.json");
+  // A file from before the choice existed.
+  writeFileSync(path, JSON.stringify({ keepAwake: true, notifications: { "https://a.example": true } }));
+  const store = new SettingsStore(path);
+  assert.deepEqual(store.value.microphone, {});
+  store.update({ microphone: { "https://a.example": false } });
+  const { keepAwake, notifications, microphone } = new SettingsStore(path).value;
+  assert.deepEqual({ keepAwake, notifications, microphone }, {
+    keepAwake: true,
+    notifications: { "https://a.example": true },
+    microphone: { "https://a.example": false },
+  });
 });
 
 test("a change survives a restart and leaves no draft behind", (t) => {

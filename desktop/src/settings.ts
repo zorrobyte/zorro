@@ -13,22 +13,29 @@ export interface Settings {
   keepAwake: boolean;
   globalShortcut: boolean;
   /** The answer for each origin, so another server never inherits it. */
-  notifications: Record<string, boolean>;
+  notifications: Answers;
+  /** Also for each origin. */
+  microphone: Answers;
+}
+
+type Answers = Record<string, boolean>;
+
+function parseAnswers(raw: unknown): Answers {
+  const entries = Object.entries(typeof raw === "object" && raw !== null ? raw : {});
+  return Object.fromEntries(entries.filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"));
 }
 
 /** Unknown or damaged fields fall back to their defaults. */
 export function parseSettings(raw: unknown): Settings {
   const from = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
-  const answers = typeof from.notifications === "object" && from.notifications !== null ? from.notifications : {};
   return {
     origin: typeof from.origin === "string" ? from.origin : null,
     window: parseWindowState(from.window),
     closeToTray: from.closeToTray !== false,
     keepAwake: from.keepAwake === true,
     globalShortcut: from.globalShortcut === true,
-    notifications: Object.fromEntries(
-      Object.entries(answers).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"),
-    ),
+    notifications: parseAnswers(from.notifications),
+    microphone: parseAnswers(from.microphone),
   };
 }
 

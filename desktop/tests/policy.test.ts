@@ -9,6 +9,7 @@ import {
   permissionRule,
   resolveOrigin,
   sameOrigin,
+  systemAccess,
   WEB_PREFERENCES,
 } from "../src/policy.ts";
 
@@ -89,6 +90,14 @@ test("unlisted permissions are refused", () => {
   assert.equal(permissionRule("clipboard-sanitized-write"), "allow");
   for (const name of ["media", "display-capture", "clipboard-read", "geolocation", "openExternal", "fileSystem", "hid", "new-thing"])
     assert.equal(permissionRule(name), "deny", name);
+});
+
+test("only macOS is asked, and an unclear answer there is a no", () => {
+  const read = (platform: string) =>
+    ["granted", "not-determined", "denied", "restricted", "unknown", undefined].map((status) => systemAccess(platform, status));
+  assert.deepEqual(read("darwin"), ["allowed", "ask", "blocked", "blocked", "blocked", "blocked"]);
+  assert.deepEqual(read("win32"), ["allowed", "allowed", "blocked", "blocked", "allowed", "allowed"]);
+  assert.equal(systemAccess("linux", undefined), "allowed");
 });
 
 test("the page has no Node and no bridge", () => {
