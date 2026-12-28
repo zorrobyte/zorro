@@ -48,6 +48,7 @@ export const PAGE = `<!doctype html>
       <div class="row" id="make">
         <button id="newImage" type="button" class="main">New image</button>
         <button id="newVideo" type="button" class="main">New video</button>
+        <a id="newClip" class="button" href="/clips" hidden>Make a clip</a>
         <button id="newPodcast" type="button" class="main">New podcast</button>
         <a id="manage" class="button" href="/files">Write or upload in Files</a>
         <a id="workspace" class="button" href="/workspace">Manage in Workspace</a>
@@ -76,6 +77,7 @@ export const PAGE = `<!doctype html>
       <ul id="jobList" class="jobs"></ul>
       <button id="jobsMore" type="button" hidden></button>
     </details>
+    <div id="clipNote" class="dim" role="status" hidden></div>
     <p id="problem" class="dim" hidden></p>
     <ul id="cards" class="grid"></ul>
     <p id="empty" class="dim" hidden></p>
@@ -93,6 +95,7 @@ export const PAGE = `<!doctype html>
         <button id="trash" type="button" class="bad">Move to trash</button>
       </div>
     </header>
+    <div id="clipLinks" class="dim" hidden></div>
     <div id="stage"></div>
     <div id="film" hidden>
       <button id="previous" type="button" aria-label="Previous image">‹</button>

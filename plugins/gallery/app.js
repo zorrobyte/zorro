@@ -306,6 +306,7 @@ function draw() {
   focusCard(key, pick);
   describe(items.length);
   drawRenders();
+  drawClips();
   if (current) drawFilm();
 }
 function focusCard(key, pick) {
@@ -536,6 +537,7 @@ async function openReader(place) {
       item.source === "library" ? `/files#${q(item.id)}` : `/workspace#${q(parentOf(item.path))}`;
     $("download").href = item.download;
     $("stage").className = item.kind === "images" ? "picture" : "";
+    drawClips();
     drawFilm();
     const content = await contentOf(item, control.signal);
     if (mine === reading) $("stage").replaceChildren(...content);
@@ -546,6 +548,7 @@ async function openReader(place) {
     if (found) return;
     // Without the file itself there is nothing to act on.
     current = undefined;
+    drawClips();
     $("title").textContent = "Not available";
     $("meta").textContent = "";
     $("actions").hidden = $("film").hidden = true;
@@ -900,6 +903,69 @@ $("makeNow").onclick = async () => {
   if (!$("composer").hidden) ($("makeProblem").hidden ? $("started") : $("makeNow")).focus();
 };
 
+// ---- Clips: videos put together from library images, on the page of the clips plugin ----
+
+/** What that plugin said last. `made` has the clips that it kept in the library. */
+let clips = { status: "loading", enabled: false, problem: "", made: [] };
+let clipsTurn = 0;
+async function loadClips() {
+  const turn = ++clipsTurn;
+  let next;
+  try {
+    const { enabled, problem = "", clips: all } = await read("/clips/jobs");
+    next = { status: "ready", enabled, problem, made: all.filter(({ result }) => result) };
+  } catch (error) {
+    next = error.absent
+      ? { status: "off", enabled: false, problem: "", made: [] }
+      : { ...clips, status: "failed", enabled: false, problem: error.message };
+  }
+  if (turn !== clipsTurn || JSON.stringify(next) === JSON.stringify(clips)) return;
+  clips = next;
+  drawClips();
+}
+/** Why no clip can be made. Empty when one can, or while that is not known. */
+function clipProblem() {
+  const { status, enabled, problem } = clips;
+  if (status === "off") return "Clips can’t be made here, because the clips plugin is switched off.";
+  if (status === "failed") return `Couldn’t check whether clips can be made. ${problem}`;
+  return status === "ready" && !enabled ? `Clips can’t be made right now. ${problem}`.trim() : "";
+}
+const fileLink = (item) =>
+  el("a", { href: hrefOf(item, { view: item.kind, folder: "" }), textContent: item.title });
+const listed = (nodes) => nodes.flatMap((node, index) => (index ? [", ", node] : [node]));
+/** From a clip to the files it was made from, and from an image to the clips that show it. */
+function clipLinks({ source, id, kind }) {
+  if (source !== "library") return [];
+  const { items, status } = sources.library;
+  const find = (wanted) => items.find((item) => item.id === wanted);
+  if (kind === "images") {
+    const uses = clips.made
+      .filter(({ images }) => images.includes(id))
+      .flatMap(({ result }) => find(result.id) ?? []);
+    return uses.length ? ["Used in ", ...listed(uses.map(fileLink))] : [];
+  }
+  const clip = kind === "videos" && clips.made.find(({ result }) => result.id === id);
+  if (!clip) return [];
+  const inputs = [...new Set([...clip.images, ...(clip.narration ? [clip.narration] : [])])];
+  const missing = status === "ready" ? "a file that is no longer in the library" : "a file in the library";
+  return [
+    "Made from ",
+    ...listed(inputs.map((input) => (find(input) ? fileLink(find(input)) : missing))),
+    " · ",
+    el("a", { href: "/clips", textContent: "Open Clips" }),
+  ];
+}
+function drawClips() {
+  const here = state.view === "videos";
+  const problem = here ? clipProblem() : "";
+  $("newClip").hidden = !here || !clips.enabled;
+  $("clipNote").hidden = !problem;
+  $("clipNote").textContent = problem;
+  const links = current ? clipLinks(current) : [];
+  $("clipLinks").hidden = !links.length;
+  $("clipLinks").replaceChildren(...links);
+}
+
 // ---- Podcasts ----
 
 /** What the last look at the voice service and the schedule found. */
@@ -965,6 +1031,7 @@ function route() {
   // The filmstrip shows every picture, whichever view it was opened from.
   refresh(place.id || place.path ? [...new Set([...NEEDS[state.view], ...NEEDS.images])] : undefined);
   if (!place.id && !place.path && RENDER_VIEWS.includes(state.view)) renders.refresh();
+  if (place.id || state.view === "videos") loadClips();
 }
 function go(place) {
   history.pushState(null, "", addressOf(place));
@@ -984,6 +1051,7 @@ addEventListener("popstate", route);
 addEventListener("focus", () => {
   refresh(NEEDS[state.view].filter((name) => name !== "media"));
   renders.refresh();
+  if (current || state.view === "videos") loadClips();
 });
 // Requests are not followed while the page is hidden.
 document.addEventListener("visibilitychange", () => {
