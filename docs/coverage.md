@@ -26,41 +26,45 @@ The wrappers show the same hosted interface, so the features and limits below ap
 | Dictation, live mode and calls | Need the `speech` plugin set up, because Electron has no speech recognition | The `speech` plugin, or the phone's recognition where the web view has it. Needs a live check |
 | Notifications | Off until you allow them in the app's menu, then in the settings | None. ntfy alerts still work |
 | Downloads | You choose where to save each file | Android saves them. iOS opens them in the browser, which may ask you to sign in |
-| Chat export | Needs a live check | Does not work. Use a browser |
+| Chat and memory exports | Private downloads | Android uses its download manager. iOS opens the browser, which may ask for another sign-in. Physical device checks remain |
 | Links to other sites | Open in your browser after a question | Open in their own app |
 
 ## Features
 
 | Area | What works | Limits | Tests |
 | --- | --- | --- | --- |
-| Chats | One main chat, and side chats that run in parallel and can be named, pinned and archived. Streaming, Stop, replies, reactions, attachments, drafts, delete, hide, fresh context | One owner. Speech and files depend on the browser and model | `chat`, `threads`, `threads-ui`, `media`, `readers`, `reconnect` |
+| Chats | Permanent Main chat and parallel side chats. Pin, name, archive, branch, delete, hide, stream, stop, react and reply. Per-chat text and reply drafts survive reloads | Each tab keeps its own drafts. A deleted or hidden target loses its quote | `chat`, `threads`, `threads-ui`, `send-recovery`, `main-side-journey`, `reconnect` |
 | Search | Messages of all chats or one, newest first, with quotes for a phrase. One dialog for chats, goals, files and Spaces | By words, not by meaning. Attachments are not searched with messages | `search-terms`, `chat-matching`, `finder` |
 | Looking up other chats | Zorro lists, searches and reads your other chats and links to messages. A memory search can add up to 5 messages from them | Only in work that your own message in the app started: not in scheduled tasks, Telegram or specialists. Leaves out deleted and hidden messages. The model can forget to look | `transcripts`, `transcript-length`, `past-chats`, `chat-refs` |
-| Approvals | One list at `/approvals`, with cards below the chat, for local actions, connected apps, workspace commands and browser steps. Rules are enforced in code | The arguments cannot be edited before approval. An approval is not a result | `approvals`, `actions`, `permissions`, `connections`, `desk` |
+| Approvals | One list at `/approvals`, with cards below the chat, for local actions, connected apps, workspace commands and browser steps. Rules are enforced in code | Changing a pending Inbox draft creates a new request. Check activity for the outcome | `approvals`, `actions`, `permissions`, `connections`, `desk` |
 | Task permissions | Separate rules for unattended work. For connected apps also rules for one scheduled task, and one exact request that a repeating task may make again | Rules for one task do not cover local actions. A task that Zorro sets during a run does not take over the rules of that run | `permissions`, `connection-scopes`, `connector-policy` |
 | Scheduled tasks | Reminders and repeating tasks, made in the chat or at `/tasks`, with retries, pause, run now, history and outcomes | A run that may have changed something is not repeated but ends as uncertain | `schedule`, `schedule-ops`, `task-create`, `tasks`, `delivery` |
 | Connected apps | Gmail, Google Workspace, Telegram and others through Composio. Reading runs at once unless you deny it, and changes always ask | Composio holds the sign-ins and sees the calls. Telegram replies to your own chat are the one exception to asking | `connections`, `channels`, `calendar-conflicts`, `triggers` |
+| Telegram | Each linked bot and owner gets a separate side chat. Read or search in the app and reply from Telegram | Only the configured Telegram account receives replies. The channel cannot use cross-chat tools | `telegram-side`, `channel-thread`, `channel-thread-ui` |
 | Goals | Subgoals one level deep, summaries, notes, mute, links to tasks, documents and Spaces, deleting a goal together with its own tasks | A goal starts no work by itself. Background study writes briefings | `goals`, `goal-jobs`, `goal-lifecycle`, `outcomes`, `intelligence` |
 | Feed and ideas | Nightly reviews write a feed and ideas, with a brief, hearts and dismissals. An idea can be started in the chat | An answer does not prove that an idea was carried out | `intelligence`, `stream`, `stream-lifecycle`, `ideas-run` |
 | Activity | Runs, tool calls, browser steps, specialists and approvals, in the panel, the desk, `/tasks` and `/activity` | Old records are trimmed | `activity`, `panel`, `tasks`, `desk` |
 | Usage | Tokens and cost by period, model and chat | Background reviews are not counted. Cost needs prices in `config.yaml` | `usage`, `usage-projection` |
-| Status and doctor | `/status` for the running parts, and `npm run doctor` for an installation | Neither contacts Composio. The model server is asked only on request. The doctor does not check speech, clips or public pages | `status`, `doctor` |
+| Status and doctor | `/status` for the running parts and `npm run doctor` for installed configuration, including speech, clips and public pages | Neither contacts Composio. The doctor asks the model server only on request. Check live services separately | `status`, `doctor` |
 | Memory and chat checks | `scripts/check-memory.ts` and `scripts/check-chats.ts` try both on made-up words, in a temporary home | From the terminal only. A pass holds for one model and one run. The memory check always asks the model. The chat check asks it only with `--check-model`, and only on this machine or a private network | `check-memory`, `check-chats` |
 | Help | A guide at `/help`, and a report of a problem that you preview, then copy or save | Nothing is sent, and there is no support desk. Diagnostics are filtered by patterns, your own text and attachment not at all | `help`, `help-ui` |
 | Proactive messages | Reviews, quiet hours, daily limits, ratings, mutes, commitments, watches | Sources are polled, so short-lived changes can be missed | `proactive`, `proactive-recovery`, `feedback`, `watches`, `watch-reliability` |
-| Phone alerts | Messages and waiting approvals through ntfy, from a stored queue with retries | Fixed text. Workspace commands and browser steps cause none. "Sent" means that the ntfy server took it | `notify` |
+| Phone alerts | Message and approval alerts through ntfy with a persistent queue. Pending workspace commands and browser steps are included with `approvals` enabled | Fixed text. Acceptance by ntfy does not verify device delivery | `notify`, `side-notify` |
 | Specialists | Research, analysis, writing and review, each with only its assignment | Only from the main chat, and only research can use the web | `specialists`, `specialist-recovery` |
-| Spaces | Interactive pages with saved state, 30 versions and a trash. Snapshots, and optional public pages | See [Spaces, snapshots and public pages](#spaces-snapshots-and-public-pages) | `spaces`, `space-sharing`, `public-pages` |
+| Spaces | Interactive pages with saved state, linked side chats, 30 versions and a trash. Snapshots, and optional public pages | See [Spaces, snapshots and public pages](#spaces-snapshots-and-public-pages) | `spaces`, `space-sharing`, `public-pages`, `space-chat`, `space-chat-page` |
 | Gallery | Browse, search, preview, download and trash files from the library, workspace and Spaces. Plays video and audio. Make and edit images when `render` is set up | Large workspaces are listed in part. New video and New podcast write a request into the chat, unsent | `gallery`, `gallery-render`, `clip-gallery` |
 | Images | Making and editing with your own image service on the same machine | Off by default. A job whose fate is unknown is never sent twice, so it can end as uncertain | `render`, `gallery-render` |
 | Clips | MP4 videos at `/clips` from images in the library, still or with a slow zoom, with an optional sound file as narration. Made by ffmpeg on the same computer | Off by default. You choose the images; Zorro has no tool for it. No video is generated, and existing videos cannot be edited | `clips`, `clip-store`, `clip-gallery`, and `clip-live` with a real ffmpeg |
 | Files | PDF, Word, Excel, PowerPoint and PNG from text or SVG, with previews, versions and trash | Office previews show content, not exact layout | `files`, `library`, `library-service`, `workspace`, `readers` |
 | Workspace commands | Shell commands, each approved by itself. On Linux they can run in a sandbox | Off by default. Without `isolation: bubblewrap` they are **not sandboxed** | `workspace`, `workspace-sandbox` |
-| Inbox | Up to 25 Gmail messages as plain text. A reply or forward is sent after you approve the exact email | Opt-in, needs Composio. Cannot archive or delete | `mail`, `mail-compose`, `mail-connection`, `panel` |
+| Browser uploads | Take control and confirm one file, the address and the target field. The offer expires after five minutes | One visible file field on the main page, up to 2 MB. A site may receive it immediately | `computer-upload`, `computer-upload-page` |
+| Inbox | Read up to 25 Gmail messages as plain text. Review and replace pending replies or forwards. Each replacement needs fresh approval | Requires Gmail through Composio and `mail.enabled`. Archiving and deletion are unavailable | `mail`, `mail-compose`, `mail-revise`, `mail-revise-connection`, `panel` |
 | Voice | Dictation, a live mode and calls, with the browser's speech, your own service or the Mac that Zorro runs on | See [Voice](#voice) | `call`, `voice`, `speech`, `local-speech`, `speech-roundtrip`, `settingsui` |
 | Recordings | With `speech` set up, Zorro reads a text you ask for into the library, listed under Podcasts. Programs on the same machine can do the same through a route | One voice and one text of up to 8,000 characters each. Longer texts are not split. Nothing is published | `narration-service`, `podcasts`, `speech` |
 | Settings | One searchable window for preferences, permissions, connectors, channels, voice, data and server status | Many plugin options, keys and providers still need `config.yaml` and a restart | `settingsui`, `preferences`, `identity`, `profile-panel`, `appearance` |
-| Memory | Learns from your chats into Markdown files, recalls before a reply, and lets you add, correct, forget, edit and pause | See [Memory](#memory) | `native-memory`, `capture`, `knowledge`, `knowledge-flow`, `knowledge-ui`, and the files that start with `memory-` |
+| Avatar | Private square thumbnail in the rail, chat header, agent panel and call. Preview, save or reset across devices | Requires `preferences`. Call animation is a pulse that respects reduced motion | `avatar`, `preferences`, `call` |
+| Language | English, Spanish and French on the shared navigation, chat and parts of Settings | Some pages remain in English. The selection is local to this browser | `language`, `localized-page`, `nav-language`, `rail-language`, `settings-language` |
+| Memory | Learns from your chats into Markdown files, recalls before a reply, and lets you add, correct, forget, edit, pause and label facts by person or group | See [Memory](#memory) | `native-memory`, `capture`, `knowledge`, `knowledge-flow`, `knowledge-ui`, and the files that start with `memory-` |
 | Import from another assistant | Facts from a pasted answer, or from an export of chats with ChatGPT, Claude, Gemini or Meta AI, as ZIP, JSON or text. You edit and choose, and they are saved word for word only after you confirm | Only facts are kept, not the chats. Needs memory. For an export, your messages go to your chat model when you press the button. Secrets are found by patterns, which can miss some | `importer`, `import-files`, `import-summary`, and `settingsui` for the link in the settings |
 | Backup | Offline backup, verify and restore, and a portable backup from a Mac to Linux | Not available from the interface. Not encrypted. A portable backup is not complete | `recovery`, `portable` |
 | Release | One checked archive for a Linux host, the same bytes from the same source | Leaves out tests, `docs` and the wrappers. Does not run the tests | `release` |
@@ -99,13 +103,13 @@ The wrappers show the same hosted interface, so the features and limits below ap
 | Saved passwords or filling them in | You sign in yourself in Zorro's browser. It keeps the session |
 | Seeing or controlling your screen, mouse or keyboard | Only listed action kinds, and Zorro's own browser |
 | Access to other folders on the computer | The shared workspace. Approved shell commands, off by default, are the exception unless they run in the sandbox |
-| Native integration: share sheet, contacts, health, location, global shortcuts | None, except one optional key in the desktop app that shows or hides its window |
+| Native share sheet, contacts, health and location | The wrappers use the same web interface. The desktop app adds optional global shortcuts for the window and Quick Chat |
 | Calendar, Reminders and Mail apps on Linux | A Mac relay, or connected apps through Composio |
-| Uploading files to sites in Zorro's browser | None, also while you are in control |
+| Autonomous browser uploads | Manual confirmation in the browser control panel |
 | Accounts, roles, shared chats, working together on a Space | One owner with one access key. Others can only read public pages |
 | Bringing chats over from other assistants | Only facts from them, at `/import-memory`. Zorro's own chats can be downloaded as JSON |
 | Proof that a phone alert arrived | Retries until the ntfy server takes it. An alert whose request broke off is marked as unknown and not repeated |
-| Interface languages other than English | Zorro itself can answer in other languages, if the model can |
+| Complete interface translations | The shared interface supports English, Spanish and French with English fallback |
 
 ## Built-in limits
 
@@ -139,7 +143,7 @@ The token meter at `/tasks` only warns. Nothing stops ordinary chat when a token
 
 ## What the tests do not show
 
-On a Mac with Google Chrome, `chat-refs`, `clip-gallery`, `experience`, `finder`, `gallery`, `gallery-render`, `goal-lifecycle`, `help-ui`, `memory-browser`, `shared-ui`, `surfaces`, `task-create` and `threads-ui` also open Zorro's real pages in headless Chrome. Elsewhere those tests are skipped. The test of a real `bubblewrap` runs only on a system where it works. Real ffmpeg and real speech on a Mac are tested only when you ask, see the [clips](../plugins/clips/README.md#trying-it-with-a-real-ffmpeg) and [speech](../plugins/speech/README.md#is-it-ready) READMEs. The following always needs a live check:
+Browser tests exercise real pages on macOS and Linux. They look for installed Google Chrome or the absolute executable path in `ZORRO_TEST_CHROME`. Without a browser they skip unless the path is explicitly set. The sandbox test needs a working Linux `bubblewrap`. Real [ffmpeg](../plugins/clips/README.md#trying-it-with-a-real-ffmpeg) and [Mac speech](../plugins/speech/README.md#is-it-ready) tests are opt-in. The following still need live checks.
 
 - answers, tool use and speed with your own model server
 - how well your model picks out facts for memory, keeps the two summaries and looks things up in other chats. The two check scripts try a small part of this

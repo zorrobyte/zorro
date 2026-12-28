@@ -1,6 +1,6 @@
 # Zorro
 
-[MIT license](LICENSE) · [Setup](#first-start) · [Linux deployment](deploy/linux.md) · [Feature coverage](docs/coverage.md)
+[MIT license](LICENSE) · [Setup](#first-start) · [Linux deployment](deploy/linux.md) · [Feature coverage](https://github.com/zorrobyte/zorro/blob/main/docs/coverage.md)
 
 A self-hosted personal assistant for one owner. It runs as ordinary Node processes on Linux or macOS, without containers. You supply the model through an OpenAI-compatible server.
 
@@ -272,16 +272,18 @@ curl -fsS http://127.0.0.1:7800/api/initiative/events \
 | `/help` | A short guide, and a problem report that only you copy or save. Nothing is sent |
 | `/knowledge`, `/computer`, `/connections`, `/channels`, `/preferences`, `/feedback` | See the sections and plugin pages for each |
 
-The settings window opens from the rail or with Ctrl+, (⌘, on a Mac). It gathers settings from the pages above and marks what Zorro cannot do as unavailable. Appearance, voice and shortcut choices are kept in the browser, not on the server.
+Open Settings from the rail or with Ctrl+, (⌘, on a Mac). Theme, language, voice and shortcut choices stay in this browser. In **Voice and avatar**, choose a picture, preview the crop and save it for all your devices. The browser sends only a 160 × 160 square of pixels to your backend. Zorro stores it privately in `avatar.rgba64` in Zorro Home. **Use default** removes the saved picture.
 
 A page whose plugin is off is left out of the menus.
 
 ### Main chat and side chats
 
-There is one main chat, which goes on for as long as you use Zorro. Scheduled tasks and Telegram arrive there. Side chats are for separate subjects. They run in parallel, and you can name, pin, archive or delete them.
+Main chat is permanent and receives scheduled work. Use the plus beside **Side chats** for another subject, or continue from a specific message in its own chat. Side chats can run in parallel, and you can name, pin, archive or delete them.
+
+This tab keeps unsent text and reply targets separately for each chat, including across reloads. Zorro checks the original message before restoring the quote. A deleted or hidden original leaves your unsent text in place. Loading a draft never sends it.
 
 - **Search.** The search above the chat list finds messages that hold every word, newest first. Put words in quotes to find them side by side. Ctrl+K (⌘K on a Mac) searches chats, goals, files and Spaces together. Both go by words, not by meaning.
-- **Looking up other chats.** Each chat has its own context. When you ask in the app, Zorro can list, search and read your other chats, and link to the messages it used. Scheduled tasks, Telegram and specialists cannot.
+- **Looking up other chats.** Main chat can search and read your side chats, and side chats can read Main chat and one another. Ask in the app for something from an earlier conversation. Zorro can link back to the exact message. Each chat keeps its own context. Scheduled work, Telegram and specialists cannot use these transcript tools.
 - **What stays out.** Zorro does not see messages you deleted or hid, and sees archived chats only when you mean them. See the [chat README](plugins/chat/README.md#looking-up-other-chats).
 
 ### Snapshots and public pages
@@ -339,6 +341,7 @@ Zorro remembers facts about you: people, plans, preferences and the like. They a
 - **Secrets.** Messages that look like they hold passwords, codes or card numbers, or that ask not to be remembered, are left out. This goes by patterns and can miss some.
 - **Recall.** Matching facts come along with your message before each reply. Search goes by words. With [local embeddings](deploy/embeddings.md) it also finds other words for the same thing.
 - **Control.** At `/knowledge` you see, add, correct and forget facts, edit the two summaries, and pause learning for one chat or all of them. What you write while it is paused is never learned.
+- **People and groups.** Label a fact in `/knowledge` to group it by a person or group. Labels live with the fact in Markdown. The model neither assigns nor receives them. See [People and groups](plugins/memory/README.md#people-and-groups).
 - **Trouble.** Chat goes on without memory if the files cannot be opened or the model fails, and learning is tried again later.
 
 `memory: {}` is memory with the defaults. With `memory: false` nothing learns or recalls, `/knowledge` does not exist, and the files stay as they are. There are two optional settings, `captureFromNow` for [an upgrade](#upgrade-from-an-earlier-memory) and `embeddings`:
@@ -402,7 +405,7 @@ Only facts are kept. The chats themselves are not brought over, and the file is 
 3. Restart the backend and connect each app at `/connections`.
 4. Turn on the channels you want at `/channels`: Telegram, Gmail or Google Calendar. Telegram also asks for your numeric user ID.
 
-Telegram joins the same conversation as the web chat, and answers only your account in its private chat with the bot. Zorro polls it, so no public address is needed, but the bot must not have a webhook. The Gmail and Calendar channels only read, and pass changes to the proactive plugin.
+Telegram has its own side chat for each connected bot account and owner ID. Read and search that chat in the app, and write from your private chat with the bot in Telegram. You can also continue from a message in a new side chat in the app. Polling needs no public address and requires the bot to have no webhook. The Gmail and Calendar channels read changes and pass them to the proactive plugin.
 
 By default, calls that only read run at once, and every change waits for your approval. At `/connections` you can make this stricter for each app or tool, also for work in the background. There is no setting that lets changes run without asking. The one exception is the Telegram channel, which may send replies to your own chat while it is on.
 
@@ -418,7 +421,7 @@ plugins:
 
 It reads Gmail each time you open or refresh it. It keeps no copy of the inbox and does not pass the mail to the model. It cannot archive or delete.
 
-- **Reply** and **Forward** open a form. When you submit it, the exact email becomes a request at `/connections`, and it is sent only after you approve it there. The request is kept with the other app requests, and the model does not see it.
+- **Reply** and **Forward** open a form. Submit the draft for approval at `/connections`. While it is pending you can edit and replace it in the Inbox. Replacing it withdraws the earlier request and requires fresh approval. If the earlier request was already approved, the edit stops. Check the outcome before sending anything else. These requests stay out of the model’s context.
 - **Reply in chat** and **Forward in chat** put an unsent message in the chat box. It names the sender, subject and message id, so sending it does give those to the model.
 
 The Gmail channel at `/channels` is separate: it stores short previews and can show changes to the model.
@@ -435,7 +438,9 @@ plugins:
 
 A listed action asks you first, unless you allow it under Permissions in the desk. Sending email always asks. See the [actions README](plugins/actions/README.md) for all kinds, permissions and the Mac relay.
 
-`/approvals` lists everything that waits for you: local actions, calls to connected apps, workspace commands and steps of Zorro's own browser. You can decide there, on the page each request belongs to, or on the cards below the chat. An approval is not a result. `/activity` shows what came of it.
+`/approvals` collects pending local actions, connected app requests, workspace commands and browser steps. You can decide there, on the page for the request or on the cards below the chat. Check `/activity` for the actual outcome.
+
+To upload to a site in [Zorro’s browser](plugins/computer/README.md), take control yourself and choose **Upload a file**. Confirm the exact address, field and one file of up to 2 MB. The site may receive the file immediately. The offer is single-use, expires after five minutes and requires one visible file field on the main page.
 
 Phone alerts cover local actions and connected apps, but not workspace commands or browser steps.
 
@@ -472,7 +477,7 @@ plugins:
     url: https://ntfy.example.com/your-private-topic
 ```
 
-Phone alerts have a fixed text without any content. They wait in a stored queue and are tried again when the server cannot be reached. "Sent" means that the ntfy server took the alert, not that your phone showed it. See the [notify README](plugins/notify/README.md).
+Phone alerts use fixed wording without chat or action contents. Approval alerts cover local actions and connected apps. With `approvals` enabled they also cover workspace commands and browser steps. The queue survives a restart. Zorro retries when it cannot reach the server. A sent status means ntfy accepted the alert. The phone may still miss it. See [Notifications](plugins/notify/README.md).
 
 ## Voice, images and video
 
@@ -570,7 +575,7 @@ This packs the backend, the app and their guides into one archive for another ho
 `docs/coverage.md` has the full picture. The main limits:
 
 - One owner. There are no accounts, roles or shared chats. A public page is a fixed copy that others can only read.
-- The interface is in English only. Zorro can answer in other languages if the model can.
+- The shared interface offers English, Spanish and French. Some pages and controls still use English. The model controls the language of its replies.
 - Images and recordings need the setup in [Voice, images and video](#voice-images-and-video). Clips are made only from images in the library. Zorro cannot generate video or edit an existing one: **New video** in the gallery only writes a request for the chat.
 - No wallet, payments or saved passwords. You enter those yourself in Zorro's browser.
 - Zorro cannot see or control your desktop. It can only run the action kinds you list, and use a browser of its own.
@@ -581,7 +586,7 @@ This packs the backend, the app and their guides into one archive for another ho
 - The setup guide for Zorro's own browser covers Linux only.
 - Web tools reach public sites over IPv4 only.
 - Voice and calls take turns, so you cannot talk over Zorro. They need HTTPS or the machine itself, and do not work in every browser.
-- In the desktop app, dictation and calls need `speech` set up, because Electron has no speech recognition. The mobile app has no notifications of its own and cannot save the chat export from the settings. Their READMEs list the other limits.
+- Electron needs the `speech` plugin for dictation and calls. The mobile wrapper has no built-in notifications. Chat and memory exports use private download links. Android uses its download manager and iOS opens a browser that may ask you to sign in again.
 - Watches and channels poll, so something that changes and changes back between checks can be missed.
 - Memory depends on the model to pick out facts, so it can miss or misread some. The optional embeddings are made for English.
 - Forgetting a fact or deleting a file does not remove it from old chat records or backups.
@@ -620,7 +625,7 @@ The desktop tests use stand-ins for Electron and Apple's tools. They open no win
 
 ### Smoke test with a real Chrome
 
-On a Mac with Google Chrome installed, `npm test` opens some of Zorro's own pages in headless Chrome. Elsewhere those tests are skipped. Zorro's own browser, the `computer` plugin, is always replaced by a stand-in. After you set up that plugin, or update Chrome or `playwright-core`, check it by hand. This uses your model server and the internet.
+On macOS and Linux, the browser tests use installed Google Chrome. To select a compatible Chrome or Chromium explicitly, run `ZORRO_TEST_CHROME=/absolute/path/to/chrome npm test`. Auto-detection skips these tests when Chrome is unavailable. An invalid explicit path fails the run. The tests use temporary data and local pages. To check Zorro’s separate `computer` plugin with your own model server and sites, use the following steps.
 
 1. Set up the browser as in the [computer README](plugins/computer/README.md#setup-on-linux) and restart the backend.
 2. Open `/computer`. It says so if a setting is wrong.
