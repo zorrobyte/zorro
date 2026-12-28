@@ -29,7 +29,12 @@ export type InitiativeEvent = {
   requested?: boolean;
   observedAt?: number;
   expiresAt?: number;
+  /** Set by the plugin when a review came to nothing: the time from which its one other review may start. */
+  retryAt?: number;
 };
+
+export const isExpired = ({ expiresAt = Number.POSITIVE_INFINITY }: InitiativeEvent, now: number) =>
+  expiresAt <= now;
 
 export const minute = 60_000;
 export const day = 24 * 60 * minute;

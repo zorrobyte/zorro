@@ -111,6 +111,9 @@ export const isDue = (item: Commitment, now: number) =>
 /** What every follow-up shares, enough to ask whether one could be sent. */
 export const FOLLOW_UP = { source: "tracked commitments", category: "commitments" };
 
+/** What the ids of a commitment's follow-ups start with. */
+export const followUpPrefix = (id: string) => `commitment:${id}:`;
+
 /** The opportunity for a due commitment. Moves the commitment on to its next follow-up. */
 export function followUp(item: Commitment, now: number, show: (at: number) => string): InitiativeEvent {
   const quotes = item.evidence.map(({ quote, at }) => `- ${show(at)}: "${quote.slice(0, 300)}"`).slice(-5);
@@ -120,7 +123,7 @@ export function followUp(item: Commitment, now: number, show: (at: number) => st
   else item.nextAt = now + wait;
   return {
     // The time keeps ids apart when the owner restarts the follow-ups.
-    id: `commitment:${item.id}:${now}`,
+    id: `${followUpPrefix(item.id)}${now}`,
     ...FOLLOW_UP,
     title: `Follow up: ${item.title}`,
     detail: `Open since ${show(item.createdAt)}${item.party ? `, with ${item.party}` : ""}. Follow-up ${item.followUps}. Evidence, in the owner's words:\n${quotes.join("\n")}\nCheck the recent chat first: if it is settled, or nothing useful can be said or prepared, stay silent.`,
