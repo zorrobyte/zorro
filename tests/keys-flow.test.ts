@@ -27,6 +27,9 @@ async function start(
   // The keyboard cases below describe a Mac unless a different platform is requested.
   await context.addInitScript((browser === WINDOWS ? WINDOWS : MAC + browser) + RECORD);
   await openChat();
+  // The first thread can paint while the remaining deferred scripts are still loading.
+  await page.bringToFront();
+  await page.waitForFunction("window.zorroKeys !== undefined && !document.hidden");
   return {
     ...app,
     /** Presses keys and tells whether the app took them. */
