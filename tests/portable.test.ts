@@ -32,7 +32,12 @@ providers:
 plugins:
   memory: {}
   computer: { enabled: true, executable: /Applications/Chromium.app/Contents/MacOS/Chromium }
+  clips: { enabled: true, ffmpeg: /opt/homebrew/bin/ffmpeg }
+  speech: { engine: mac, enabled: true, python: /Users/me/speech/bin/python, model: /Users/me/models/whisper }
 `;
+/** The working folder of a clip is named by its id and what mkdtemp adds. */
+const CLIP = "3f2b8c1e-9a4d-4e6f-8b7a-0c1d2e3f4a5b";
+const CLIP_RUN = `clips/${CLIP}-aB3dE6`;
 
 /** Memory as Zorro keeps it now: dated notes, and two short files that are always at hand. */
 const MEMORY = {
@@ -49,6 +54,8 @@ const STAYS = [
   "archive/data/global/1262",
   "backend.log",
   "backend.log.1",
+  `${CLIP_RUN}/card-00.png`,
+  `${CLIP_RUN}/clip.mp4`,
   "computer/home/.config/state",
   "computer/profile/Default/Cookies",
   "computer/session.json",
@@ -73,6 +80,7 @@ const OMITTED = [
   "archive/data",
   "backend.log",
   "backend.log.1",
+  CLIP_RUN,
   "computer/home",
   "computer/profile",
   "computer/session.json",
@@ -102,6 +110,11 @@ const MOVES = {
   // Not sent yet: still pending work of the owner.
   "media/0c1d/data": "an upload",
   "library/document": "a document",
+  // Zorro never makes or sweeps these names, so somebody else put them there.
+  "clips/holiday.mp4": "a video of the owner",
+  [`clips/${CLIP}/notes.txt`]: "a folder without the last part of the name",
+  [`${CLIP_RUN}-copy/clip.mp4`]: "a copy that the owner made",
+  [`workspace/${CLIP_RUN}/clip.mp4`]: "a folder of the owner",
   "spaces/space": "a space",
   "workspace/notes.log": "a file of the owner, not a log of Zorro",
   "workspace/render/in.txt": "a folder of the owner",
@@ -278,7 +291,13 @@ test("a portable backup restores on another kind of system, and names the settin
   const source = contents(home);
   const { previous, check } = await restoreBackup({ from: output, home: target, portable: true });
   assert.equal(previous, undefined);
-  assert.deepEqual(check, ["providers.local.baseUrl", "plugins.computer.executable"]);
+  assert.deepEqual(check, [
+    "providers.local.baseUrl",
+    "plugins.computer.executable",
+    "plugins.clips.ffmpeg",
+    "plugins.speech.python",
+    "plugins.speech.model",
+  ]);
   assert.deepEqual(pending(target), ["approve", "remind"]);
   assert.deepEqual(deadlines(target), [DUE]);
   assert.deepEqual(sensitiveRows(target), [SENSITIVE]);
@@ -289,6 +308,24 @@ test("a portable backup restores on another kind of system, and names the settin
   // Nothing appeared anywhere else, and the source is as it was.
   assert.deepEqual(readdirSync(root).sort(), ["backup", "home", "restored"]);
   assert.deepEqual(contents(home), source);
+});
+
+test("an older portable backup that has the working files of a clip still restores", async (t) => {
+  const { home, output, target } = fixture(t);
+  await createBackup({ home, output, ...PORTABLE });
+  const path = `${CLIP_RUN}/card-00.png`;
+  const content = "half a clip";
+  put(join(output, "data"), path, content);
+  forge(output, ({ entries }) => {
+    const sha256 = createHash("sha256").update(content).digest("hex");
+    entries.push(
+      { path: CLIP_RUN, kind: "folder" },
+      { path, kind: "file", mode: 0o600, size: content.length, sha256 },
+    );
+  });
+  await restoreBackup({ from: output, home: target, portable: true });
+  assert.equal(readFileSync(join(target, path), "utf8"), content);
+  assert.equal(readFileSync(join(target, "clips/holiday.mp4"), "utf8"), MOVES["clips/holiday.mp4"]);
 });
 
 test("a config.yaml that cannot be read does not stop the restore", async (t) => {
@@ -422,6 +459,8 @@ test("the commands make, verify and restore a portable backup without showing an
   assert.match(made.stdout, /^Left out: "old-facts"$/m);
   assert.match(made.stdout, /not encrypted and still contains secrets.*Protect it like a complete backup/);
   assert.match(made.stdout, /not a complete backup.*deploy\/recovery\.md/);
+  // There is no such feature, so there are no such keys.
+  assert.doesNotMatch(made.stdout, /network keys/i);
   const digest = /^Digest: ([0-9a-f]{64})$/m.exec(made.stdout)?.[1];
   assert.ok(digest);
   const verified = run("backup.ts", "--verify", output, "--digest", digest);
@@ -439,7 +478,7 @@ test("the commands make, verify and restore a portable backup without showing an
   for (const { stdout, stderr } of [made, verified, restored]) {
     for (const text of [PRIVATE, SENSITIVE]) assert.ok(!`${stdout}${stderr}`.includes(text));
     // The names of settings are enough. Their values can be private.
-    assert.doesNotMatch(stdout, /Chromium\.app|127\.0\.0\.1/);
+    assert.doesNotMatch(stdout, /Chromium\.app|127\.0\.0\.1|homebrew|\/Users\/me/);
   }
   assert.deepEqual(pending(target), ["approve", "remind"]);
 });

@@ -19,6 +19,7 @@ All of them listen on 127.0.0.1 only. The app and the backend must run on the sa
 | Checking an installation | [deploy/doctor.md](deploy/doctor.md) |
 | Public links to single pages, off by default | [deploy/pages.md](deploy/pages.md) |
 | Backups and moving to another host | [Backup and restore](#backup-and-restore) |
+| Starting over with an empty Zorro | [Start over](#start-over) |
 | What works, what does not, and what has only been tested with stand-ins | `docs/coverage.md` |
 
 A release archive leaves out the folders `docs`, `desktop`, `mobile` and `tests`. Guides in those folders are named here without a link. You find them in the project's source.
@@ -527,6 +528,22 @@ npm run restore -- --from ~/zorro-backup-1 --digest DIGEST      # into a new or 
 - To move from a Mac to Linux, add `--portable` to the backup and the restore. This leaves out keys, browser logins and what only works on the old host, so it is not a complete backup.
 
 Read [deploy/recovery.md](deploy/recovery.md) before you move to another host.
+
+### Start over
+
+A reset gives you an empty Zorro with your present settings and keys. It works offline, from the project folder, and needs the full path of the home:
+
+```sh
+node scripts/reset.ts --home /home/me/.zorro    # a dry run: lists what would happen, changes nothing
+```
+
+The dry run prints the text to confirm with. Stop the backend, the app and the action relay, then run the command again with that text after `--confirm`.
+
+- **Nothing is deleted.** The whole old home is renamed to `/home/me/.zorro.before-reset-TIME`, next to the new one. To undo the reset, stop Zorro and rename it back.
+- **The old folder is not a backup.** It is on the same disk, is not encrypted and holds all your data and keys. Make a backup first if you need one, and delete the folder yourself when you are sure.
+- A reset does not uninstall Zorro. The program, its services and connected accounts stay.
+
+Read [deploy/reset.md](deploy/reset.md) before you confirm.
 
 ## Make a release
 

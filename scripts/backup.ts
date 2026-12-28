@@ -85,6 +85,12 @@ const NOT_PORTABLE = [
   /^preferences\.json\.[^/]+\.tmp$/i,
   /^specialists-import-[a-z0-9]{6}$/i,
 ];
+/**
+ * The working folder of one run of a clip, by exactly the names that plugins/clips/folders.ts gives and sweeps. A run that
+ * was interrupted starts over from the library, and a finished clip is in the library. Anything else in `clips` moves.
+ * Older portable backups can have such a folder, so it is still accepted in one.
+ */
+const CLIP_RUN = /^clips\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[A-Za-z0-9]{6}$/;
 /** The folders that Zorro uses now. What the owner keeps in them moves, whatever it is called. */
 const IN_USE = /^(computer|library|media|memory|spaces|workspace)(\/|$)/i;
 /**
@@ -325,7 +331,7 @@ export async function createBackup(options: {
   try {
     const omitted = new Set<string>();
     const omit = (path: string, names?: string[]) => {
-      if (!portable || isPortable(path, names)) return false;
+      if (!portable || (isPortable(path, names) && !CLIP_RUN.test(path))) return false;
       omitted.add(path);
       return true;
     };
@@ -563,7 +569,7 @@ await runAsProgram(import.meta.url, async () => {
     console.log(`Digest: ${digest}`);
     console.log(
       manifest.portable
-        ? "Keep the digest somewhere else. The backup is not encrypted and still contains secrets, such as Network keys and any in your files or config.yaml. Protect it like a complete backup. It is not a complete backup: keep the old home, and see deploy/recovery.md for what was left out."
+        ? "Keep the digest somewhere else. The backup is not encrypted and still contains secrets, such as the links to your Spaces and any in your chats, files or config.yaml. Protect it like a complete backup. It is not a complete backup: keep the old home, and see deploy/recovery.md for what was left out."
         : "Keep the digest somewhere else. The backup is not encrypted and contains your secrets.",
     );
   } else throw new RecoveryError(USAGE);

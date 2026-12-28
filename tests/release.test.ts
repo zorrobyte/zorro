@@ -64,6 +64,7 @@ const PROJECT: Record<string, string> = {
   "deploy/Caddyfile.example": "zorro.example.com {\n}\n",
   "deploy/Caddyfile.pages.example": "pages.example.com {\n}\n",
   "deploy/linux.md": "# Linux\n",
+  "deploy/reset.md": "# Reset\n",
   "package-lock.json": "{}\n",
   "package.json": '{ "name": "zorro", "version": "1.2.3" }\n',
   "plugins/chat/index.ts": "",
@@ -71,6 +72,7 @@ const PROJECT: Record<string, string> = {
   "plugins/speech/transcribe.py": "import json\n",
   "scripts/doctor.ts": "export {};\n",
   "scripts/release.ts": "export {};\n",
+  "scripts/reset.ts": "export {};\n",
   // Exactly one block of the archive, which needs no padding.
   "src/main.ts": `${"x".repeat(511)}\n`,
 };
@@ -182,6 +184,9 @@ test("anything unexpected in a packed folder stops the build", async (t) => {
     "app/README.md.bak",
     "app/public/.env",
     "app/public/README.md",
+    "deploy/reset.md.bak",
+    "deploy/reset.sh",
+    "deploy/reset.ts",
     "plugins/chat/notes.sqlite",
     "scripts/README.md",
     "scripts/check-chat.ts",
@@ -191,7 +196,14 @@ test("anything unexpected in a packed folder stops the build", async (t) => {
     "scripts/check-memory.js",
     "scripts/check-other.ts",
     "scripts/check.ts",
+    "scripts/doctor-helper.ts",
     "scripts/mine.ts",
+    "scripts/reset-all.ts",
+    "scripts/reset.js",
+    "scripts/reset.md",
+    "scripts/reset.test.ts",
+    "scripts/reset.ts.bak",
+    "scripts/uninstall.ts",
     "src/README.md",
     "src/secrets.env",
   ];
@@ -207,6 +219,13 @@ test("anything unexpected in a packed folder stops the build", async (t) => {
   await assert.rejects(build(), refusal(/"plugins\/linked"\n {2}"src\/linked\.ts"/));
   rmSync(join(source, "src/linked.ts"));
   rmSync(join(source, "plugins/linked"));
+  for (const path of ["deploy/reset.md", "scripts/reset.ts"]) {
+    rmSync(join(source, path));
+    symlinkSync(join(root, "outside.ts"), join(source, path));
+    await assert.rejects(build(), refusesOnly(path));
+    rmSync(join(source, path));
+    writeFileSync(join(source, path), PROJECT[path]!);
+  }
 
   renameSync(join(source, "package-lock.json"), join(root, "kept"));
   await assert.rejects(build(), refusal(/package-lock\.json is missing/));
@@ -428,7 +447,7 @@ test("a release of this project can check itself and build itself again before n
   for (const path of optional) assert.equal(paths.includes(path), existsSync(join(ROOT, path)), path);
   assert.deepEqual(
     paths.filter((path) => path.startsWith("scripts/") && !optional.includes(path)),
-    ["backup", "doctor", "release", "restore"].map((script) => `scripts/${script}.ts`),
+    ["backup", "doctor", "release", "reset", "restore"].map((script) => `scripts/${script}.ts`),
   );
 
   const folder = unpack(archive, join(root, "clean"));
@@ -450,6 +469,26 @@ test("a release of this project can check itself and build itself again before n
   for (const id of ["packages", "home", "config"]) assert.equal(checks[id], "fail", id);
   assert.equal(checks.gateway, "ok");
   assert.ok(!existsSync(missing));
+
+  // The reset runs from the release too. Without a confirmation it only looks.
+  const used = join(root, "used-home");
+  write(used, [
+    ["config.yaml", "owner: Test\n"],
+    ["zorro.sqlite", ""],
+  ]);
+  const dry = spawnSync(process.execPath, ["--no-warnings", "scripts/reset.ts", "--home", used], {
+    cwd: folder,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: root },
+  });
+  // The home folder in HOME contains this home, which is fine. Only the other way round is refused.
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /^Dry run\. Nothing was changed/);
+  assert.deepEqual(readdirSync(used).sort(), ["config.yaml", "zorro.sqlite"]);
+  assert.deepEqual(
+    readdirSync(root).filter((file) => file.startsWith("used-home")),
+    ["used-home"],
+  );
 
   appendFileSync(join(folder, "src/main.ts"), "\n");
   const refused = run("--verify", ".");
@@ -479,8 +518,9 @@ test("the guides in a release link to what exists, and name commands that are th
 
   // README.md also has commands for the parts that stay behind, so only its links are checked.
   const guides = [...paths].filter((path) => path.endsWith(".md") && path !== "README.md");
-  for (const guide of ["app/README.md", "deploy/linux.md", "plugins/memory/README.md"])
+  for (const guide of ["app/README.md", "deploy/linux.md", "deploy/reset.md", "plugins/memory/README.md"])
     assert.ok(guides.includes(guide), guide);
+  assert.ok(read("README.md").includes("](deploy/reset.md)"));
   for (const guide of ["README.md", ...guides])
     for (const [, target] of read(guide).matchAll(/\]\(([^)\s]+)\)/g)) {
       if (/^[a-z]+:/.test(target!)) continue;
