@@ -154,10 +154,24 @@ test("a repeated click makes one chat, also at once and after a restart", option
   await ok(next, "/messages/context", { id: source.message, action: "delete" });
   assert.equal(await branch(next, source, "click"), first, "the same answer although the message is gone");
   assert.equal((await call(next, "/threads", { source, requestId: "new" })).status, 404);
-  // A repeat brings no deleted chat back.
+  // A repeat neither gives the deleted chat back nor makes another in its place, also after a restart.
   await ok(next, "/threads/update", { id: first, deleted: true });
-  assert.equal(await branch(next, source, "click"), first);
-  assert.equal((await list(next)).length, 2);
+  const stored = async ({ zorro }: App) =>
+    structuredClone((await zorro.harness.snapshot(Threads, zorro.ctx))!.threads);
+  const before = await stored(next);
+  assert.equal(before[first]!.deleted, true);
+  const refused = async (app: App) => {
+    const repeat = await call(app, "/threads", { source, requestId: "click" });
+    assert.deepEqual([repeat.status, await repeat.text()], [410, "That side chat was deleted"]);
+    // The id still stands for what it came with.
+    assert.equal((await call(app, "/threads", { source: other, requestId: "click" })).status, 409);
+    assert.deepEqual(await stored(app), before, "nothing was made or brought back");
+    const shown = await list(app);
+    assert.equal(shown.length, 2);
+    assert.ok(!shown.some(({ id }) => id === first));
+  };
+  await refused(next);
+  await refused(await restart(next));
 });
 
 test("only the newest request ids are kept", options, async (t) => {

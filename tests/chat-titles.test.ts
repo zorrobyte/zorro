@@ -265,7 +265,7 @@ test("a name that was still due when Zorro stopped is made at the next start", o
   await named(await restart(app), thread, SHORT);
 });
 
-test("Zorro does not see a name made from a message that is gone", options, async (t) => {
+test("hiding a message hides its name from Zorro, deleting takes it away", options, async (t) => {
   const { answer, open, restart } = fixture(t);
   const app = await open();
   const thread = await create(app);
@@ -278,16 +278,26 @@ test("Zorro does not see a name made from a message that is gone", options, asyn
   const change = (id: string, action: string) => ok(app, "/messages/context", { thread, id, action });
   await change(later.id, "delete");
   assert.equal(await titleForZorro(app, thread), SHORT, "another message does not matter");
+  assert.equal(await titleOf(app, thread), SHORT);
   await change(first!.id, "hide");
   assert.equal(await titleForZorro(app, thread), "");
+  assert.equal(await titleOf(app, thread), SHORT, "the owner still sees a hidden message, and its name");
   await change(first!.id, "show");
   assert.equal(await titleForZorro(app, thread), SHORT);
   await change(first!.id, "delete");
   assert.equal(await titleForZorro(app, thread), "");
+  assert.equal(await titleOf(app, thread), "");
   const next = await restart(app);
   assert.equal(await titleForZorro(next, thread), "");
+  assert.equal(await titleOf(next, thread), "");
+
+  // The start looks for names of deleted messages, and leaves what the owner chose, even in the same words.
   await ok(next, "/threads/update", { id: thread, title: "Walks" });
-  assert.equal(await titleForZorro(next, thread), "Walks");
+  const renamed = await restart(next);
+  assert.equal(await titleForZorro(renamed, thread), "Walks");
+  assert.equal(await titleOf(renamed, thread), "Walks");
+  await ok(renamed, "/threads/update", { id: thread, title: SHORT });
+  assert.equal(await titleOf(await restart(renamed), thread), SHORT);
 });
 
 test("a message deleted before its reply gives no new name, nor does a deleted chat", options, async (t) => {
@@ -307,12 +317,17 @@ test("a message deleted before its reply gives no new name, nor does a deleted c
   await setTimeout(50);
   blocked.resolve(fauxAssistantMessage("Too late."));
   await deleting;
+  assert.equal(await titleOf(app, thread), "");
+  assert.equal(await titleForZorro(app, thread), "");
 
+  // The next message gives the name, and nothing of the deleted one comes back.
   answer("Go ahead.");
   await say(app, thread, "Something else");
   const next = await restart(app);
-  assert.equal(await titleOf(next, thread), START);
-  assert.equal(await titleForZorro(next, thread), "");
+  assert.equal(await titleOf(next, thread), "Something else");
+  assert.equal(await titleForZorro(next, thread), "Something else");
+  const listed = JSON.stringify(await ok(next, "/threads"));
+  for (const stale of [START, SHORT]) assert.ok(!listed.includes(stale), stale);
   assert.equal(await titleOf(next, gone), undefined);
   const stored = (await next.zorro.harness.snapshot(Threads, next.zorro.ctx))!.threads[gone]!;
   assert.deepEqual([stored.title, stored.deleted], [START, true]);

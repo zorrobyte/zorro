@@ -77,8 +77,8 @@ The type of a file is read from its content. HTML and SVG open as plain text, so
 - **What is stored** is the two ids, next to the name of the chat. The new chat has its own empty context: no messages, permissions or approvals come along.
 - **In the list.** `/threads` and the `threads` event give such a chat a `source` with `thread`, `message` and `title`, the name its chat has now, which is empty if it has none. The link is `/#thread/<thread>/message/<message>`. Once the message or its chat is deleted, or the message is hidden from Zorro, there is `sourceUnavailable: true` instead. Showing the message again brings the `source` back. An archived chat stays a source.
 - **Its name** is "Side chat" until the first message gives it one, or the `title` that was sent. "New chat" uses only chats without a name again, so never this one.
-- **Repeating a request.** The same `requestId` with the same source and title gets the same chat, also after a restart, or once the message or that chat is deleted. With another source or title it gets 409. The newest 500 ids are kept; an older one makes a new chat. Without a `source`, `requestId` is ignored.
-- **Refused:** 400 for a malformed source or a missing `requestId`; 404 for a chat or message that does not exist or was deleted, for notes and other records, for a message of another chat, and for conversations that are not the owner's chats; 409 for a message hidden from Zorro.
+- **Repeating a request.** The same `requestId` with the same source and title gets the same chat, also after a restart, or once the message is deleted. Once that chat is deleted it gets 410, and no other chat is made. With another source or title it gets 409. The newest 500 ids are kept; an older one makes a new chat. Without a `source`, `requestId` is ignored.
+- **Refused:** 400 for a malformed source or a missing `requestId`; 404 for a chat or message that does not exist or was deleted, for notes and other records, for a message of another chat, and for conversations that are not the owner's chats; 409 for a message hidden from Zorro. For repeats see above.
 - **For other plugins.** `zorro.services.branchPoint(conversationId)` gives the source of a side chat, checked on every call, or undefined. Its `title` is empty if the name was made from a message Zorro may no longer see. Do not call it inside a commit.
 
 ### Names of side chats
@@ -87,10 +87,12 @@ A side chat without a name takes one from its first message with text. The code 
 
 - **Short messages**, up to 48 characters, are the name as they are, and it does not change.
 - **Longer ones** first give their beginning. After the first finished reply a name of at most seven words follows, once: the first thing asked for, without greeting, filler, addresses, long numbers, pasted text and code. If nothing fits, the beginning stays. Pages get the new name with the usual `threads` event.
-- **Names you give** stay, also when given while Zorro answers. Chats from before this existed keep their name, and the main chat has none.
+- **Names you give** stay, also when given while Zorro answers, or when they repeat a message you delete. The main chat has none.
 - **Secrets.** Sentences that look like they hold one are not used; without another sentence the chat stays unnamed until the next message. The check is that of the memory. A short message like "The password is plum", with a plain word as the secret, is not recognised and does show.
 - **Attachments** never give a name. A chat that starts with only a file is named after the next message with text.
-- **Deleted or hidden messages** give no new name, and Zorro no longer sees a name made from one. You still see it in the list until you rename the chat.
+- **Deleted messages** take the name made from them along, everywhere. The next message with text gives a new one. Names left from before this existed are taken away at the next start.
+- **Hidden messages** give no new name. You still see a name made from one, and Zorro does not.
+- **Older chats** may not say who gave their name. It counts as made by Zorro if it is exactly what a deleted message of yours would have given; any other name stays.
 
 ### Looking up other chats
 
