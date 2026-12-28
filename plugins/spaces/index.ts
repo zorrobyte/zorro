@@ -9,6 +9,7 @@ import { liveSection } from "../../src/live-section.ts";
 import { type Plugin, type PluginParts, say } from "../../src/plugin.ts";
 import { openFiles } from "../library/files.ts";
 import { fileName } from "../library/formats.ts";
+import { chatOf, chatsOff, chooseChat, parseChoice } from "./chat.ts";
 import { PAGE_POLICY, pageHtml, SHARED_POLICY, sharedHtml } from "./page.ts";
 import { NOT_PUBLIC, PREVIEW_POLICY, PUBLIC_POLICY, publicOriginOf, staticPage } from "./static.ts";
 import {
@@ -687,6 +688,18 @@ Make it work on a phone and look good on a dark background.`,
         const { count, drop } = await commit((tx) => purge(tx, (item) => item.id === id));
         await files.remove(drop);
         return count ? {} : missing;
+      }),
+
+      /** The side chat of a Space, for the owner's page alone: see chat.ts. */
+      "GET /spaces/chat": async (request) => {
+        const found = await chatOf(zorro, queryOf(request).id);
+        return "error" in found ? refuse(found) : sendJson(found);
+      },
+      "POST /spaces/chat": post(async (input, id) => {
+        const choice = parseChoice(input);
+        if ("error" in choice) return choice;
+        if (!zorro.services.threads) return chatsOff;
+        return (await commit((tx) => chooseChat(tx, id, choice))) ?? (await chatOf(zorro, id));
       }),
 
       // The published snapshot. Like every page of the backend it is behind the app's sign-in.

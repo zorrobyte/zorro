@@ -104,6 +104,18 @@ export const Shards = Array.from({ length: 16 }, (_, shard) =>
 );
 export const shardOf = (id: string) => Shards[Number.parseInt(id.slice(0, 2), 16) % Shards.length]!;
 
+/**
+ * Space id to the id of the side chat the owner chose for it: see chat.ts. Apart from the items, so that nothing that
+ * shows, copies or publishes a Space can take it along.
+ */
+export const Chats = defineDoc<{ chats: Record<string, string> }>({
+  kind: "zorro.spaces-chats",
+  version: 1,
+  scope: "session",
+  initial: () => ({ chats: {} }),
+  checkpointWhen: () => true,
+});
+
 export const fail = (error: string, status = 400): Failure => ({ error, status });
 export const missing = fail("There is no such Space.", 404);
 const noVersion = fail("That version is no longer kept.", 404);
@@ -384,6 +396,7 @@ export async function purge(
     if (records[id]) drop.push(...blobsOf(records[id]));
     delete records[id];
     delete items[id];
+    delete (await tx.doc(Chats)).chats[id];
   }
   return { count: ids.length, drop: [...new Set(drop)] };
 }

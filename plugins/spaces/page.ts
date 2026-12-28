@@ -46,7 +46,7 @@ const STYLE = `${BASE_STYLE}
     overflow-y: auto; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .row select { width: auto; max-width: 100%; }
   .links { border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; background: var(--panel); }
-  .links p { margin: 0; flex: 1 1 220px; }
+  .links p { margin: 0; flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
   #names { display: grid; grid-template-columns: 84px 1fr; gap: 8px; } #iconField { text-align: center; }
   #editor textarea { flex: 1; min-height: 240px; resize: none; font: 14px/1.5 ui-monospace, monospace; tab-size: 2; }
   #hint { margin: 0; }
@@ -79,7 +79,7 @@ const SCRIPT = `${PLAYER}
   };
   const FILES = Object.keys(HINTS);
   let items, trash = [], current, versions = [], opened, editing, dirty = false, ticket = 0, inTrash = false;
-  let publicLinks = false;
+  let publicLinks = false, side = {};
 
   const when = (at) => new Date(at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   const who = (by) => by === "zorro" ? "Zorro" : "you";
@@ -110,18 +110,22 @@ const SCRIPT = `${PLAYER}
     if (lock) lock.disabled = false;
   };
 
-  // Resolves to the entered text, or true when nothing was asked for; undefined when cancelled.
-  function ask(message, action, value) {
-    const box = $("ask"), field = $("askText");
+  // Resolves to the entered text, or true when nothing was asked for; undefined when cancelled. With options, the text
+  // is the value of the chosen one.
+  function ask(message, action, value, options) {
+    const box = $("ask"), field = $(options ? "askPick" : "askText");
     $("askMessage").textContent = message;
     $("askOk").textContent = action;
-    field.hidden = value === undefined;
+    $("askText").hidden = value === undefined || !!options;
+    $("askPick").hidden = !options;
+    if (options) field.replaceChildren(...options);
     field.value = value ?? "";
     box.returnValue = "";
     return new Promise((done) => {
       box.onclose = () => done(box.returnValue !== "ok" ? undefined : value === undefined ? true : field.value);
       box.showModal();
-      if (value !== undefined) field.select();
+      if (options) field.focus();
+      else if (value !== undefined) field.select();
     });
   }
   $("askForm").onsubmit = (event) => { event.preventDefault(); $("ask").close("ok"); };
@@ -243,9 +247,11 @@ const SCRIPT = `${PLAYER}
   }
   async function show(id, version) {
     const mine = ++ticket;
-    let detail, space;
+    let detail, space, chat;
     try {
-      [detail, space] = await Promise.all([call(link("item", id)), call(link("open", id, version))]);
+      [detail, space, chat] = await Promise.all([call(link("item", id)), call(link("open", id, version)),
+        // The Space also opens without it.
+        call(link("chat", id)).catch(() => ({}))]);
     } catch (error) {
       if (mine === ticket && error.code === 404) { close(); await refresh(); }
       throw error;
@@ -256,6 +262,7 @@ const SCRIPT = `${PLAYER}
     note("");
     $("reload").hidden = true;
     drawDetail();
+    drawChat(id, chat);
     drawList();
     panel("detail");
     const latest = space.version === detail.item.version;
@@ -304,12 +311,81 @@ const SCRIPT = `${PLAYER}
   });
   $("pin").onclick = run(() =>
     change("/spaces/update", { pinned: !current.pinned }, current.pinned ? "Unpinned." : "Pinned."));
-  $("discuss").onclick = () => {
-    const text = "Change my Space “" + current.title + "” (id " + current.id + "): ";
+  $("discuss").onclick = run(async () => {
+    const { id, title } = current;
+    const text = "Change my Space “" + title + "” (id " + id + "): ";
     if (window.zorroDraft) return window.zorroDraft(text);
+    // It waits in the Space's side chat, or else in the main one.
+    const { chat } = await loadChat(id).catch(() => ({}));
+    if (current?.id !== id) return;
     sessionStorage.setItem("zorro:draft", text);
-    location.assign("/");
-  };
+    location.assign(chat && !chat.archived ? chatLink(chat.id) : "/");
+  });
+
+  // ---- Its side chat ----
+
+  const chatLink = (id) => "/#thread/" + encodeURIComponent(id);
+  /** Shows what the server said about the side chat of a Space, unless another one is open by now. */
+  function drawChat(id, answer) {
+    if (current?.id !== id) return answer;
+    side = answer;
+    const { available, chat, ended } = side;
+    $("chat").hidden = !available;
+    $("chatNote").textContent = chat ? "Side chat: " + chat.title + (chat.archived ? " (archived)" : "")
+      : ended ? "The side chat of this Space was deleted." : "This Space has no side chat yet.";
+    $("chatOpen").textContent = !chat ? "Start side chat" : chat.archived ? "Open archived chat" : "Open side chat";
+    $("chatChoose").textContent = chat ? "Switch" : "Choose a chat";
+    $("chatUnlink").hidden = !chat;
+    return answer;
+  }
+  const loadChat = async (id) => drawChat(id, await call(link("chat", id)));
+  async function setChat(id, chat, base, archived) {
+    try {
+      drawChat(id, await call("/spaces/chat", { id, chat, base, archived }));
+    } catch (error) {
+      await loadChat(id).catch(() => {});
+      throw error;
+    }
+  }
+  $("chatOpen").onclick = run(async () => {
+    const { id, title } = current, before = side.chat;
+    let { chat } = await loadChat(id);
+    if (before && !chat) throw new Error("That side chat is no longer linked. Start or choose another one.");
+    if (!chat) {
+      // With a name, “New chat” does not take it for a blank one to use again.
+      chat = await call("/threads", { title });
+      try {
+        await setChat(id, chat.id, null);
+      } catch (error) {
+        // Refused for sure, so the empty chat that was made just now is of no use. Otherwise it may be linked already.
+        if (error.code >= 400 && error.code < 500)
+          await call("/threads/update", { id: chat.id, deleted: true }).catch(() => {});
+        throw error;
+      }
+    }
+    if (current?.id === id) location.assign(chatLink(chat.id));
+  });
+  $("chatChoose").onclick = run(async () => {
+    const { id, title } = current, base = side.chat?.id ?? null;
+    const { threads } = await call("/threads");
+    // Chats without a name or message are the ones “New chat” uses again.
+    const found = threads
+      .filter((chat) => chat.id !== "main" && !chat.channel && (chat.title || chat.last || chat.id === base))
+      .sort((a, b) => Number(a.archived) - Number(b.archived));
+    if (current?.id !== id) return;
+    if (!found.length) return note("There are no side chats to choose from yet.");
+    const options = found.map((chat) => el("option", { value: chat.id,
+      textContent: (chat.title || "Side chat") + (chat.archived ? " (archived)" : "") }));
+    const picked = await ask("Choose the side chat of “" + title + "”", "Choose", base ?? found[0].id, options);
+    if (picked === undefined || picked === base) return;
+    await setChat(id, picked, base, found.find((chat) => chat.id === picked)?.archived);
+    note("Side chat chosen.");
+  });
+  $("chatUnlink").onclick = run(async () => {
+    await setChat(current.id, null, side.chat.id);
+    note("Unlinked. The chat itself stays.");
+  });
+
   $("publish").onclick = run(async () => {
     const again = !!current.published;
     if (!(await ask(again
@@ -433,7 +509,10 @@ const SCRIPT = `${PLAYER}
   $("back").onclick = run(async () => { if (await leave()) close(); });
 
   addEventListener("beforeunload", (event) => { if (dirty) event.preventDefault(); });
-  addEventListener("focus", () => { refresh().catch(() => {}); });
+  addEventListener("focus", () => {
+    refresh().catch(() => {});
+    if (current) loadChat(current.id).catch(() => {});
+  });
   run(async () => {
     await refresh();
     const id = new URL(location.href).searchParams.get("id");
@@ -484,6 +563,12 @@ export const pageHtml = (maxTitle: number) => `<!doctype html>
         <label><span class="sr">Version history</span><select id="versions"></select></label>
         <button id="revert" type="button" class="main" hidden>Restore this version</button>
       </div>
+      <div id="chat" class="row links" hidden>
+        <p id="chatNote" class="dim"></p>
+        <button id="chatOpen" type="button"></button>
+        <button id="chatChoose" type="button"></button>
+        <button id="chatUnlink" type="button" hidden>Unlink</button>
+      </div>
       <div id="publishing" class="row links">
         <p id="published" class="dim"></p>
         <button id="publish" type="button"></button>
@@ -527,6 +612,7 @@ export const pageHtml = (maxTitle: number) => `<!doctype html>
   <form id="askForm">
     <p id="askMessage"></p>
     <input id="askText" aria-label="New value" maxlength="${maxTitle}">
+    <select id="askPick" aria-label="Side chat" hidden></select>
     <div class="row">
       <button id="askCancel" type="button">Cancel</button>
       <button id="askOk" class="main"></button>

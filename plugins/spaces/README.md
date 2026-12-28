@@ -19,6 +19,22 @@ A browser that does not support the `webrtc` policy is covered only by a script 
 
 Records are in Zorro's database and files in the `spaces` folder of Zorro's home. Back up both together.
 
+## Its side chat
+
+Each Space can have one side chat. **Start side chat** makes an ordinary one, named after the Space, and opens it. **Choose a chat** or **Switch** takes one there is, and **Unlink** only forgets the choice. Nothing is sent by any of this. **Ask Zorro to change it** leaves its unsent draft in that chat, or in the main one when there is none or it is archived.
+
+- **What is stored** is the id of the chat, in a record of its own (`zorro.spaces-chats`). Its name is looked up each time. Snapshots, public pages, downloads, the lists of Spaces and Zorro's tools never tell of it.
+- **What can be chosen:** side chats that are not deleted. An archived one has to be picked from the list. The main chat, a channel's chat and background work are refused. Several Spaces can share a chat.
+- **Deleting.** Once the chat is deleted, the Space has none. A Space in the trash keeps its choice, and deleting it forever removes it. The chat itself always stays, with its name.
+- **Without the chat plugin** the controls are hidden and the choice stays stored.
+
+| Route | Answer |
+| --- | --- |
+| `GET /spaces/chat?id=ID` | `{available, chat?: {id, title, archived}, ended?}`. `ended` says that the chosen chat was deleted. |
+| `POST /spaces/chat` with `{id, chat, base, archived?}` | The same. `chat` is the new choice and `base` the one it replaces, null for none. 409 if another one was chosen meanwhile, or for an archived chat without `archived: true`. |
+
+The page makes the chat with `POST /threads` and then links it. If a second tab was faster, the empty chat is deleted again. If the connection breaks between the two, an empty chat with the Space's name can be left in the list. A request id for blank chats in `POST /threads`, as there is for those with a `source`, would close that gap.
+
 ## Public pages
 
 Off by default. They are separate from snapshots: a static page that anyone with the link can see without signing in. To allow them, name the origin that serves them in `config.yaml`:
