@@ -215,6 +215,30 @@ test("verifying finds a lost license notice", (t) => {
   assert.throws(() => verifyApp(app, tools()), /empty license file: NOTICE\.md/);
 });
 
+test("verifying finds a license that is missing, a link, a folder or a replaced folder", (t) => {
+  const root = project(t);
+  const app = packageMac(root, () => ICON, tools());
+  const licenses = join(app, "Contents", "Resources", "licenses");
+  rmSync(join(licenses, "NOTICE.md"));
+  assert.throws(() => verifyApp(app, tools()), /missing license file: NOTICE\.md/);
+  put(join(licenses, "NOTICE.md"), "notice");
+
+  const electronLicense = join(licenses, "LICENSE.electron.txt");
+  rmSync(electronLicense);
+  symlinkSync(join(root, "package.json"), electronLicense);
+  assert.throws(() => verifyApp(app, tools()), /not a plain file: LICENSE\.electron\.txt/);
+  rmSync(electronLicense);
+  mkdirSync(electronLicense);
+  assert.throws(() => verifyApp(app, tools()), /not a plain file: LICENSE\.electron\.txt/);
+  rmSync(electronLicense, { recursive: true });
+
+  const real = join(root, "real-licenses");
+  mkdirSync(real);
+  rmSync(licenses, { recursive: true });
+  symlinkSync(real, licenses);
+  assert.throws(() => verifyApp(app, tools()), /expected a licenses directory/);
+});
+
 test("verifying finds a secret, a package or a link inside the app", (t) => {
   const app = packageMac(project(t), () => ICON, tools());
   verifyApp(app, tools());

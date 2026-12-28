@@ -148,6 +148,21 @@ function outputFolder(root: string): string {
   return folder;
 }
 
+/** Check the directory and each notice without following links. */
+function licenseProblems(resources: string): string[] {
+  const folder = join(resources, "licenses");
+  if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory())
+    return ["expected a licenses directory inside the app"];
+  const problems: string[] = [];
+  for (const name of Object.keys(LICENSES)) {
+    const entry = lstatSync(join(folder, name), { throwIfNoEntry: false });
+    if (!entry) problems.push(`missing license file: ${name}`);
+    else if (!entry.isFile()) problems.push(`license file is not a plain file: ${name}`);
+    else if (!entry.size) problems.push(`empty license file: ${name}`);
+  }
+  return problems;
+}
+
 /** Reads the app and changes nothing. */
 export function verifyApp(app: string, run: Run = runTool): void {
   const contents = join(app, "Contents");
@@ -156,9 +171,7 @@ export function verifyApp(app: string, run: Run = runTool): void {
   const problems = [
     ...signatureProblems(run(CODESIGN, ["--display", "--verbose=2", app]).stderr),
     ...payloadProblems(join(resources, "app")),
-    ...Object.keys(LICENSES)
-      .filter((name) => !lstatSync(join(resources, "licenses", name)).size)
-      .map((name) => `empty license file: ${name}`),
+    ...licenseProblems(resources),
     ...icnsProblems(readFileSync(join(resources, ICON))),
     ...infoProblems(readInfo(run, join(contents, "Info.plist")), readJson(join(resources, "app", "package.json")).version),
   ];
