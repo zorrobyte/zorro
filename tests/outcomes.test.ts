@@ -11,7 +11,10 @@ import { createModels, fauxProvider } from "@earendil-works/pi-ai";
 import {
   createRegistry,
   defineTask,
+  type GenerationHooks,
+  GenerationTask,
   Harness,
+  type HookApi,
   MemoryStorage,
   type ToolExecutionApi,
 } from "@earendil-works/pi-durable";
@@ -43,7 +46,14 @@ async function fixture(t: TestContext) {
   );
   t.after(() => harness.close(ctx));
   const main = await harness.root(ctx);
-  const zorro = { config: { owner: "Owner" }, now: () => "today", ctx, harness } as unknown as Zorro;
+  const zorro = {
+    config: { owner: "Owner" },
+    now: () => "today",
+    // A live section logs when it cannot be rendered.
+    log: (plugin: string, message: string) => assert.fail(`${plugin}: ${message}`),
+    ctx,
+    harness,
+  } as unknown as Zorro;
   const { routes, extension } = await goalsPlugin(zorro, {});
 
   const request = async (path: string, body?: unknown) => {
@@ -85,11 +95,21 @@ async function fixture(t: TestContext) {
     const result = await found.execute(args as never, api ?? (await newCall()), ctx);
     return JSON.stringify(result);
   };
-  const prompt = async () =>
-    (await extension!.sections![0]!.render(
-      { conversationId: main.id, agent: await main.agent(ctx), env: undefined, shown: {}, read: harness },
-      ctx,
-    ))!;
+  /** The goals as the plugin's own hook puts them in a request, in their tag. */
+  const prompt = async () => {
+    const registered = extension!.hooks!.filter(({ task }) => task === GenerationTask.definition.name);
+    assert.equal(registered.length, 1);
+    const { beforeRequest } = registered[0]!.handlers as Pick<GenerationHooks, "beforeRequest">;
+    const result = await beforeRequest({ messages: [] }, { conversationId: main.id } as HookApi, ctx);
+    const texts = result!.messages.flatMap((message) =>
+      message.role === "system" ? [message.sections?.goals] : [],
+    );
+    assert.equal(texts.length, 1);
+    const [text] = texts;
+    assert.ok(text, "the request has no goals");
+    assert.match(text, /^<goals>\nOwner's goals\. [\s\S]*\n<\/goals>$/);
+    return text;
+  };
   return { list, main, newCall, prompt, refused, request, save, seed, tool };
 }
 

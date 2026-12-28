@@ -6,7 +6,10 @@ import {
   createRegistry,
   defineTask,
   type EntryRecord,
+  type GenerationHooks,
+  GenerationTask,
   Harness,
+  type HookApi,
   MemoryStorage,
   ROOT_CONVERSATION_ID,
   type ToolExecutionApi,
@@ -26,7 +29,7 @@ test("goal save applies a replay only once and preserves later updates", async (
   );
   t.after(() => harness.close(ctx));
   const main = await harness.root(ctx);
-  const zorro = { config: { owner: "Owner" }, now: () => "today" } as Zorro;
+  const zorro = { harness, config: { owner: "Owner" }, now: () => "today" } as Zorro;
   const { extension } = await goals(zorro, {});
   const save = extension!.tools![0]!;
   assert.equal(save.replay, "safe");
@@ -52,19 +55,18 @@ test("goal save applies a replay only once and preserves later updates", async (
   await save.execute({ title: "toString", note: "second", next: "new next step" }, second, ctx);
   await save.execute({ title: "toString", note: "first", next: "old next step" }, first, ctx);
 
-  const rendered = await extension!.sections![0]!.render(
-    {
-      conversationId: main.id,
-      agent: await main.agent(ctx),
-      env: undefined,
-      shown: {},
-      read: harness,
-    },
-    ctx,
-  );
-  assert.match(rendered!, /next step: new next step/);
-  assert.equal(rendered!.match(/today: first/g)?.length, 1);
-  assert.equal(rendered!.match(/today: second/g)?.length, 1);
+  // The goals go into each request from this hook, as Pi would call it.
+  const live = extension!.hooks!.find(({ task }) => task === GenerationTask.definition.name)!;
+  const { beforeRequest } = live.handlers as GenerationHooks;
+  const request = await beforeRequest({ messages: [] }, { conversationId: main.id } as HookApi, ctx);
+  assert.equal(request!.messages.length, 1);
+  const message = request!.messages[0]!;
+  assert.ok(message.role === "system");
+  const rendered = message.sections?.goals;
+  assert.ok(rendered);
+  assert.match(rendered, /next step: new next step/);
+  assert.equal(rendered.match(/today: first/g)?.length, 1);
+  assert.equal(rendered.match(/today: second/g)?.length, 1);
 });
 
 test("multiple forget calls omit their own turn without losing earlier owner messages", () => {
