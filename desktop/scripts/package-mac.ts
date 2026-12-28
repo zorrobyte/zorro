@@ -23,6 +23,12 @@ export const MICROPHONE_REASON = "Zorro uses the microphone when you start dicta
 const NAME = "Zorro";
 const ICON = "Zorro.icns";
 const OUTPUT = ["dist", "mac"] as const;
+const LICENSES = {
+  "LICENSE.zorro.txt": ["project", "..", "LICENSE"],
+  "NOTICE.md": ["project", "NOTICE.md"],
+  "LICENSE.electron.txt": ["electron", "LICENSE"],
+  "LICENSES.chromium.html": ["electron", "LICENSES.chromium.html"],
+} as const;
 
 const CODESIGN = "/usr/bin/codesign";
 const DITTO = "/usr/bin/ditto";
@@ -150,6 +156,9 @@ export function verifyApp(app: string, run: Run = runTool): void {
   const problems = [
     ...signatureProblems(run(CODESIGN, ["--display", "--verbose=2", app]).stderr),
     ...payloadProblems(join(resources, "app")),
+    ...Object.keys(LICENSES)
+      .filter((name) => !lstatSync(join(resources, "licenses", name)).size)
+      .map((name) => `empty license file: ${name}`),
     ...icnsProblems(readFileSync(join(resources, ICON))),
     ...infoProblems(readInfo(run, join(contents, "Info.plist")), readJson(join(resources, "app", "package.json")).version),
   ];
@@ -185,12 +194,8 @@ export function packageMac(folder: string, icon: () => Buffer, run: Run = runToo
 
     const licenses = join(resources, "licenses");
     mkdirSync(licenses);
-    for (const [from, name] of [
-      [join(root, "NOTICE.md"), "NOTICE.md"],
-      [join(electron, "LICENSE"), "LICENSE.electron.txt"],
-      [join(electron, "LICENSES.chromium.html"), "LICENSES.chromium.html"],
-    ] as const)
-      writeFileSync(join(licenses, name), readFileSync(from));
+    for (const [name, [source, ...path]] of Object.entries(LICENSES))
+      writeFileSync(join(licenses, name), readFileSync(join(source === "project" ? root : electron, ...path)));
 
     const info = join(contents, "Info.plist");
     writeInfo(run, info, appInfo(readInfo(run, info), String(manifest.version)));

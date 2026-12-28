@@ -39,8 +39,10 @@ function put(path: string, content: string | Buffer = ""): void {
 
 /** A desktop folder with a stand-in for Electron. Its Info.plist files hold JSON, which the stand-in for plutil passes on. */
 function project(t: TestContext): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "zorro-package-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const project = realpathSync(mkdtempSync(join(tmpdir(), "zorro-package-")));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  put(join(project, "LICENSE"), "Zorro MIT");
+  const root = join(project, "desktop");
   put(
     join(root, "package.json"),
     JSON.stringify({
@@ -146,6 +148,8 @@ test("the app holds compiled code and a short package.json, and nothing left ove
 
   const resources = join(app, "Contents", "Resources");
   assert.deepEqual(readdirSync(resources).sort(), ["Zorro.icns", "app", "licenses"]);
+  assert.equal(readFileSync(join(resources, "licenses", "LICENSE.zorro.txt"), "utf8"), "Zorro MIT");
+  assert.equal(readFileSync(join(resources, "licenses", "NOTICE.md"), "utf8"), "notice");
   assert.deepEqual(readdirSync(join(resources, "app")).sort(), ["dist", "package.json"]);
   assert.deepEqual(readdirSync(join(resources, "app", "dist")).sort(), ["main.js", "window-state.js"]);
   assert.deepEqual(JSON.parse(readFileSync(join(resources, "app", "package.json"), "utf8")), {
@@ -203,6 +207,12 @@ test("only the exact Electron that package.json names is used", (t) => {
   assert.throws(() => packageMac(root, () => ICON, tools()), /not downloaded/);
   const real = JSON.parse(readFileSync(join(DESKTOP, "package.json"), "utf8"));
   assert.equal(real.devDependencies.electron, "45.2.1");
+});
+
+test("verifying finds a lost license notice", (t) => {
+  const app = packageMac(project(t), () => ICON, tools());
+  put(join(app, "Contents", "Resources", "licenses", "NOTICE.md"), "");
+  assert.throws(() => verifyApp(app, tools()), /empty license file: NOTICE\.md/);
 });
 
 test("verifying finds a secret, a package or a link inside the app", (t) => {

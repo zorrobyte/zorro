@@ -133,7 +133,7 @@ npm run package:mac
 
 The first two commands need the internet, unless npm and Electron are in their caches. The last one works offline. It uses only the Electron version in `package.json`, the TypeScript compiler from `npm ci`, and macOS's own `ditto`, `plutil` and `codesign`. electron-builder is not needed.
 
-The result is `dist/mac/Zorro.app`, for the same kind of processor as the installed Electron. Its code is only the freshly compiled `src` and a short `package.json`; license texts are next to it. Settings, sign-ins, keys and npm packages are not in it. The icon is drawn from `src/icon.ts`. The script never installs or starts the app, and stops if `dist/mac/Zorro.app` already exists.
+The result is `dist/mac/Zorro.app`, built for the same processor as the installed Electron. It contains the freshly compiled `src` and a short `package.json`. The packager copies Zorro’s MIT license from the repository root into `Contents/Resources/licenses` alongside the Friday attribution and the Electron and Chromium licenses. It leaves out settings, sign-ins, keys and npm packages. The icon is drawn from `src/icon.ts`. The script stops if `dist/mac/Zorro.app` already exists and leaves installation and startup to you.
 
 Before the app gets its final name, the script checks its signature, icon, `Info.plist` and contents. To repeat the checks, which change nothing:
 
