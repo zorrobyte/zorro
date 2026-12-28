@@ -14,6 +14,7 @@ import type { Config } from "../../src/config.ts";
 import { sendJson as json, readJson } from "../../src/http.ts";
 import { buildModels } from "../../src/models.ts";
 import type { Plugin } from "../../src/plugin.ts";
+import { createAvatar } from "./avatar.ts";
 import { checkPage, instructionsFor, nameOf, openProfile, originalSoul, withName } from "./identity.ts";
 import { choicesOf, settle, thinkingProblem } from "./models.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
@@ -82,6 +83,7 @@ export const createPreferences =
     const choices = choicesOf(modelsFor(config), config);
     const defaults = { model: config.model, thinking: config.thinking };
     const stored = readPreferences(home);
+    const avatar = createAvatar(home);
     let { unreadable } = stored;
     const { name: oldName, persona: oldPersona, ...settings } = stored.saved;
     /** The model and thinking level alone. */
@@ -239,6 +241,7 @@ export const createPreferences =
       return {
         name,
         persona,
+        avatar: avatar.info(),
         model: current.model,
         thinking: current.thinking,
         customized: Object.keys(saved).length > 0 || name !== DEFAULT_NAME || persona !== shown(original),
@@ -300,10 +303,13 @@ export const createPreferences =
           return trouble ? json({ error: trouble }, 409) : json(pages());
         },
         "POST /identity/pages": saving(edit, "Expected the page as JSON.", pages),
+        "GET /identity/avatar": avatar.image,
+        "POST /identity/avatar": saving(avatar.save, "Expected a square picture as JSON.", avatar.info),
       },
 
       async start() {
         await removeLeftovers(home);
+        await avatar.load();
         // main.ts has created the pages already. Without it, the persona Zorro was opened with becomes the first one.
         const given =
           (await readText(home, "SOUL.md")) === undefined

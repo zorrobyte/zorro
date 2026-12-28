@@ -465,7 +465,7 @@ test("what has no feature behind it is marked as unavailable", async () => {
     ["computer", "Control of your screen"],
     ["files", "Other folders on your computer"],
     ["devices", "Signed-in devices"],
-    ["voice", "Picture or talking face"],
+    ["voice", "Picture"],
     ["logout", "Log out"],
   ] as const) {
     await page.settings(route);

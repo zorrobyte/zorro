@@ -35,6 +35,7 @@ import type { Plugin } from "../src/plugin.ts";
 type App = Awaited<ReturnType<typeof openZorro>>;
 type State = {
   name: string;
+  avatar: { side: number; version: string | null; warning?: string };
   persona: string;
   model: string;
   thinking: string;
@@ -122,6 +123,53 @@ const agentOf = async ({ zorro }: App) => {
   const { model, thinkingLevel, instructions } = await zorro.main.agent(zorro.ctx);
   return { model: `${model?.provider}/${model?.modelId}`, thinkingLevel, instructions };
 };
+
+test("private avatars survive restart, reject stale changes and stay out of the prompt", async (t) => {
+  const { open, home, logs } = fixture(t);
+  const app = await open();
+  const path = join(home, "avatar.rgba64");
+  const endpoint = "http://localhost/identity/avatar";
+  const picture = (service: App) => service.fetch(new Request(endpoint));
+  const update = (service: App, version: string | null, pixels: string | null) =>
+    service.fetch(
+      new Request(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version, pixels }),
+      }),
+    );
+  const before = await agentOf(app);
+  const { side, version } = (await view(app)).avatar;
+  assert.equal(version, null);
+  assert.equal((await picture(app)).status, 404);
+  const pixels = Buffer.alloc(side * side * 4, 255).toString("base64");
+  for (const bad of ["https://example.org/image", "<svg/>", pixels.slice(1), `${pixels} `]) {
+    assert.equal((await update(app, null, bad)).status, 400);
+  }
+  assert.equal(existsSync(path), false);
+  assert.equal((await update(app, null, pixels)).status, 200);
+  const saved = (await view(app)).avatar;
+  assert.ok(saved.version);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal((await update(app, null, null)).status, 409);
+  const image = await picture(app);
+  assert.equal(image.headers.get("content-type"), "image/png");
+  assert.match(image.headers.get("cache-control")!, /no-store/);
+  const png = Buffer.from(await image.arrayBuffer());
+  assert.equal(png.readUInt32BE(16), side);
+  assert.equal(png.readUInt32BE(20), side);
+  assert.deepEqual(await agentOf(app), before);
+  assert.ok(!JSON.stringify(await view(app)).includes(pixels));
+  await app.close();
+  const next = await open();
+  assert.deepEqual((await view(next)).avatar, saved);
+  assert.deepEqual(Buffer.from(await (await picture(next)).arrayBuffer()), png);
+  assert.equal((await update(next, saved.version, null)).status, 200);
+  assert.equal((await picture(next)).status, 404);
+  assert.equal(existsSync(path), false);
+  assert.equal((await view(next)).avatar.version, null);
+  assert.ok(!logs.join("").includes(pixels));
+});
 
 test("choices reach the main agent, survive a restart and can be taken back", async (t) => {
   const { home, file, open } = fixture(t);

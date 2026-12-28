@@ -806,7 +806,9 @@
     #zorro-call #call-close { flex: none; width: 44px; padding: 0; background: transparent; border-color: transparent; }
     #zorro-call #call-avatar { flex: none; width: 60px; height: 60px; padding: 0; display: grid; place-items: center;
       background: var(--c-card); border: 2px solid var(--c-line); border-radius: 50%; box-shadow: 0 8px 24px rgb(0 0 0 / .45); }
-    #call-avatar img { width: 32px; height: 32px; }
+    #call-avatar img { width: 32px; height: 32px; border-radius: 50%; }
+    #call-avatar img[src^="/identity/avatar"] { width: 48px; height: 48px; }
+    #zorro-call[data-motion=off] #call-avatar { animation: none !important; }
     #zorro-call[data-phase=listening] #call-avatar, #zorro-call[data-phase=speaking] #call-avatar { border-color: var(--c-go); }
     #zorro-call[data-phase=speaking] #call-avatar { background: color-mix(in srgb, var(--c-go) 30%, var(--c-card)); }
     #zorro-call[data-phase=unsent] #call-avatar { border-color: var(--c-bad); }
@@ -894,9 +896,13 @@
     view.avatar = el(
       "button",
       { type: "button", id: "call-avatar", onclick: act.toggle, aria: { "aria-controls": "call-panel" } },
-      el("img", { src: "/mark.svg", alt: "" }),
+      el("img", { src: window.zorroAvatar?.current() ?? "/mark.svg", alt: "" }),
     );
     view.root = el("div", { id: "zorro-call", hidden: true, onkeydown: act.key }, view.panel, view.avatar);
+    const motion = () => { view.root.dataset.motion = window.zorroCallMotion?.() ?? (store.get("zorro.voice.motion") || "on"); };
+    motion();
+    window.addEventListener("zorro-call-motion", motion);
+    window.addEventListener("storage", motion);
     document.head.append(el("style", { textContent: CSS }));
     document.body.append(view.root);
     return view;

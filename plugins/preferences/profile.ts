@@ -16,7 +16,7 @@ export type Profile = Record<PageFile, string>;
 /** Far more than either page may hold when it is saved, for one that was written by hand. */
 const MAX_BYTES = 256 * 1024;
 /** What a crash can leave behind. Nothing else in the home is ever removed. */
-const TEMPORARY = /^(?:IDENTITY\.md|SOUL\.md|preferences\.json)\.[0-9a-f-]{36}\.tmp$/;
+const TEMPORARY = /^(?:IDENTITY\.md|SOUL\.md|preferences\.json|avatar\.rgba64)\.[0-9a-f-]{36}\.tmp$/;
 
 const codeOf = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code;
 const unusable = (name: string, why: string) => new PreferenceError(`${name} ${why}.`, 409);

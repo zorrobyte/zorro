@@ -359,9 +359,27 @@
     call.onclick = () => window.zorroCall();
   }
 
-  async function loadName() {
-    const saved = await fetch("/preferences/state").then((response) => (response.ok ? response.json() : undefined), () => undefined);
-    if (typeof saved?.name !== "string" || !saved.name) return;
+  let profileRequest = 0, picture = "/mark.svg";
+  const pictureUrl = (version) => version ? `/identity/avatar?v=${encodeURIComponent(version)}` : "/mark.svg";
+  function setPicture(version) {
+    ++profileRequest;
+    const next = pictureUrl(version);
+    picture = next;
+    for (const image of document.querySelectorAll("#rail .avatar img, #agent > img, #agent-me img, #call-avatar img")) {
+      if (image.getAttribute("src") === next) continue;
+      image.onerror = () => {
+        image.onerror = null;
+        image.src = "/mark.svg";
+      };
+      image.src = picture;
+    }
+  }
+  window.zorroAvatar = { current: () => picture, url: pictureUrl, set: setPicture };
+  async function loadProfile() {
+    const mine = ++profileRequest;
+    const saved = await fetch("/preferences/state").then((response) => (response.ok ? response.json() : undefined)).catch(() => undefined);
+    if (mine !== profileRequest || typeof saved?.name !== "string" || !saved.name) return;
+    setPicture(saved.avatar?.version);
     agentName = saved.name;
     avatar.setAttribute("aria-label", agentName);
     if (byId("agent-name")) byId("agent-name").textContent = saved.name;
@@ -373,10 +391,10 @@
     if (document.hidden) return;
     void check();
     if (rail) void loadSpaces();
+    void loadProfile();
   }
   refresh();
   document.addEventListener("visibilitychange", refresh);
-  void loadName();
   if (composer()) window.zorroDraft(take(DRAFT));
   if (byId("words") && take(SEARCH)) window.zorroSearch();
 })();

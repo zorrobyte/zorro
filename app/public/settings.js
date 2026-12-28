@@ -91,6 +91,7 @@
   // Shared with voice.js, which reads them each time it needs them.
   const VOICE = { voice: "zorro.voice.voice", rate: "zorro.voice.rate", notify: "zorro.voice.notify",
     consent: "zorro.voice.consent", localConsent: "zorro.voice.localConsent" };
+  window.zorroCallMotion = () => local.get("zorro.voice.motion") || "on";
 
   // ---- The server ----
 
@@ -935,7 +936,84 @@
     if (speech.problem) unavailable(box, "Voice", speech.problem);
     else if (speech.kind === "local") await ownVoice(box, here);
     else browserVoice(box);
-    unavailable(group(page, "Avatar"), "Picture or talking face", "Zorro only has its built-in mark.");
+    if (!here()) return;
+    const avatar = group(page, "Avatar");
+    if (window.zorroCall) toggle(avatar, "Animate during calls", "The avatar pulses when Zorro listens or speaks. Reduced motion takes precedence.",
+      window.zorroCallMotion() !== "off", (on) => {
+        local.set("zorro.voice.motion", on ? "on" : "off");
+        window.dispatchEvent(new CustomEvent("zorro-call-motion"));
+      });
+    const profile = await optional("/preferences/state");
+    if (!here()) return;
+    if (!profile?.avatar || !window.zorroAvatar || typeof createImageBitmap !== "function")
+      return unavailable(avatar, "Picture", "Requires the preferences plugin and image support in this app.");
+    pictureEditor(avatar, profile.avatar, here);
+  }
+  /** Draw the middle square locally. Only its RGBA pixels go to the owner's backend, on Save. */
+  function pictureEditor(box, info, here) {
+    const { side } = info, limit = 12 * 1024 * 1024;
+    const input = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true, "aria-label": "Choose avatar file" });
+    const current = el("img", { className: "zs-avatar", alt: "Current avatar", src: window.zorroAvatar.url(info.version) });
+    const preview = el("canvas", { className: "zs-avatar", width: side, height: side, hidden: true, "aria-label": "New avatar preview" });
+    const choose = action("Choose picture", () => { input.click(); }, { done: "" });
+    const reset = action("Use default", () => update(null));
+    const save = action("Save picture", () => {
+      const pixels = preview.getContext("2d").getImageData(0, 0, side, side).data;
+      let binary = "";
+      for (let i = 0; i < pixels.length; i += 8192) binary += String.fromCharCode(...pixels.subarray(i, i + 8192));
+      return update(btoa(binary));
+    }, { kind: "primary" });
+    const discard = action("Cancel", () => { showPreview(false); choose.focus(); }, { done: "" });
+    function showPreview(editing) {
+      preview.hidden = save.hidden = discard.hidden = !editing;
+      current.hidden = editing;
+      reset.hidden = editing || (!info.version && !info.warning);
+      unsaved = () => !preview.hidden;
+    }
+    async function update(pixels) {
+      choose.disabled = discard.disabled = true;
+      try {
+        const saved = await call("/identity/avatar", { version: info.version, pixels });
+        window.zorroAvatar.set(saved.version);
+        if (!here()) return;
+        info = saved;
+        current.src = window.zorroAvatar.url(info.version);
+        warning.hidden = true;
+        showPreview(false);
+        choose.focus();
+      } finally {
+        choose.disabled = discard.disabled = false;
+      }
+    }
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      input.value = "";
+      if (!file) return;
+      if (!["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > limit)
+        return say("Choose a PNG, JPEG or WebP up to 12 MB.", true);
+      choose.disabled = save.disabled = reset.disabled = discard.disabled = true;
+      let image;
+      try {
+        image = await createImageBitmap(file);
+        if (!here()) return;
+        const { width, height } = image, edge = Math.min(width, height);
+        const context = preview.getContext("2d");
+        context.clearRect(0, 0, side, side);
+        context.drawImage(image, (width - edge) / 2, (height - edge) / 2, edge, edge, 0, 0, side, side);
+        showPreview(true);
+        say("Preview only. Save to use this picture on your devices.");
+      } catch {
+        if (here()) say("Couldn’t read that picture. Choose another file.", true);
+      } finally {
+        image?.close();
+        choose.disabled = save.disabled = reset.disabled = discard.disabled = false;
+      }
+    };
+    const warning = el("p", { className: "zs-note zs-bad", hidden: !info.warning, textContent: info.warning ?? "" });
+    box.append(input, warning);
+    row(box, "Picture", "Choose a PNG, JPEG or WebP up to 12 MB. Only the square preview is saved on your server.",
+      current, preview, choose, save, discard, reset);
+    showPreview(false);
   }
   function browserVoice(box) {
     const synth = "SpeechSynthesisUtterance" in window ? window.speechSynthesis : undefined;
@@ -1186,7 +1264,7 @@
         ["Deleted chats", "delete erase remove privacy database"], ["Knowledge", "memory facts forget learning pause markdown user.md memory.md"], ["Files and trash", "delete restore"],
         ["Backup and restore from here", "archive move host"], ["Import from another assistant", "migrate memory facts paste"]] },
     { id: "voice", label: "Voice and avatar", render: voice,
-      finds: [["Voice", "speak read aloud sound"], ["Speed", "rate faster slower"], ["Preview", "listen"], ["Picture or talking face", "avatar image"]] },
+      finds: [["Voice", "speak read aloud sound"], ["Speed", "rate faster slower"], ["Preview", "listen"], ["Picture", "avatar image"], ["Animate during calls", "pulse motion"]] },
     { id: "help", label: "Help & support", render: help,
       finds: [["Guide and problem report", "help pages manual documentation bug issue"], ["Ask Zorro", "question how"],
         ["Connection", "status health online"], ["Activity", "background"]] },
@@ -1281,6 +1359,7 @@
     #zorro-settings .zs-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; width: 100%; min-height: 56px; padding: 10px 16px;
       border-radius: 0; color: inherit; text-align: left; text-decoration: none; }
     #zorro-settings .zs-row + .zs-row { border-top: 1px solid var(--zs-line); }
+    #zorro-settings .zs-avatar { width: 56px; height: 56px; border-radius: 50%; object-fit: cover; }
     #zorro-settings .zs-open { flex-wrap: nowrap; font-weight: 400; }
     #zorro-settings .zs-open:hover { background: var(--zs-raised); }
     #zorro-settings .zs-text { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }

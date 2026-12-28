@@ -1182,7 +1182,7 @@
     dim(`Nothing changes until you save ${IDENTITY}.`));
   const naming = el("form", { id: "agent-naming", className: "agent-compose" }, nameFields);
   const menuNote = el("div", {});
-  const voice = button("voice", "Voice preferences", () => window.zorroSettings("voice"), { id: "agent-voice" });
+  const voice = button("voice", "Voice and avatar", () => window.zorroSettings("voice"), { id: "agent-voice" });
   const menu = el("section", { id: "agent-menu", className: "agent-menu", hidden: true, "aria-label": "Name and voice" }, menuNote, naming, voice);
   /** A name that was typed and not reviewed yet stays, whatever is loaded meanwhile. */
   let nameTyped = false;
