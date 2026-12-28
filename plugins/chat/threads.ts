@@ -42,6 +42,7 @@ import {
 // Types only: channel.ts needs the list of threads from here.
 import type { ChannelLink, ChannelProvider } from "./channel.ts";
 import { commitWithoutPending, pendingIn } from "./checkpoints.ts";
+import { createListCache } from "./list-cache.ts";
 import { matcher, snippet } from "./matching.ts";
 import { excerpt, firstTitle, shortTitle } from "./titles.ts";
 
@@ -159,6 +160,8 @@ export interface ThreadView {
   /** Where the messages of this chat come from. The app can read it, but not write to it. */
   channel?: ChannelProvider;
 }
+/** The part of a `ThreadView` that takes reading the conversation. */
+type Summary = Pick<ThreadView, "busy" | "unread" | "last">;
 export type MarksView = Omit<MarksState, "notes" | "deleted" | "hidden"> & {
   deleted: string[];
   hidden: string[];
@@ -311,6 +314,8 @@ export function createThreads(zorro: Zorro) {
   const owner = zorro.config.owner;
   /** Conversation ids of the threads, kept here so hooks and observers can ask without a read. */
   const known = new Set<number>();
+  /** Whoever observes the commits reports them here. Until then every list reads every chat. */
+  const listCache = createListCache<Summary | undefined>();
   /** Deleted threads whose work is still being stopped, and names being made. */
   const endings = new Set<Promise<void>>();
   /** Nobody waits for this work, but closing does: see `stop`. */
@@ -512,15 +517,28 @@ export function createThreads(zorro: Zorro) {
     return remember(id);
   }
 
-  /** The source of a thread as it is now, with its name for the owner. It reads one entry by id and scans nothing. */
-  async function pointOf({ thread, message }: BranchSource): Promise<BranchPoint | undefined> {
+  /** Whether the owner and Zorro can both see a message of this chat. It reads one entry by id and scans nothing. */
+  async function isSeen(chat: ConversationId, message: string): Promise<boolean> {
     const entry = await zorro.harness.commit((tx) => tx.entry(Number(message) as EntryId), zorro.ctx);
-    if (!entry || !toMessage(entry)) return undefined;
-    if (isGone(await marksOf({ id: entry.conversationId }), entry.id)) return undefined;
+    if (entry?.conversationId !== chat || !toMessage(entry)) return false;
+    return !isGone(await marksOf({ id: chat }), entry.id);
+  }
+
+  /** A source that can be seen, with the name its chat has for the owner; undefined once that chat is deleted. */
+  const named = (
+    state: Readonly<ThreadsState> | undefined,
+    { thread, message }: BranchSource,
+  ): BranchPoint | undefined =>
+    chatIn(state, thread) === undefined
+      ? undefined
+      : { thread, message, title: titleOf(thread, state?.threads[thread]) };
+
+  /** The source of a thread as it is now, with its name for the owner. */
+  async function pointOf(source: BranchSource): Promise<BranchPoint | undefined> {
+    const chat = chatIn(await zorro.harness.snapshot(Threads, zorro.ctx), source.thread);
+    if (chat === undefined || !(await isSeen(chat, source.message))) return undefined;
     // Read last: a message or chat deleted since the marks were read has taken the name along.
-    const state = await zorro.harness.snapshot(Threads, zorro.ctx);
-    if (chatIn(state, thread) !== entry.conversationId) return undefined;
-    return { thread, message, title: titleOf(thread, state?.threads[thread]) };
+    return named(await zorro.harness.snapshot(Threads, zorro.ctx), source);
   }
 
   /** The source of a thread by its conversation id, with the name that Zorro may know: see branch.ts. */
@@ -613,39 +631,64 @@ export function createThreads(zorro: Zorro) {
     }, zorro.ctx);
   }
 
+  /** What the list tells about the messages of one conversation. Undefined when there is no such conversation. */
+  async function summarise(id: ConversationId, seen: number): Promise<Summary | undefined> {
+    const { harness, main, ctx } = zorro;
+    const conversation = id === main.id ? main : await harness.conversation(id, ctx);
+    if (!conversation) return undefined;
+    const skip = goneFrom(await marksOf(conversation));
+    const fresh = await scanHistory(conversation, ctx, 100, toMessage, { after: seen, skip });
+    const last = fresh.at(-1) ?? (await scanHistory(conversation, ctx, 1, toMessage, { skip }))[0];
+    return {
+      busy: (await harness.snapshot(LiveDoc, id, ctx))?.run !== undefined,
+      unread: fresh.filter((message) => message.role === "zorro").length,
+      ...(last ? { last: { role: last.role, text: excerpt(last.text, 100), at: last.at } } : {}),
+    };
+  }
+
+  /** Reads the messages only of chats that changed since the last list: see list-cache.ts. */
   async function list(): Promise<ThreadView[]> {
     const { harness, main, ctx } = zorro;
     const state = await harness.snapshot(Threads, ctx);
-    const view = async (id: string, conversationId: ConversationId, thread: Partial<Thread>) => {
-      const conversation = id === MAIN ? main : await harness.conversation(conversationId, ctx);
-      if (!conversation) return undefined;
-      const skip = goneFrom(await marksOf(conversation));
-      const fresh = await scanHistory(conversation, ctx, 100, toMessage, { after: thread.read ?? 0, skip });
-      const last = fresh.at(-1) ?? (await scanHistory(conversation, ctx, 1, toMessage, { skip }))[0];
-      const source = thread.source && (await pointOf(thread.source));
-      const busy = (await harness.snapshot(LiveDoc, conversationId, ctx))?.run !== undefined;
-      // Read last, as the message that gave the name may have been deleted meanwhile.
-      const now = (await harness.snapshot(Threads, ctx))?.threads[id];
-      if (now?.deleted) return undefined;
+    const chats: { id: string; chat: ConversationId; thread: Partial<Thread> }[] = [
+      { id: MAIN, chat: main.id, thread: { read: state?.main?.read } },
+      ...Object.entries(state?.threads ?? {})
+        .filter(([, thread]) => !thread.deleted)
+        .map(([id, thread]) => ({ id, chat: Number(id) as ConversationId, thread })),
+    ];
+    listCache.retain(new Set(chats.map(({ chat }) => chat)));
+    const found = await Promise.all(
+      chats.map(async ({ id, chat, thread }) => {
+        const seen = thread.read ?? 0;
+        const origin = thread.source && chatIn(state, thread.source.thread);
+        const [summary, sourceSeen] = await Promise.all([
+          listCache.summary(chat, seen, () => summarise(chat, seen)),
+          thread.source && origin !== undefined
+            ? listCache.source(chat, origin, () => isSeen(origin, thread.source!.message))
+            : false,
+        ]);
+        return { id, thread, summary, sourceSeen };
+      }),
+    );
+    // Read last, as a message that gave a name, or the chat of a source, may have been deleted meanwhile.
+    const now = await harness.snapshot(Threads, ctx);
+    const [first, ...others] = found.map(({ id, thread, summary, sourceSeen }) => {
+      if (!summary || now?.threads[id]?.deleted) return undefined;
+      const { busy, unread, last } = summary;
+      const source = thread.source && sourceSeen ? named(now, thread.source) : undefined;
       const item: ThreadView = {
         id,
-        title: titleOf(id, now),
+        title: titleOf(id, now?.threads[id]),
         pinned: thread.pinned ?? false,
         archived: thread.archived ?? false,
         busy,
-        unread: fresh.filter((message) => message.role === "zorro").length,
-        ...(last ? { last: { role: last.role, text: excerpt(last.text, 100), at: last.at } } : {}),
+        unread,
+        ...(last ? { last } : {}),
         ...(source ? { source } : thread.source ? { sourceUnavailable: true as const } : {}),
         ...(thread.channel ? { channel: thread.channel.provider } : {}),
       };
       return { item, sort: last?.at ?? thread.createdAt ?? 0 };
-    };
-    const [first, ...others] = await Promise.all([
-      view(MAIN, main.id, { read: state?.main?.read }),
-      ...Object.entries(state?.threads ?? {})
-        .filter(([, thread]) => !thread.deleted)
-        .map(([id, thread]) => view(id, Number(id) as ConversationId, thread)),
-    ]);
+    });
     const sorted = others
       .flatMap((other) => (other ? [other] : []))
       .sort((a, b) => Number(b.item.pinned) - Number(a.item.pinned) || b.sort - a.sort);
@@ -1139,6 +1182,7 @@ export function createThreads(zorro: Zorro) {
     update,
     markRead,
     list,
+    listCache,
     page,
     search,
     settleTitle,

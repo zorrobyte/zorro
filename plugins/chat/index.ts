@@ -120,13 +120,16 @@ const plugin: Plugin = (zorro) => {
       const observation = zorro.harness.observeCommits({
         advance({ changes }) {
           for (const change of changes) {
+            // The list hears of a change before anything else here, whether or not a page is open.
             if (change.type === "entry") {
+              threads.listCache.changed(change.value.conversationId);
               if (isChat(change.value.conversationId)) announce();
             } else if (change.type === "document" && change.kind === "change") {
               const { record, value, conversationId } = change;
               if (record.kind === Threads.definition.kind) announce();
               if (conversationId === undefined || !isChat(conversationId)) continue;
               if (record.kind === Marks.definition.kind) {
+                threads.listCache.changed(conversationId, true);
                 const event = { type: "marks", marks: marksView(value as Parameters<typeof marksView>[0]) };
                 for (const stream of [...streams])
                   if (stream.conversationId === conversationId) stream.send(event);
@@ -134,6 +137,7 @@ const plugin: Plugin = (zorro) => {
               } else if (record.kind === "pi.live") {
                 const now = (value as LiveState).run !== undefined;
                 if (busy.get(conversationId) !== now) {
+                  threads.listCache.changed(conversationId);
                   announce();
                   if (!now && threads.isThread(conversationId)) threads.settleTitle(conversationId);
                 }
@@ -142,9 +146,15 @@ const plugin: Plugin = (zorro) => {
             }
           }
         },
-        end() {},
+        // Also after an error above: no change is heard from then on, so nothing may be kept.
+        end: () => threads.listCache.close(),
       });
-      detach = () => observation.detach();
+      // Not before, as `threads.start` may still have changed something.
+      threads.listCache.follow();
+      detach = () => {
+        observation.detach();
+        threads.listCache.close();
+      };
     },
 
     async stop() {
