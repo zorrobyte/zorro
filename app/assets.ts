@@ -36,6 +36,7 @@ const FEATURES = [
   "outcomes.js",
   "stream.js",
   "call.js",
+  "keys.js",
 ];
 
 export function clientRoutes(): Record<string, () => Response> {

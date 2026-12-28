@@ -119,11 +119,13 @@ async function open(
     served = {},
     session = storage(),
     globals = {},
+    navigator = { platform: "MacIntel" },
   }: {
     ids?: string[];
     served?: Record<string, unknown>;
     session?: ReturnType<typeof storage>;
     globals?: Record<string, unknown>;
+    navigator?: { platform: string; userAgent?: string };
   } = {},
 ) {
   const elements = new Map(["rail", ...ids].map((id) => [id, new Element()]));
@@ -151,7 +153,7 @@ async function open(
     location: { pathname, search, hash, href, assign: (to: string) => went.push(to) },
     sessionStorage: session,
     localStorage: storage(),
-    navigator: { platform: "MacIntel" },
+    navigator,
     URL,
     Event: CustomEvent,
     fetch: async (path: string, { method = "GET" }: { method?: string } = {}) => {
@@ -199,6 +201,8 @@ async function open(
       return {
         dialog,
         labels,
+        /** The keys beside each name. A line without keys has none. */
+        keys: () => buttons.map((button) => button.children[1]?.textContent),
         choose: (label: string) => (buttons[labels.indexOf(label)]!.onclick as () => void)(),
       };
     },
@@ -224,7 +228,8 @@ test("the pages load the parts of the shell in order, and the desk's own parts o
   const deferred = (html: string) =>
     Array.from(html.matchAll(/<script src="([^"]+)" defer><\/script>/g), ([, path]) => path);
   const shared = ["/finder.js", "/agent.js", "/settings.js"];
-  const last = ["/call.js", "/shell.js"];
+  // shell.js lists what keys.js has.
+  const last = ["/call.js", "/keys.js", "/shell.js"];
   // nav.js looks for the count that approvals.js keeps.
   assert.deepEqual(deferred(page), [
     "/voice.js",
@@ -240,8 +245,8 @@ test("the pages load the parts of the shell in order, and the desk's own parts o
 test("a part without a file has no address, and the pages do not ask for it", async () => {
   const routes = clientRoutes();
   for (const [where, ...names] of [
-    ["/", "approvals"],
-    ["/desk", "finder", "agent", "settings", "outcomes", "stream", "call"],
+    ["/", "approvals", "keys"],
+    ["/desk", "finder", "agent", "settings", "outcomes", "stream", "call", "keys"],
   ] as const) {
     const html = await routes[`GET ${where}`]!().text();
     for (const name of names) {
@@ -325,6 +330,81 @@ test("the shortcuts have no dead link to help, also when its plugin is switched 
   delete served["/help"];
   await page.comeBack();
   assert.equal(offered(), false);
+});
+
+/** Stands in for keys.js, with a language that can change. */
+function moreKeys() {
+  const ran: string[] = [];
+  const names = { chat: "Open the chat", stop: "Stop the answer" };
+  const row = (id: "chat" | "stop", text: string) => ({
+    id,
+    label: names[id],
+    keys: [text],
+    text,
+    run: () => void ran.push(id),
+  });
+  return { ran, names, zorroKeys: { rows: () => [row("chat", "⌘J"), row("stop", "Esc")] } };
+}
+
+test("the shortcuts of keys.js come after the others, written as keys.js writes them", async () => {
+  const { names, ran, zorroKeys } = moreKeys();
+  const writers: (() => void)[] = [];
+  const addEventListener = (type: string, run: () => void) => {
+    if (type === "zorro-language") writers.push(run);
+  };
+  const page = await open("/", { globals: { addEventListener, zorroKeys } });
+  const { choose, dialog, keys, labels } = page.shortcuts();
+  assert.deepEqual(labels, ["Search", "New chat", "Settings", "Open the chat", "Stop the answer"]);
+  assert.deepEqual(keys(), ["⌘K", "⇧⌘O", "⌘,", "⌘J", "Esc"]);
+
+  names.stop = "Detener la respuesta";
+  for (const run of writers) run();
+  assert.equal(dialog.children.at(-1)!.children[0]!.textContent, "Detener la respuesta", "also while open");
+
+  choose("Stop the answer");
+  assert.deepEqual([dialog.open, ran], [false, ["stop"]]);
+});
+
+test("off the Mac a browser keeps Ctrl+J for its downloads, and the desktop app uses it", async () => {
+  /** Tells whether anything after shell.js hears of a key. The key stays the browser's: nothing prevents it. */
+  const visit = async (platform: string, userAgent: string) => {
+    const early: Listener[] = [];
+    const addEventListener = (type: string, run: Listener, capture = false) => {
+      if (type === "keydown" && capture) early.push(run);
+    };
+    const page = await open("/", {
+      globals: { addEventListener, zorroKeys: moreKeys().zorroKeys },
+      navigator: { platform, userAgent },
+    });
+    const heard = (event: object) => {
+      let passed = true;
+      for (const run of early)
+        run({
+          key: "j",
+          ctrlKey: true,
+          preventDefault: () => assert.fail("the browser could not show its downloads"),
+          stopImmediatePropagation: () => {
+            passed = false;
+          },
+          ...event,
+        });
+      return passed;
+    };
+    return { heard, shown: page.shortcuts().keys().slice(-2) };
+  };
+  const windows = await visit("Win32", "Chrome/140.0.0.0 Safari/537.36");
+  assert.equal(windows.heard({}), false);
+  const others = [{ key: "k" }, { shiftKey: true }, { altKey: true }, { ctrlKey: false }, { key: undefined }];
+  for (const other of others) assert.equal(windows.heard(other), true, JSON.stringify(other));
+  assert.deepEqual(windows.shown, [undefined, "Esc"], "the list promises no key that does something else");
+
+  for (const [platform, userAgent] of [
+    ["Win32", "Chrome/140.0.0.0 Electron/38.0.0 Safari/537.36"],
+    ["MacIntel", "Chrome/140.0.0.0 Safari/537.36"],
+  ] as const) {
+    const { heard, shown } = await visit(platform, userAgent);
+    assert.deepEqual([heard({}), shown], [true, ["⌘J", "Esc"]], platform);
+  }
 });
 
 test("no page or script of the client offers an invitation or leads to a network of people", () => {

@@ -6,6 +6,7 @@
  *   window.zorroPanel(tab)           agent.js
  *   window.zorroSettings(category)   settings.js
  *   window.zorroCall()               call.js
+ *   window.zorroKeys.rows()          keys.js, more shortcuts for the list of them
  *
  * Load this last: what a missing file would have offered then gets a plain replacement, and a key that another part
  * already handled is left alone. A plugin's page can load it too. The links in its #rail are for when this file is not
@@ -146,15 +147,36 @@
   ];
   const usable = () => SHORTCUTS.filter(({ hidden, when }) => !hidden && (!when || when()));
   const keysOf = (shortcut) => {
+    if (shortcut.text) return shortcut.text();
     if (language) return language.shortcut(shortcut, mac);
     const { key, shift } = shortcut;
     return (mac ? `${shift ? "⇧" : ""}⌘` : `Ctrl+${shift ? "Shift+" : ""}`) + key.toUpperCase();
   };
 
+  /** Off the Mac, Ctrl+J shows the browser's downloads. The desktop app has no such command. */
+  const downloads = !mac && !/\bElectron\//.test(navigator.userAgent);
+  // Before keys.js hears of it, and without preventDefault, so that the browser still does its own.
+  if (downloads) window.addEventListener("keydown", (event) => {
+    if (event.key?.toLowerCase() === "j" && event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey)
+      event.stopImmediatePropagation();
+  }, true);
+
+  /** What keys.js adds. It listens for its keys itself, so here they are only listed, written as it writes them. */
+  const added = () => (window.zorroKeys?.rows() ?? []).map((row) => {
+    // Asked again each time, for the language of the moment.
+    const now = () => window.zorroKeys.rows().find(({ id }) => id === row.id) ?? row;
+    return {
+      label: () => now().label,
+      text: row.id === "chat" && downloads ? undefined : () => now().text,
+      run: row.run,
+    };
+  });
+
   function showShortcuts() {
     byId("shortcuts")?.remove();
     const heading = make("h2", { id: "shortcuts-title" });
-    const lines = usable().map((shortcut) => ({ shortcut, name: make("span"), keys: shortcut.key && make("kbd") }));
+    const lines = [...usable(), ...added()].map((shortcut) => (
+      { shortcut, name: make("span"), keys: (shortcut.key || shortcut.text) && make("kbd") }));
     const dialog = make("dialog", { id: "shortcuts" }, heading, ...lines.map(({ shortcut, name, keys }) => {
       const button = make("button", { type: "button" }, name);
       if (keys) button.append(keys);

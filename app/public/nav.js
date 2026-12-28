@@ -133,15 +133,20 @@
       field = make(input.long ? "textarea" : "input", { value: input.value ?? "", maxLength: input.long ? 4000 : 120, placeholder: input.placeholder ?? "" });
       field.setAttribute("aria-label", input.label);
     }
-    const buttons = actions.map(({ value, label, danger }) =>
-      make("button", { className: danger ? "plain danger" : "plain", value, textContent: label }));
+    const buttons = actions.map(({ value, label, danger, disabled = false }) =>
+      make("button", { className: danger ? "plain danger" : "plain", value, textContent: label, disabled }));
     // The first submit button is what Enter in the field presses.
     form.append(...(field ? [field] : []), ...buttons, make("button", { className: "plain", value: "", textContent: t("action.cancel", "Cancel") }));
     const heading = make("h2", { id: "sheet-title", textContent: title });
     sheet.replaceChildren(heading, ...(about ? [make("p", { textContent: about })] : []), form);
     sheet.returnValue = "";
+    const place = placeInList(document.activeElement);
     return new Promise((resolve) => {
       sheet.onclose = () => {
+        // The browser gives the focus back to what opened the sheet, unless the list was redrawn meanwhile. Until it
+        // draws again, it can still name a button in the closed sheet. Anywhere else is where the owner went.
+        const active = document.activeElement;
+        if (place && (!active || active === document.body || active.closest?.("#sheet"))) focusInList(place);
         const value = sheet.returnValue || undefined;
         resolve(value && field ? { value, input: field.value.trim() } : value);
       };
@@ -302,32 +307,53 @@
     }
   }
   const hasDraft = (id) => (typeof drafts !== "undefined" && drafts.has(id)) || (id === thread && !!text.value) || hasFiles(id);
-  /** A side chat with nothing in it, which the owner has not named, pinned, archived or begun to write in. */
+  /**
+   * A side chat with nothing in it, which the owner has not named, pinned, archived or begun to write in. One that
+   * continues from a message is never blank, also when that message is gone.
+   */
   const isBlank = (chat) => chat.id !== "main" && !chat.title && !chat.pinned && !chat.archived && !chat.busy
-    && !chat.unread && !chat.last && !hasDraft(chat.id) && !outbox.some((sent) => sent.thread === chat.id);
+    && !chat.source && !chat.sourceUnavailable && !chat.unread && !chat.last && !hasDraft(chat.id) && !outbox.some((sent) => sent.thread === chat.id);
   let before; // while a new chat is being made: the ids of the chats there were
   /** Blank chats stay out of the list, except the open one and the one being made. "New chat" uses them again. */
   const isListed = (chat) => chat.id === thread || !isBlank(chat) || (!!before && !before.has(chat.id));
 
+  /** Says above the messages where the open chat continues from. The link stays the same element, to keep the focus. */
+  function showSource({ source, sourceUnavailable } = {}) {
+    const link = byId("branch-link");
+    byId("branch").hidden = !source && !sourceUnavailable;
+    link.hidden = !source;
+    byId("branch-label").textContent = source ? t("chat.branch.from", "Continued from")
+      : sourceUnavailable ? t("chat.branch.gone", "The message this chat continues from is no longer available.") : "";
+    const title = source ? nameOf({ id: source.thread, title: source.title }) : "";
+    Object.assign(link, { textContent: title, title, href: source ? `#thread/${source.thread}/message/${source.message}` : "" });
+  }
+
+  /** Which chat in the list an element belongs to, and whether it is its menu. This outlasts the element itself. */
+  function placeInList(element) {
+    const href = element?.closest?.("#threads li, #archived li")?.querySelector("a").getAttribute("href");
+    return href ? { href, onMenu: element.localName === "button" } : undefined;
+  }
+  function focusInList({ href, onMenu }) {
+    const link = document.querySelector(`#threads a[href="${href}"], #archived a[href="${href}"]`);
+    const target = (onMenu && link?.nextElementSibling) || link;
+    target?.focus();
+    // The chat went to the other view or is gone, so the focus goes to the button above where it was.
+    if (!target || document.activeElement !== target) byId(inArchive ? "back" : "side-chats").focus();
+  }
+
   function showChats() {
     const shown = chats.filter((chat) => !chat.archived);
     // A list that is redrawn under the keyboard focus must not lose it, neither from a chat nor from its menu.
-    const active = document.activeElement, row = active?.closest?.("#threads li, #archived li");
-    const href = row?.querySelector("a").getAttribute("href"), onMenu = active?.localName === "button";
+    const place = placeInList(document.activeElement);
     byId("main-chat").replaceChildren(...shown.filter((chat) => chat.id === "main").map(chatRow));
     byId("side-list").replaceChildren(...shown.filter((chat) => chat.id !== "main" && isListed(chat)).map(chatRow));
     byId("archived").replaceChildren(...chats.filter((chat) => chat.archived).map(chatRow));
     arrange();
     showFold();
-    if (href) {
-      const link = document.querySelector(`#threads a[href="${href}"], #archived a[href="${href}"]`);
-      const target = (onMenu && link?.nextElementSibling) || link;
-      target?.focus();
-      // The chat went to the other view or is gone, so the focus goes to the button above where it was.
-      if (!target || document.activeElement !== target) byId(inArchive ? "back" : "side-chats").focus();
-    }
+    if (place) focusInList(place);
     const current = chats.find((chat) => chat.id === thread);
     byId("title").textContent = current ? nameOf(current) : "";
+    showSource(current);
     const unread = unreadIn(shown);
     document.title = unread ? `(${unread}) Zorro` : "Zorro";
   }
@@ -378,16 +404,28 @@
     }
     return undefined;
   }
+  /** Lists a chat that was just made here, unless the event stream has brought it already. */
+  function addMade(chat) {
+    if (chats.some(({ id }) => id === chat.id)) return;
+    made.set(chat.id, { unread: 0, ...chat });
+    take(chats);
+  }
   async function makeChat() {
     const response = await change("/threads", {});
     if (!response) return undefined;
     const { id } = await response.json();
-    // The event stream may have brought it already.
-    if (!chats.some((chat) => chat.id === id)) {
-      made.set(id, { id, title: "", unread: 0 });
-      take(chats);
-    }
+    addMade({ id, title: "" });
     return id;
+  }
+  /** Opens a new chat to write in. */
+  function openNew(id) {
+    // Opening the chat that is open already changes neither the view nor the drawer. Closing that moves the focus.
+    inArchive = false;
+    arrange();
+    fold(false);
+    browse(false);
+    visit(id);
+    text.focus();
   }
   byId("new").onclick = async () => {
     byId("new").disabled = true;
@@ -401,13 +439,7 @@
     }
     // It may have been made although the answer got lost. Then it is a blank chat for the next time.
     if (!id) return showChats();
-    // Opening the chat that is open already changes neither the view nor the drawer. Closing that moves the focus.
-    inArchive = false;
-    arrange();
-    fold(false);
-    browse(false);
-    visit(id);
-    text.focus();
+    openNew(id);
   };
 
   async function chatMenu(id) {
@@ -483,6 +515,34 @@
     }
     await change("/messages/context", body);
   }
+  let branching = false; // while the server makes a side chat about a message
+  let unsure; // { key, requestId } of the last one that got no clear answer
+  /**
+   * Makes a side chat that continues from a message, and opens it once the server says that it is there. Nothing is
+   * sent in it. After a lost answer the chat may exist, so nothing is tried again by itself. When the owner asks again
+   * for the same message, that is the same request, which cannot make a second chat.
+   */
+  async function branch(message) {
+    if (branching) return;
+    branching = true;
+    const from = thread, key = `${from}/${message}`;
+    const requestId = unsure?.key === key ? unsure.requestId : crypto.randomUUID();
+    say(() => t("chat.branch.opening", "Opening a side chat…"));
+    const response = await post("/threads", { source: { thread: from, message }, requestId }).catch(() => undefined);
+    const refused = response?.status >= 400 && response.status < 500;
+    const answer = await (refused ? response.text() : response?.json())?.catch(() => undefined);
+    branching = false;
+    if (refused) return say(answer || (() => t("state.failed", "That didn’t go through. Try again.")), true);
+    if (!response?.ok || !answer?.ok || !/^\d+$/.test(answer.id)) {
+      unsure = { key, requestId };
+      return say(() => t("chat.branch.unsure", "Couldn’t confirm the side chat. Check the chat list before trying again."), true);
+    }
+    unsure = undefined;
+    const title = chats.find(({ id }) => id === from)?.title ?? "";
+    addMade({ id: answer.id, title: "Side chat", source: { thread: from, message, title } });
+    // Someone who went to another chat meanwhile stays there. The new one is in the list.
+    if (thread === from) openNew(answer.id);
+  }
   window.addEventListener("zorro-menu", async ({ detail: id }) => {
     const item = items.get(id);
     if (!item) return;
@@ -492,6 +552,8 @@
       emoji: hidden ? undefined : { current },
       actions: [
         ...(hidden ? [] : [{ value: "reply", label: t("chat.reply", "Reply") }]),
+        ...(hidden || item.role === "note" ? []
+          : [{ value: "branch", label: t("chat.branch", "Continue in side chat"), disabled: branching }]),
         { value: "copy", label: t("chat.message.copy", "Copy text") },
         hidden ? { value: "show", label: t("chat.message.show", "Let Zorro see it again") }
           : { value: "hide", label: t("chat.message.hide", "Hide from Zorro") },
@@ -504,6 +566,7 @@
       const emoji = taken.slice(6);
       await change("/messages/react", { thread, id, emoji: emoji === current ? undefined : emoji });
     } else if (taken === "reply") setReply(id);
+    else if (taken === "branch") await branch(id);
     else if (taken === "copy") {
       const copied = await navigator.clipboard?.writeText(item.text).then(() => true, () => false);
       say(copied ? t("chat.message.copied", "Copied.") : "This browser doesn’t allow copying here.", !copied);

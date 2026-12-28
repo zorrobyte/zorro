@@ -499,7 +499,9 @@ test("the keyboard reaches every control, and status and events need the session
   const before = await border();
   await page.keyboard.press("Enter");
   const shortcuts = page.getByRole("dialog", { name: "Shortcuts" });
-  await shortcuts.getByRole("button", { name: /^Search/ }).waitFor();
+  // Only the search of everything has exactly this label. "Search in this chat" is a line of its own.
+  const search = page.getByText("Search", { exact: true });
+  await shortcuts.getByRole("button").filter({ has: search }).waitFor();
   await usable(page, "#shortcuts");
   await page.keyboard.press("Escape");
   await shortcuts.waitFor({ state: "hidden" });

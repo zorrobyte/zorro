@@ -2,12 +2,13 @@
    root of the chat and the desk. Every rule needs one of them, so other pages, and Spaces, keep their own look.
    tests/appearance.test.ts checks the contrast of each combination. */
 
-/* --zorro-fill lies under white text, --go is text and lines on the page itself. */
-:root[data-zorro-accent=blue] { --go: #4c9dff; --tint: #1b2a3d; --zorro-fill: #1f6feb; }
-:root[data-zorro-accent=green] { --go: #5cc98a; --tint: #17301f; --zorro-fill: #1f8048; }
-:root[data-zorro-accent=purple] { --go: #b79bff; --tint: #2b2440; --zorro-fill: #7c4fe0; }
-:root[data-zorro-accent=orange] { --go: #f2a154; --tint: #38271a; --zorro-fill: #b45a08; }
-:root[data-zorro-accent=pink] { --go: #ff8fb1; --tint: #3b1f2a; --zorro-fill: #c93a70; }
+/* --zorro-fill lies under white text, --go is text and lines on the page itself. The chat list (#side) is dark in every
+   theme, so it keeps these also where the light theme has darker ones. */
+:root[data-zorro-accent=blue], :root[data-zorro-accent=blue] #side { --go: #4c9dff; --tint: #1b2a3d; --zorro-fill: #1f6feb; }
+:root[data-zorro-accent=green], :root[data-zorro-accent=green] #side { --go: #5cc98a; --tint: #17301f; --zorro-fill: #1f8048; }
+:root[data-zorro-accent=purple], :root[data-zorro-accent=purple] #side { --go: #b79bff; --tint: #2b2440; --zorro-fill: #7c4fe0; }
+:root[data-zorro-accent=orange], :root[data-zorro-accent=orange] #side { --go: #f2a154; --tint: #38271a; --zorro-fill: #b45a08; }
+:root[data-zorro-accent=pink], :root[data-zorro-accent=pink] #side { --go: #ff8fb1; --tint: #3b1f2a; --zorro-fill: #c93a70; }
 
 :root[data-zorro-theme=light] {
   color-scheme: light;
@@ -20,6 +21,8 @@
 :root[data-zorro-theme=light][data-zorro-accent=purple] { --go: #6a3fc4; --tint: #ebe4fb; }
 :root[data-zorro-theme=light][data-zorro-accent=orange] { --go: #9a4a00; --tint: #fbe8d6; }
 :root[data-zorro-theme=light][data-zorro-accent=pink] { --go: #b0235a; --tint: #fbe1ea; }
+
+:root[data-zorro-theme=light] #side { color-scheme: dark; --fg: #ececee; --mine: #2a2a2e; }
 
 /* Parts that bring colours of their own: the settings, the panel, calls, and the goals and feed of the desk. */
 :root[data-zorro-theme] #zorro-settings { --zs-blue: var(--zorro-fill); --zs-link: var(--go); }

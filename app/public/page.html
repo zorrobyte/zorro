@@ -26,16 +26,17 @@
   #rail .item { align-self: center; }
 
   /* Chats, search and the other pages. The divider on the left is the border of the rail. */
-  #side { --muted: #a0a0a0; --chosen: #262626; --edge: #505050; --dots: 36px; position: relative; width: var(--side-width, 240px);
-    flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line); color: #fff; background: #181818;
-    padding-bottom: env(safe-area-inset-bottom); font-size: 14px; line-height: 1.4; }
+  #side { --ground: #181818; --muted: #a0a0a0; --chosen: #262626; --edge: #505050; --dots: 36px; --row: 36px; --pinned: 76px;
+    position: relative; width: var(--side-width, 240px); flex: none; display: flex; flex-direction: column;
+    border-right: 1px solid var(--line); color: #fff; background: var(--ground); padding-bottom: env(safe-area-inset-bottom);
+    font-size: 14px; line-height: 1.4; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
   [data-icon] { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-  #find { max-width: none; padding: 12px 12px 8px; margin: 0; flex-wrap: wrap; align-items: center; }
+  #find { max-width: none; padding: 12px; margin: 0; flex-wrap: wrap; align-items: center; }
   #seek { position: relative; display: flex; flex: 1; min-width: 0; }
-  #seek svg { position: absolute; left: 11px; width: 16px; height: 16px; color: var(--muted); pointer-events: none; }
+  #seek svg { position: absolute; left: 14px; width: 18px; height: 18px; color: var(--muted); pointer-events: none; }
   #words { width: 100%; min-width: 0; min-height: 36px; font: inherit; color: inherit; background: #313131;
-    border: 1px solid var(--edge); border-radius: 22px; padding: 0 12px 0 34px; }
-  #words::placeholder { color: #d0d0d0; opacity: 1; }
+    border: 1px solid var(--edge); border-radius: 22px; padding: 0 12px 0 40px; }
+  #words::placeholder { color: #98999b; opacity: 1; }
   #list-options { flex: none; min-width: 32px; min-height: 36px; border-radius: 12px; }
   #scope { display: flex; flex: 1 0 100%; align-items: center; gap: 8px; min-height: 28px; color: var(--muted); }
   #here { width: 16px; height: 16px; accent-color: var(--go); }
@@ -44,12 +45,12 @@
   #chats li { position: relative; display: flex; align-items: center; margin-bottom: 1px; border-radius: 12px; }
   #chats li:hover { background: #202020; }
   #chats li:has([aria-current]) { background: var(--chosen); }
-  #chats li a { flex: 1; min-width: 0; padding: 6px 10px; border-radius: 12px; color: inherit; text-decoration: none; }
+  #chats li a { flex: 1; min-width: 0; padding: 6px 12px; border-radius: 12px; color: inherit; text-decoration: none; }
   #chats b { flex: 1; min-width: 0; font-weight: 400; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #chats .unread b { font-weight: 600; }
   #chats .when { flex: none; font-size: 12px; color: var(--muted); }
   /* A chat is its title. The time and the menu come when the row is pointed at or has the focus. */
-  :is(#threads, #archive) li a { display: flex; align-items: center; gap: 6px; height: 36px; }
+  :is(#threads, #archive) li a { display: flex; align-items: center; gap: 6px; height: var(--row); }
   :is(#threads, #archive) li:not(:hover, :focus-within) .when { display: none; }
   .spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   #chats li > button { flex: none; min-width: 28px; min-height: 28px; border-radius: 8px; color: var(--muted); }
@@ -64,8 +65,18 @@
   #results small { display: block; font-size: 12px; color: var(--muted); }
   #chats .section { display: flex; align-items: center; gap: 4px; margin: 12px 0 4px; }
   #chats .section strong { flex: 1; font-weight: 400; }
+  /* The main chat and the heading stay in place, and the side chats scroll away under them. Padding, not a margin,
+     because nothing may show through between the two. --pinned is the height of both with room for the outline of a
+     focused row, so that a row that is scrolled to does not end up behind them. */
+  #main-chat, #threads .section { position: sticky; z-index: 1; background: var(--ground); }
+  #main-chat { top: 0; }
+  #main-chat li { margin: 0; }
+  #main-chat a:focus-visible { outline-offset: -2px; }
+  #threads .section { top: var(--row); margin: 0; padding: 2px 0 3px; }
+  #side-list :is(li, a, button) { scroll-margin-top: var(--pinned); }
   #side-chats, #back, #show-archived { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border-radius: 10px;
     color: var(--muted); text-align: left; }
+  #side-chats, #back { padding: 0 12px; }
   #side-chats { flex: 1; min-width: 0; }
   /* The arrow shows that this folds: while it is pointed at or has the focus, and as long as the chats are folded away. */
   #side-chats::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
@@ -74,7 +85,7 @@
   #side-unread { width: 8px; height: 8px; border-radius: 50%; font-size: 0; background: var(--go); }
   #new { flex: none; min-width: 32px; min-height: 32px; border-radius: 10px; color: var(--muted); }
   #new svg { width: 18px; height: 18px; stroke-width: 1.5; }
-  #chats p { padding: 0 10px; color: var(--muted); }
+  #chats p { padding: 0 12px; color: var(--muted); }
   mark { color: inherit; background: color-mix(in srgb, var(--go) 28%, transparent); border-radius: 3px; }
   /* The menu of the three dots. As a popover it lies above everything, so its place counts from the window. */
   #list-menu { position: fixed; inset: 52px auto auto calc(var(--rail) + 12px); width: 216px; max-width: calc(100vw - var(--rail) - 24px);
@@ -102,6 +113,12 @@
   #status { font-size: 13px; color: var(--dim); } #status[data-state=idle]::before { background: var(--dim); }
   #status::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--go); margin-right: 6px; }
   #menu { display: none; }
+  /* Where a side chat continues from. A long name is cut, the words before it are not. */
+  #branch { display: flex; align-items: center; justify-content: center; gap: 6px; flex: none; padding: 0 16px;
+    font-size: 13px; line-height: 20px; color: var(--dim); }
+  #branch-label { flex: none; max-width: 100%; padding: 6px 0; }
+  #branch-link { min-width: 0; padding: 6px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #branch-link:focus-visible { outline-offset: -2px; }
   #log { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 16px; }
   #log > div { max-width: 700px; margin: 0 auto 16px; overflow-wrap: anywhere; }
   .owner .bubble { color: #fff; background: var(--warm); padding: 9px 15px; border-radius: 20px 20px 6px 20px; max-width: 85%; width: fit-content; margin-left: auto; white-space: pre-wrap; }
@@ -208,10 +225,9 @@
   /* On a phone the rail and the chats share a drawer. */
   @media (max-width: 820px) {
     #rail { display: none; }
-    #side { --dots: 46px; position: fixed; inset: 0 auto 0 var(--rail); z-index: 3; width: min(290px, calc(88vw - var(--rail))); display: none; font-size: 15px; }
+    #side { --dots: 46px; --row: 44px; --pinned: 96px; position: fixed; inset: 0 auto 0 var(--rail); z-index: 3; width: min(290px, calc(88vw - var(--rail))); display: none; font-size: 15px; }
     /* Large enough for a finger, and for a phone not to zoom in on the search box. */
     #words { min-height: 44px; font-size: 16px; }
-    :is(#threads, #archive) li a { height: 44px; }
     #chats li > button, #new, #list-options { min-width: 44px; min-height: 44px; }
     #chats li > button { top: 0; right: 0; }
     #results small { font-size: 13px; }
@@ -225,6 +241,7 @@
     #menu { display: inline-block; }
     #collapse { display: none; }
     #bar { gap: 2px; padding: 6px; }
+    #branch-link { padding: 12px 0; }
     #call span { display: none; }
   }
   /* On a narrow phone the chat's title gets the room that is left, on two lines when it needs them. */
@@ -290,6 +307,7 @@
     <button type="button" id="call" class="plain" data-icon="call" data-t-aria-label="chat.call" data-t-title="chat.call" aria-label="Call" title="Call" hidden><span>Call</span></button>
     <button type="button" id="options" class="plain icon" data-t-aria-label="chat.options" aria-label="Chat options">⋯</button>
   </div>
+  <div id="branch" hidden><span id="branch-label"></span><a id="branch-link"></a></div>
   <div id="log" role="log" aria-live="polite"><button type="button" id="older" class="plain" data-t="chat.earlier" hidden>Earlier messages</button><section id="welcome" hidden><h2 data-t="chat.welcome">What’s on your mind?</h2><button data-t="chat.welcome.plan">Plan my day</button><button data-t="chat.welcome.reminder">Set a reminder</button><button data-t="chat.welcome.goal">Start a goal</button></section><div id="live" class="zorro"></div><div id="state"></div></div>
   <button type="button" id="latest" class="plain" data-t="chat.latest" hidden>↓ Latest</button>
   <section id="approval-cards" data-t-aria-label="chat.approvals" aria-label="Waiting for your approval" hidden></section>
@@ -309,6 +327,7 @@
 <script src="/agent.js" defer></script>
 <script src="/settings.js" defer></script>
 <script src="/call.js" defer></script>
+<script src="/keys.js" defer></script>
 <script src="/shell.js" defer></script>
 <script>
   // The conversation. nav.js adds the chat list, search and menus, and uses the names declared here.
