@@ -215,7 +215,72 @@ test("one request at a time, and a lost answer is neither a success nor tried ag
   clean();
 });
 
-test("on a phone a long name fits, and the note follows the language and the message", options, async (t) => {
+/** Runs in the page before its own scripts: the event stream works, but never brings a list of chats. */
+const NO_LISTS = `
+  const Native = EventSource;
+  window.EventSource = class extends Native {
+    set onmessage(handle) {
+      super.onmessage = (event) => { if (JSON.parse(event.data).type !== "threads") handle(event); };
+    }
+  };
+`;
+
+test(
+  "a source that the list does not have yet gets its name from the server, or none",
+  options,
+  async (t) => {
+    const { action, address, answer, app, clean, link, messages, note, page, side, writes } = await start(t);
+    await page.addInitScript(NO_LISTS);
+    await page.reload();
+    await answer.waitFor();
+    await page.locator("#main-chat a").waitFor();
+    // Made on another device after this page asked for the list.
+    const title = "Island trip with the tent";
+    const { id } = (await save(app, "/threads", { title })) as { id: string };
+    await save(app, "/send", { thread: id, text: "Which campsite?" });
+    await page.evaluate((hash) => {
+      location.hash = hash;
+    }, `#thread/${id}`);
+    const question = bubble(page, "owner", "Which campsite?");
+    await question.waitFor();
+    const message = await idOf(question);
+    assert.equal(await page.locator(`#side-list a[href="#thread/${id}"]`).count(), 0, "the list lags");
+
+    await openMenu(question);
+    await action.click();
+    await link.waitFor();
+    assert.deepEqual(
+      [await link.textContent(), await link.getAttribute("href")],
+      [title, `#thread/${id}/message/${message}`],
+    );
+    await heading(page, "Side chat");
+    await link.click();
+    await question.waitFor();
+    await note.waitFor({ state: "hidden" });
+
+    // The server confirms the side chat, but the page cannot ask for the name.
+    await page.route(
+      (url) => url.pathname === "/threads",
+      (route) => (route.request().method() === "GET" ? route.abort() : route.fallback()),
+    );
+    await openMenu(question);
+    await action.click();
+    await heading(page, "Side chat");
+    assert.equal(await note.isVisible(), false, "no made-up name");
+
+    const branches = (await side()).filter((chat) => chat.source);
+    assert.equal(branches.length, 2);
+    assert.ok(branches.some((chat) => `#thread/${chat.id}` === address()));
+    for (const chat of branches) {
+      assert.deepEqual(chat.source, { thread: id, message, title });
+      assert.deepEqual(await messages(chat.id), [], "nothing is sent");
+    }
+    assert.equal(writes.filter((path) => path === "/send").length, 1, "only the first question");
+    clean();
+  },
+);
+
+test("on a phone a long name fits,and the note follows the language and the message", options, async (t) => {
   const { action, app, clean, link, note, page } = await start(t);
   const title = "Everything about the island trip with the bicycles and the tent "
     .repeat(2)

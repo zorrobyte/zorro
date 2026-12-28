@@ -204,6 +204,12 @@
   #go::before { content: ""; width: 22px; height: 22px; background: currentColor;
     mask: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>') center / contain no-repeat; }
   #go.stop::before { width: 14px; height: 14px; border-radius: 3px; mask: none; }
+  /* A chat of a messaging channel is written in over there. A line takes the place of everything that writes here. */
+  #channel { width: calc(100% - 32px); max-width: 700px; margin: 8px auto calc(16px + env(safe-area-inset-bottom)); padding: 0 16px;
+    font-size: 14px; color: var(--dim); text-align: center; }
+  #channel a { display: inline-block; padding: 12px 4px; }
+  main:has(> #channel:not([hidden])) :is(#form, #voice, #media, #replying, #call, #welcome, [data-act=reply]),
+  body:has(#channel:not([hidden])) #zorro-call[data-phase=ready] { display: none !important; }
   #welcome { margin:auto; align-self:center; padding:15vh 16px 12px; text-align:center; }
   #welcome h2 { font:600 clamp(28px,4vw,38px)/1.2 system-ui,sans-serif; letter-spacing:-1px; margin:0 0 22px }
   #welcome button { background:transparent;color:var(--fg);border:1px solid var(--line);border-radius:22px;font-size:14px;font-weight:400;margin:4px; }
@@ -317,6 +323,7 @@
     <textarea id="text" rows="1" data-t-placeholder="chat.message" data-t-aria-label="chat.message" placeholder="Message Zorro" aria-label="Message Zorro" autofocus></textarea>
     <button id="go">Send</button>
   </form>
+  <p id="channel" hidden><span id="channel-note"></span> <a id="channel-link" href="/channels" data-t="chat.channel.manage">Manage channels</a></p>
 </main>
 <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
 <script src="/voice.js" defer></script>
@@ -340,23 +347,44 @@
   let atLatest = true; // false while looking at an older part, which new messages are not added to
   let held = []; // messages that arrived meanwhile
   let reply, events, loading = false, loads = 0, readThrough = 0;
-  let busy = false, pending = false, retry;
+  let busy = false, pending = false;
   /** What is being written in each chat. This tab keeps it, also over a visit to another page. */
   const DRAFTS = "zorro:drafts";
   const drafts = new Map();
+  /**
+   * Messages of all chats that the server has not confirmed, the newest first: { id, message, quote, draft }. `message`
+   * is what was posted, so the same id only ever goes with the same words, chat, reply and files. `draft` is "sent" while
+   * its words are on their way, "back" once they are in the message box again, and missing if they are not from there.
+   * They are stored with the drafts, under a name that no chat has as its id.
+   */
+  const UNSURE = "unsure", MOST_UNSURE = 10, UNSURE_ROOM = 200_000;
+  let unsure = [], leaving; // `leaving` is the one whose request is under way
   try {
-    for (const [id, draft] of Object.entries(JSON.parse(globalThis.sessionStorage?.getItem(DRAFTS) ?? "{}"))) drafts.set(id, draft);
+    for (const [id, kept] of Object.entries(JSON.parse(globalThis.sessionStorage?.getItem(DRAFTS) ?? "{}")))
+      if (typeof kept === "string") drafts.set(id, kept);
+      else if (id === UNSURE && Array.isArray(kept))
+        unsure = kept.filter((sent) => typeof sent?.id === "string" && typeof sent.message?.text === "string").slice(0, MOST_UNSURE);
   } catch {
     // Storage is blocked or holds something else: the drafts start empty.
+  }
+  function saveDrafts() {
+    let room = UNSURE_ROOM; // in characters. One that is too long is only remembered until the page closes.
+    const kept = unsure.filter((sent) => {
+      const { length } = JSON.stringify(sent);
+      if (length > room) return false;
+      room -= length;
+      return true;
+    });
+    try {
+      globalThis.sessionStorage?.setItem(DRAFTS, JSON.stringify({ ...Object.fromEntries(drafts), ...(kept.length ? { [UNSURE]: kept } : {}) }));
+    } catch {
+      // They last until the page closes.
+    }
   }
   function keepDraft(id, draft) {
     if (draft) drafts.set(id, draft);
     else drafts.delete(id);
-    try {
-      globalThis.sessionStorage?.setItem(DRAFTS, JSON.stringify(Object.fromEntries(drafts)));
-    } catch {
-      // They last until the page closes.
-    }
+    saveDrafts();
   }
   const announce = (type, detail) => globalThis.dispatchEvent?.(new CustomEvent(type, { detail }));
   const post = (path, body = {}) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -397,6 +425,7 @@
   function showLanguage() {
     showAgent($("status").dataset.state);
     showCall();
+    showChannel();
     button();
     showReply();
     if (state.textContent !== saying()) state.textContent = saying();
@@ -409,6 +438,72 @@
     }
   }
   globalThis.addEventListener?.("zorro-language", () => keepEnd(showLanguage));
+
+  // ---- Chats of a messaging channel: read here, written there. The server refuses messages from here as well. ----
+
+  const CHANNELS = "zorro:channels", PROVIDERS = { telegram: "Telegram" };
+  /** Chat id to provider. Kept, so that a page that loads again offers no message box before the list has come. */
+  let channels = {};
+  try {
+    channels = JSON.parse(globalThis.localStorage?.getItem(CHANNELS) ?? "{}") ?? {};
+  } catch {
+    // Storage is blocked or holds something else: the list tells.
+  }
+  const isChannel = (id = thread) => !!channels[id];
+  /** Whether the message box holds this chat's draft. The drafts of all other chats, and of a channel's, are only kept. */
+  const inBox = (id) => id === thread && !isChannel();
+  /** What the message box holds for the open chat. In a channel's chat that is nothing, and a draft from before stays kept. */
+  const draftHere = () => (isChannel() ? "" : drafts.get(thread) ?? "");
+  const leaveDraft = () => { if (!isChannel()) keepDraft(thread, text.value); };
+  function showChannel() {
+    const line = $("channel"), provider = PROVIDERS[channels[thread]] ?? channels[thread];
+    if (!line) return;
+    line.hidden = !provider;
+    if (provider) $("channel-note").textContent = word("chat.channel", "This chat is in {provider}, so write there. To go on here, open a message’s options and continue in a side chat.", { provider });
+  }
+  /** Takes the providers from the server's list, which can come after the chat was opened. */
+  function learnChannels(threads) {
+    const found = Object.fromEntries(threads.filter(({ channel }) => channel).map(({ id, channel }) => [id, channel]));
+    if (JSON.stringify(found) === JSON.stringify(channels)) return;
+    const was = isChannel();
+    leaveDraft();
+    channels = found;
+    try {
+      globalThis.localStorage?.setItem(CHANNELS, JSON.stringify(found));
+    } catch {
+      // They last until the page closes.
+    }
+    if (isChannel() === was) return showChannel();
+    text.value = draftHere();
+    restoreReply(); // not setReply, which would take the id from a message that waits to be sent again
+    showChannel();
+    settleChoices();
+    button();
+    // Dictation and live voice end, as they do when another chat opens.
+    announce("zorro-thread");
+  }
+  /** Words that another part of the app put in the box, such as an idea to try, go to the main chat instead. */
+  function moveWords() {
+    const words = text.value;
+    text.value = "";
+    if (!words.trim()) return;
+    keepDraft("main", [drafts.get("main"), words].filter(Boolean).join("\n"));
+    globalThis.addEventListener("zorro-thread", () => text.focus(), { once: true });
+    visit("main");
+  }
+  // media.js would add dropped files to the open chat. On the window this comes first, and the browser must not open them.
+  for (const type of ["dragover", "drop"])
+    globalThis.addEventListener?.(type, (event) => {
+      if (!isChannel() || !event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.dataTransfer.dropEffect = "none";
+    }, true);
+  // The list of shortcuts offers a call whenever there is this function. shell.js has looked for it by now.
+  document.addEventListener?.("DOMContentLoaded", () => {
+    const call = globalThis.zorroCall;
+    if (call) Object.defineProperty(globalThis, "zorroCall", { configurable: true, get: () => (isChannel() ? undefined : call) });
+  });
 
   // ---- Markdown: everything is escaped first, so nothing the model writes can become markup of its own. ----
 
@@ -626,7 +721,9 @@
   function settleChoices() {
     const newest = lastMessage()?.id;
     for (const button of log.querySelectorAll("[data-choice]"))
-      button.disabled = pending || button.closest("[data-message]")?.dataset.message !== newest;
+      button.disabled = pending || isChannel() || button.closest("[data-message]")?.dataset.message !== newest;
+    // Zorro is told about a ticked item, so that is a message too.
+    for (const box of log.querySelectorAll("[data-item]")) box.disabled = isChannel();
   }
   function show(list, older) {
     for (const row of log.querySelectorAll("[data-id]")) row.remove();
@@ -687,6 +784,7 @@
     items = new Map([...page.messages.map((item) => [item.id, item]), ...items]);
     if (first && first.role !== "note") stamp(rowOf(first.id), first, page.messages.findLast((item) => item.at)?.at ?? 0);
     $("older").hidden = !page.older;
+    settleChoices();
     log.scrollTop = top + log.scrollHeight - height;
   });
   function reachLatest() {
@@ -735,10 +833,10 @@
   }
   function openThread(id, message) {
     if (id !== thread) {
-      keepDraft(thread, text.value);
-      setReply(undefined);
+      leaveDraft();
       thread = id;
-      text.value = drafts.get(id) ?? "";
+      text.value = draftHere();
+      showChannel();
       held = [];
       busy = false;
       loading = false;
@@ -747,6 +845,7 @@
       live.innerHTML = "";
       say("");
       show([], false);
+      restoreReply();
       $("welcome").hidden = true;
       // voice.js takes higher ids than it has seen for new messages. This keeps it from reading out another chat's past.
       window.dispatchEvent(new CustomEvent("zorro-event", { detail: { type: "history", messages: [{ id: String(Number.MAX_SAFE_INTEGER), role: "owner", text: "" }] } }));
@@ -774,12 +873,14 @@
       }
       marks = event.marks;
       show(event.messages, event.older);
+      showReply();
       requestAnimationFrame(() => { toEnd(); scrolled(); });
     } else if (event.type === "message") {
       if (event.message.role !== "owner") live.innerHTML = "";
       if (atLatest) append([event.message]);
       else held.push(event.message);
-    } else if (event.type === "marks") applyMarks(event.marks);
+    } else if (event.type === "threads") learnChannels(event.threads);
+    else if (event.type === "marks") applyMarks(event.marks);
     else if (event.type === "live") {
       busy = event.busy;
       live.innerHTML = event.text ? markdown(event.text) : "";
@@ -817,6 +918,8 @@
       const event = JSON.parse(data);
       window.dispatchEvent(new CustomEvent("zorro-event", { detail: event }));
       keepEnd(() => receive(event));
+      // After a reload, a lost connection or a visit to another chat, and when a message arrives that may be one of them.
+      if (event.type === "history" || (event.type === "message" && event.message.role === "owner")) void checkUnsure();
     };
   }
 
@@ -825,11 +928,11 @@
   const attached = () => [...(globalThis.zorroAttachments ?? [])];
   /** The button stops or sends. With nothing to stop or send it is hidden. */
   function button() {
-    const nothing = !text.value.trim() && !attached().length, stop = busy && nothing;
+    const nothing = !text.value.trim() && !attached().length, stop = busy && nothing && !isChannel();
     go.textContent = go.title = stop ? word("chat.stop", "Stop") : word("chat.send", "Send");
     go.className = stop ? "stop" : "";
     // A file that is still uploading counts too: sending then says what it waits for.
-    const hide = nothing && !stop && !$("media-list")?.childElementCount;
+    const hide = isChannel() || (nothing && !stop && !$("media-list")?.childElementCount);
     if (hide && document.activeElement === go) text.focus();
     go.hidden = hide;
   }
@@ -840,7 +943,9 @@
   });
   /** Shows which message is being replied to. Says whether there is one. */
   function showReply() {
-    const bar = $("replying"), item = items.get(reply);
+    // The message may be older than what is loaded, or not be there yet.
+    const bar = $("replying"), item = reply && (items.get(reply)
+      ?? unsure.find((sent) => chatOf(sent) === thread && sent.message.replyTo === reply)?.quote);
     if (!bar) return false;
     bar.hidden = !item;
     if (!item) return false;
@@ -850,29 +955,123 @@
     return true;
   }
   function setReply(id) {
+    if (isChannel()) return;
     reply = id;
+    // With another reply, or none, the words in the box are no longer the message that was sent.
+    for (const sent of unsure)
+      if (sent.draft === "back" && chatOf(sent) === thread && sent.message.replyTo !== id) delete sent.draft;
+    saveDrafts();
     if (showReply()) text.focus();
   }
-  /** Sends a message to the open chat. Returns what went wrong, or nothing. The same message sent again keeps its id. */
-  async function deliver(value, { replyTo, attachments = [] } = {}) {
-    const message = { text: value, thread: thread === "main" ? undefined : thread, replyTo, attachments: attachments.length ? attachments : undefined };
-    const key = JSON.stringify(message);
-    const id = retry?.key === key ? retry.id : crypto.randomUUID();
-    const unsure = "Send unconfirmed. Check the chat before retrying.";
-    announce("zorro-sending", { id, thread, text: value, attachments: attachments.length }); // nav.js shows it meanwhile
-    const problem = await post("/send", { ...message, id }).then(
-      async (r) => (r.ok ? "" : (r.status < 500 && (await r.text().catch(() => ""))) || unsure), () => unsure);
-    retry = problem ? { key, id } : undefined;
-    announce(problem ? "zorro-unsent" : "zorro-accepted", { id });
+
+  // ---- Messages the server has not confirmed. Nothing here sends one: only the owner does. ----
+
+  const UNCONFIRMED = "Send unconfirmed. Check the chat before retrying.";
+  const chatOf = (sent) => sent.message.thread ?? "main";
+  const draftOf = (id) => (inBox(id) ? text.value : drafts.get(id)) ?? "";
+  /** What a draft has besides these words, or undefined when it does not begin with them. */
+  const besides = (draft, words) =>
+    draft === words ? "" : !words ? draft : draft.startsWith(`${words}\n`) ? draft.slice(words.length + 1) : undefined;
+  /** Returns the words of a message to the box of its chat, before what was written there since. */
+  function putBack(sent) {
+    const id = chatOf(sent), { text: words, replyTo } = sent.message;
+    const draft = [words, draftOf(id)].filter(Boolean).join("\n");
+    sent.draft = "back";
+    if (inBox(id)) {
+      text.value = draft;
+      if (replyTo) setReply(replyTo);
+    }
+    keepDraft(id, draft);
+  }
+  /** What the open chat's draft replies to, if it is a message that came back. */
+  function restoreReply() {
+    reply = isChannel() ? undefined : unsure.find((sent) => sent.draft === "back" && chatOf(sent) === thread
+      && besides(text.value, sent.message.text) !== undefined)?.message.replyTo;
+    showReply();
+  }
+  /** What the server says about a message, or undefined if it does not have it or cannot be asked. */
+  const receiptOf = ({ id, message }) =>
+    get("/send/status", { id, thread: message.thread }).then((receipt) => (receipt?.state ? receipt : undefined), () => undefined);
+  /** Stopped before it got into the chat, where it will not appear any more. Its id starts nothing either. */
+  const neverShown = (receipt) => receipt.finished && !receipt.message;
+  function forget(sent) {
+    unsure = unsure.filter((other) => other !== sent);
+    saveDrafts();
+  }
+  /** Asks about those of the open chat. What did arrive leaves the message box, with its files and its reply. */
+  async function checkUnsure() {
+    for (const sent of unsure.filter((sent) => chatOf(sent) === thread)) {
+      if (sent === leaving) continue;
+      const receipt = await receiptOf(sent);
+      // Meanwhile it may have been sent again or confirmed.
+      if (!receipt || sent === leaving || !unsure.includes(sent)) continue;
+      forget(sent);
+      if (neverShown(receipt)) continue;
+      const id = chatOf(sent), { text: words, replyTo, attachments } = sent.message;
+      const rest = sent.draft === "back" ? besides(draftOf(id), words) : undefined;
+      if (rest !== undefined) {
+        if (inBox(id)) {
+          text.value = rest;
+          if (reply === replyTo) setReply(undefined);
+        }
+        keepDraft(id, rest);
+      }
+      if (attachments) announce("zorro-sent", { attachments });
+      if (id !== thread) continue;
+      if (state.textContent === UNCONFIRMED) say("");
+      button();
+    }
+  }
+  /**
+   * Sends a message to the open chat. Returns what went wrong, or nothing. The same message sent again keeps its id, and
+   * is not posted when the server has it already. With `draft`, the words are from the message box and return to it.
+   */
+  async function deliver(value, { replyTo, attachments = [], draft } = {}) {
+    const from = thread;
+    const message = { text: value, thread: from === "main" ? undefined : from, replyTo, attachments: attachments.length ? attachments : undefined };
+    const key = JSON.stringify(message), known = unsure.find((sent) => JSON.stringify(sent.message) === key);
+    const quoted = items.get(replyTo);
+    const sent = leaving = {
+      id: known?.id ?? crypto.randomUUID(), message, draft,
+      quote: quoted ? { role: quoted.role, text: quoted.text.slice(0, 300) } : known?.quote,
+    };
+    // Before anything goes out: the page may close at any moment from here on.
+    unsure = [sent, ...unsure.filter((other) => other !== known)].slice(0, MOST_UNSURE);
+    saveDrafts();
+    const receipt = known && (await receiptOf(sent));
+    let problem = "";
+    if (!receipt || neverShown(receipt)) {
+      if (receipt) {
+        sent.id = crypto.randomUUID();
+        saveDrafts();
+      }
+      // While the server was asked, its list may have told that the chat is a channel's. Then nothing goes out.
+      if (isChannel(from)) problem = UNCONFIRMED;
+      else {
+        const { id } = sent;
+        announce("zorro-sending", { id, thread: from, text: value, attachments: attachments.length }); // nav.js shows it meanwhile
+        problem = await post("/send", { ...message, id }).then(
+          async (r) => (r.ok ? "" : (r.status < 500 && (await r.text().catch(() => ""))) || UNCONFIRMED), () => UNCONFIRMED);
+        announce(problem ? "zorro-unsent" : "zorro-accepted", { id });
+      }
+    }
+    leaving = undefined;
+    if (!problem) forget(sent);
+    else {
+      if (draft) putBack(sent);
+      void checkUnsure(); // Perhaps only the answer was lost.
+    }
     return problem;
   }
   text.oninput = () => {
+    if (isChannel()) return moveWords();
     keepDraft(thread, text.value);
     button();
   };
   text.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("form").requestSubmit(); } };
   $("form").onsubmit = async (e) => {
     e.preventDefault();
+    if (isChannel()) return;
     const value = text.value.trim(), attachments = attached(), nothing = !value && !attachments.length;
     if (pending || (nothing && !busy)) return;
     pending = go.disabled = true;
@@ -887,14 +1086,9 @@
     keepDraft(from, "");
     setReply(undefined);
     button();
-    const problem = await deliver(value, { replyTo, attachments });
+    const problem = await deliver(value, { replyTo, attachments, draft: "sent" });
     if (!problem) globalThis.dispatchEvent?.(new CustomEvent("zorro-sent", { detail: { attachments } }));
-    else if (from === thread) {
-      text.value = value + (text.value ? "\n" + text.value : "");
-      keepDraft(from, text.value);
-      if (replyTo) setReply(replyTo);
-      say(problem, true);
-    } else keepDraft(from, [value, drafts.get(from)].filter(Boolean).join("\n"));
+    else if (inBox(from)) say(problem, true);
     pending = go.disabled = false;
     button();
     if (!problem && from === thread && !atLatest) latest();
@@ -907,11 +1101,11 @@
     if (act === "reply") setReply(id);
     else if (act === "quote") void jump(items.get(id).replyTo.id);
     else if (act === "menu") window.dispatchEvent(new CustomEvent("zorro-menu", { detail: id }));
-    else if (target.closest("[data-choice]") && !pending) {
+    else if (target.closest("[data-choice]") && !pending && !isChannel()) {
       pending = go.disabled = true;
       settleChoices();
       const problem = await deliver(target.closest("[data-choice]").textContent, { replyTo: id });
-      if (problem) say(problem, true);
+      if (problem && !isChannel()) say(problem, true);
       pending = go.disabled = false;
       settleChoices();
     }
@@ -931,10 +1125,14 @@
   };
   document.onvisibilitychange = () => scrolled();
   globalThis.onhashchange = () => { const [, id = "main", message] = place(); openThread(id, message); };
-  if (drafts.has(thread)) text.value = drafts.get(thread);
+  if (drafts.has(thread)) text.value = draftHere();
+  // The page closed while these were on their way. They wait in the box until the server says that it has them.
+  for (const sent of unsure) if (sent.draft === "sent") putBack(sent);
+  restoreReply();
   // The words that have no mark, as the script fills them in.
   showAgent("idle");
   showCall();
+  showChannel();
   button();
   connect();
   if (place()[2]) void jump(place()[2]);

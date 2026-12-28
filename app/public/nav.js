@@ -168,6 +168,8 @@
   // ---- Chats ----
 
   let chats = [];
+  /** The provider of the open chat, when that belongs to a messaging channel. page.html then has no message box. */
+  const openChannel = () => chats.find((chat) => chat.id === thread)?.channel;
   /**
    * The server names the main chat, which cannot be renamed, so its name is a text of the interface. Every other title
    * is the owner's and stays as it is, also when it reads like one of those texts.
@@ -309,9 +311,9 @@
   const hasDraft = (id) => (typeof drafts !== "undefined" && drafts.has(id)) || (id === thread && !!text.value) || hasFiles(id);
   /**
    * A side chat with nothing in it, which the owner has not named, pinned, archived or begun to write in. One that
-   * continues from a message is never blank, also when that message is gone.
+   * continues from a message is never blank, also when that message is gone, and neither is one of a channel.
    */
-  const isBlank = (chat) => chat.id !== "main" && !chat.title && !chat.pinned && !chat.archived && !chat.busy
+  const isBlank = (chat) => chat.id !== "main" && !chat.channel && !chat.title && !chat.pinned && !chat.archived && !chat.busy
     && !chat.source && !chat.sourceUnavailable && !chat.unread && !chat.last && !hasDraft(chat.id) && !outbox.some((sent) => sent.thread === chat.id);
   let before; // while a new chat is being made: the ids of the chats there were
   /** Blank chats stay out of the list, except the open one and the one being made. "New chat" uses them again. */
@@ -341,6 +343,7 @@
     if (!target || document.activeElement !== target) byId(inArchive ? "back" : "side-chats").focus();
   }
 
+  let manage; // the channel's chat for which the page to manage channels was looked for
   function showChats() {
     const shown = chats.filter((chat) => !chat.archived);
     // A list that is redrawn under the keyboard focus must not lose it, neither from a chat nor from its menu.
@@ -354,6 +357,9 @@
     const current = chats.find((chat) => chat.id === thread);
     byId("title").textContent = current ? nameOf(current) : "";
     showSource(current);
+    const channel = current?.channel ? current.id : undefined;
+    if (channel && channel !== manage) checkPage(byId("channel-link"));
+    manage = channel;
     const unread = unreadIn(shown);
     document.title = unread ? `(${unread}) Zorro` : "Zorro";
   }
@@ -387,7 +393,12 @@
   });
 
   // The list also comes over the event stream, but possibly before this script has loaded.
-  get("/threads", {}).then(({ threads }) => { if (!heard) take(threads); }, () => {});
+  get("/threads", {}).then(({ threads }) => {
+    if (heard) return;
+    take(threads);
+    // page.html takes the channels from the stream itself, but does not see this answer.
+    if (typeof learnChannels === "function") learnChannels(threads);
+  }, () => {});
 
   /** The id of a blank chat to use again, the open one first. */
   async function findBlank() {
@@ -424,6 +435,8 @@
     arrange();
     fold(false);
     browse(false);
+    // From a chat without a message box, there is one to focus only once the new chat is open.
+    if (openChannel()) window.addEventListener("zorro-thread", () => text.focus(), { once: true });
     visit(id);
     text.focus();
   }
@@ -488,7 +501,8 @@
       const answer = await ask({
         title: t("chats.menu.fresh", "Start a fresh context"),
         about: "Zorro stops seeing the messages so far. You keep them here, and long-term memory stays.",
-        input: { long: true, label: "Note to start from", placeholder: "Optional: what should Zorro still know?" },
+        // Zorro would read the note as a message.
+        input: chat.channel ? undefined : { long: true, label: "Note to start from", placeholder: "Optional: what should Zorro still know?" },
         actions: [{ value: "reset", label: "Start fresh" }],
       });
       if (answer) await change("/context", { thread: id, action: "reset", note: answer.input || undefined });
@@ -518,6 +532,17 @@
   let branching = false; // while the server makes a side chat about a message
   let unsure; // { key, requestId } of the last one that got no clear answer
   /**
+   * How to list a side chat that the server just made about a message. The list here can be older than the name of the
+   * chat it continues from, or than that chat. Then the server tells, and without its answer the line that says where
+   * the side chat continues from waits for the next list.
+   */
+  async function branched(id, source) {
+    const title = chats.find((chat) => chat.id === source.thread)?.title;
+    if (title) return { id, title: "Side chat", source: { ...source, title } };
+    const listed = await get("/threads", {}).then(({ threads }) => threads.find((chat) => chat.id === id), () => undefined);
+    return listed ?? { id, title: "Side chat" };
+  }
+  /**
    * Makes a side chat that continues from a message, and opens it once the server says that it is there. Nothing is
    * sent in it. After a lost answer the chat may exist, so nothing is tried again by itself. When the owner asks again
    * for the same message, that is the same request, which cannot make a second chat.
@@ -531,27 +556,30 @@
     const response = await post("/threads", { source: { thread: from, message }, requestId }).catch(() => undefined);
     const refused = response?.status >= 400 && response.status < 500;
     const answer = await (refused ? response.text() : response?.json())?.catch(() => undefined);
+    const confirmed = response?.ok && answer?.ok && /^\d+$/.test(answer.id);
+    const chat = confirmed ? await branched(answer.id, { thread: from, message }) : undefined;
     branching = false;
     if (refused) return say(answer || (() => t("state.failed", "That didn’t go through. Try again.")), true);
-    if (!response?.ok || !answer?.ok || !/^\d+$/.test(answer.id)) {
+    if (!chat) {
       unsure = { key, requestId };
       return say(() => t("chat.branch.unsure", "Couldn’t confirm the side chat. Check the chat list before trying again."), true);
     }
     unsure = undefined;
-    const title = chats.find(({ id }) => id === from)?.title ?? "";
-    addMade({ id: answer.id, title: "Side chat", source: { thread: from, message, title } });
+    addMade(chat);
     // Someone who went to another chat meanwhile stays there. The new one is in the list.
-    if (thread === from) openNew(answer.id);
+    if (thread === from) openNew(chat.id);
   }
   window.addEventListener("zorro-menu", async ({ detail: id }) => {
     const item = items.get(id);
     if (!item) return;
     const from = thread, hidden = marks.hidden.includes(id), mine = item.role === "owner", current = marks.reactions[id];
+    // Zorro reads replies and reactions, and a channel's chat takes neither from here.
+    const silent = hidden || !!openChannel();
     const taken = await ask({
       title: mine ? "Your message" : "Zorro’s message",
-      emoji: hidden ? undefined : { current },
+      emoji: silent ? undefined : { current },
       actions: [
-        ...(hidden ? [] : [{ value: "reply", label: t("chat.reply", "Reply") }]),
+        ...(silent ? [] : [{ value: "reply", label: t("chat.reply", "Reply") }]),
         ...(hidden || item.role === "note" ? []
           : [{ value: "branch", label: t("chat.branch", "Continue in side chat"), disabled: branching }]),
         { value: "copy", label: t("chat.message.copy", "Copy text") },
