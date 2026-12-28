@@ -7,6 +7,7 @@ import {
   linkSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -586,13 +587,31 @@ test("main.ts refuses a home in use, stops on SIGTERM and starts again after a c
   third.child.kill("SIGTERM");
   assert.deepEqual(await third.end, { code: 0, signal: null }, third.output());
 
-  // The default persona is not written through a link that leads nowhere.
-  const persona = join(home, "persona.md");
+  // A standing file is not written through a link that leads nowhere, and the other one stays as the owner left it.
   const nowhere = join(root, "nowhere");
-  rmSync(persona);
-  symlinkSync(nowhere, persona);
-  const fourth = main();
-  assert.deepEqual(await fourth.end, { code: 1, signal: null }, fourth.output());
-  assert.match(fourth.output(), /Zorro could not start:.*persona\.md/);
-  assert.equal(existsSync(nowhere), false);
+  for (const [linked, kept] of [
+    ["IDENTITY.md", "SOUL.md"],
+    ["SOUL.md", "IDENTITY.md"],
+  ] as const) {
+    const link = join(home, linked);
+    const before = readFileSync(link, "utf8");
+    const edited = `Name: Nova\n\nKept while ${linked} is a link.\n`;
+    writeFileSync(join(home, kept), edited);
+    rmSync(link);
+    symlinkSync(nowhere, link);
+
+    const refused = main();
+    assert.deepEqual(await refused.end, { code: 1, signal: null }, refused.output());
+    assert.match(
+      refused.output(),
+      new RegExp(`Zorro could not start:.*${linked.replace(".", "\\.")} is a link`),
+    );
+    assert.doesNotMatch(refused.output(), /Zorro is at/);
+    assert.equal(existsSync(nowhere), false);
+    assert.equal(readlinkSync(link), nowhere);
+    assert.equal(readFileSync(join(home, kept), "utf8"), edited);
+
+    rmSync(link);
+    writeFileSync(link, before);
+  }
 });
