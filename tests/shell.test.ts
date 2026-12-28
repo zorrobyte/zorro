@@ -479,11 +479,14 @@ test("the menu and the line below the chat follow the count of all approvals wit
   const page = await nav({ answer: oneAction, approvals: { served: true, count: 3 } });
   assert.deepEqual(page.menu(), ["Actions", "Approvals (3)"]);
   assert.deepEqual(page.line(), ["3 requests need your approval", "/approvals"]);
+  const urgent = () => ["approvals", "approvals-page"].filter((id) => page.get(id).className === "urgent");
+  assert.deepEqual(urgent(), ["approvals-page"], "only the link with the count stands out");
   await page.count(true, 1);
   assert.deepEqual(page.menu(), ["Actions", "Approvals (1)"]);
   assert.deepEqual(page.line(), ["1 request needs your approval", "/approvals"]);
   await page.count(true, 0);
   assert.deepEqual([page.menu(), page.line()], [["Actions", "Approvals"], undefined]);
+  assert.deepEqual(urgent(), []);
   await page.tick();
   await page.tell("zorro-event", { type: "message", message: { role: "zorro" } });
   assert.deepEqual(page.asked, []);

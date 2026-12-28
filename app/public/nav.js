@@ -33,7 +33,9 @@
     const all = counted();
     const label = (id, name, mine) => {
       const link = byId(id); // The server leaves out the link to a page it does not have.
-      if (link) link.textContent = mine && count ? `${name} (${count})` : name;
+      if (!link) return;
+      link.textContent = mine && count ? `${name} (${count})` : name;
+      link.className = mine && count ? "urgent" : "";
     };
     label("approvals", "Actions", !all);
     label("approvals-page", "Approvals", all);
@@ -63,7 +65,10 @@
   }
   follow();
   window.addEventListener("zorro-approvals", follow);
-  setInterval(refresh, 30000);
+  setInterval(() => {
+    refresh();
+    for (const element of document.querySelectorAll("#chats .when")) element.textContent = ago(Number(element.dataset.at));
+  }, 30000);
   document.addEventListener("visibilitychange", refresh);
 
   // ---- Pages ----
@@ -142,19 +147,58 @@
 
   let chats = [];
   const nameOf = (chat) => chat.title || "New chat";
+  /** How long ago, as short as it gets. After a week, the date. */
   const ago = (at) => {
-    if (!at) return "";
-    const date = new Date(at);
-    return Date.now() - at < 20 * 3600e3
-      ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-      : date.toLocaleDateString([], { month: "short", day: "numeric" });
+    const minutes = Math.floor((Date.now() - at) / 60e3);
+    if (minutes < 1) return "now";
+    if (minutes < 60) return `${minutes}m`;
+    if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`;
+    if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
+    return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
   };
+  /** The time beside a name, which the interval above keeps up to date. */
+  function when(at) {
+    const element = make("span", { className: "when", textContent: ago(at), title: new Date(at).toLocaleString() });
+    element.dataset.at = String(at);
+    return element;
+  }
+  /**
+   * The words of a message without the Markdown around them. The server sends an excerpt on one line, which can end in
+   * the middle of a link or of bold text. Code keeps its signs, and so do sums and names_like_this.
+   */
+  function plain(source) {
+    const kept = [];
+    let line = source.replace(/\s+/g, " ").trim()
+      .replace(/```\w*/g, " ")
+      .replace(/`([^`]+)`/g, (_, code) => `\u0000${kept.push(code) - 1}\u0000`)
+      .replace(/!?\[([^\]]*)\]\((?:https?:\/\/|\/)[^\s)]*\)?/g, "$1")
+      .replace(/\[\[([^[\]]+)\]\]/g, "$1")
+      .replace(/\[\^[\w-]+\]:?/g, "")
+      .replace(/(^|\s)[-*+] \[[ xX]\] /g, "$1")
+      .replace(/(^|\s)#{1,6} /g, "$1")
+      .replace(/^(?:>|[-*+]) /, "");
+    // A table on one line: the row of dashes says nothing, and spaces are enough between the cells.
+    if (line.split("|").length > 3) line = line.replace(/\|(?:\s*:?-+:?\s*\|)+/g, " ").replaceAll("|", " ");
+    line = line
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/~~([^~]+)~~/g, "$1")
+      .replace(/(^|[^\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?![\w*])/g, "$1$2")
+      .replace(/(^|[^\w])_([^_\s](?:[^_]*[^_\s])?)_(?!\w)/g, "$1$2");
+    if (line.endsWith("…")) line = line
+      .replace(/(^|[\s(])(?:\*{1,3}|~~|`|_)(?=[^\s*~`_])/g, "$1")
+      .replace(/[*~`_]+…$/, "…")
+      .replace(/!?\[([^\][]*…)$/, "$1");
+    return line.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[i]).replace(/\s+/g, " ").trim();
+  }
+  const showUnread = (count) => ({ textContent: count > 99 ? "99+" : String(count), ariaLabel: `${count} unread` });
   function chatRow(chat) {
     const name = make("span", { className: "name" }, ...(chat.pinned ? [make("span", { textContent: "📌", ariaLabel: "Pinned" })] : []), make("b", { textContent: nameOf(chat) }));
-    if (chat.unread) name.append(make("span", { className: "badge", textContent: chat.unread > 99 ? "99+" : chat.unread, ariaLabel: `${chat.unread} unread` }));
-    const last = chat.last ? `${chat.last.role === "owner" ? "You: " : ""}${chat.last.text}` : "";
-    const about = [chat.busy ? "Working…" : "", ago(chat.last?.at), last].filter(Boolean).join(" · ");
-    const link = make("a", { href: `#thread/${chat.id}` }, name, make("small", { textContent: about || "Nothing yet" }));
+    if (chat.last?.at) name.append(when(chat.last.at));
+    const last = chat.last ? `${chat.last.role === "owner" ? "You: " : ""}${plain(chat.last.text)}` : "";
+    const about = make("span", { className: "about" },
+      make("small", { textContent: [chat.busy ? "Working…" : "", last].filter(Boolean).join(" · ") || "Nothing yet" }));
+    if (chat.unread) about.append(make("span", { className: "badge", ...showUnread(chat.unread) }));
+    const link = make("a", { href: `#thread/${chat.id}` }, name, about);
     if (chat.id === thread) link.setAttribute("aria-current", "page");
     const row = make("li", { className: chat.unread ? "unread" : "" }, link);
     if (chat.id !== "main") {
@@ -165,17 +209,81 @@
     }
     return row;
   }
+  /** What this browser remembers about the list. When storage is blocked, that lasts until the page closes. */
+  function recall(key) {
+    try {
+      return globalThis.localStorage?.getItem(key);
+    } catch {
+      return undefined;
+    }
+  }
+  function remember(key, value) {
+    try {
+      globalThis.localStorage?.setItem(key, value);
+    } catch {
+      // See above.
+    }
+  }
+
+  const FOLDED = "zorro:side-folded";
+  let folded = false, searching = false, inArchive = false;
+  /** Shows one of three: the results of a search, the archived chats, or the main chat and the side chats. */
+  function arrange() {
+    const archived = chats.filter((chat) => chat.archived).length;
+    if (!archived) inArchive = false;
+    byId("threads").hidden = searching || inArchive;
+    byId("archive").hidden = searching || !inArchive;
+    byId("show-archived").hidden = !archived;
+    byId("archived-count").textContent = archived || "";
+  }
+  function showArchive(open) {
+    inArchive = open;
+    arrange();
+    byId(inArchive ? "back" : "show-archived").focus();
+  }
+  byId("show-archived").onclick = () => showArchive(true);
+  byId("back").onclick = () => showArchive(false);
+
+  const unreadIn = (list) => list.reduce((sum, chat) => sum + chat.unread, 0);
+  /** Folded away, the side chats still say that something in them is unread. */
+  function showFold() {
+    const side = chats.filter((chat) => chat.id !== "main" && !chat.archived), unread = unreadIn(side);
+    byId("side-chats").setAttribute("aria-expanded", String(!folded));
+    byId("side-list").hidden = folded;
+    byId("side-count").textContent = side.length || "";
+    Object.assign(byId("side-unread"), showUnread(unread), { hidden: !folded || !unread });
+  }
+  function fold(closed) {
+    folded = closed;
+    remember(FOLDED, closed ? "yes" : "");
+    showFold();
+  }
+  byId("side-chats").onclick = () => fold(!folded);
+  if (recall(FOLDED)) {
+    folded = true;
+    showFold();
+  }
+
   function showChats() {
-    const archived = chats.filter((chat) => chat.archived);
-    // A list that is redrawn under the keyboard focus must not lose it.
-    const focused = document.activeElement?.closest?.("#threads a, #archived a")?.getAttribute("href");
-    byId("threads").replaceChildren(...chats.filter((chat) => !chat.archived).map(chatRow));
-    byId("archived").replaceChildren(...archived.map(chatRow));
-    byId("archive").hidden = !archived.length;
-    if (focused) document.querySelector(`#chats a[href="${focused}"]`)?.focus();
+    const shown = chats.filter((chat) => !chat.archived);
+    // A list that is redrawn under the keyboard focus must not lose it, neither from a chat nor from its menu.
+    const active = document.activeElement, row = active?.closest?.("#threads li, #archived li");
+    const href = row?.querySelector("a").getAttribute("href"), onMenu = active?.localName === "button";
+    byId("main-chat").replaceChildren(...shown.filter((chat) => chat.id === "main").map(chatRow));
+    byId("side-list").replaceChildren(...shown.filter((chat) => chat.id !== "main").map(chatRow));
+    byId("archived").replaceChildren(...chats.filter((chat) => chat.archived).map(chatRow));
+    arrange();
+    showFold();
+    if (href) {
+      const link = document.querySelector(`#threads a[href="${href}"], #archived a[href="${href}"]`);
+      const target = (onMenu && link?.nextElementSibling) || link;
+      target?.focus();
+      // The chat went to the other view or is gone, so the focus goes to the button above where it was.
+      if (!target || document.activeElement !== target) byId(inArchive ? "back" : "side-chats").focus();
+    }
     const current = chats.find((chat) => chat.id === thread);
     byId("title").textContent = current ? nameOf(current) : "";
-    const unread = chats.reduce((sum, chat) => sum + (chat.archived ? 0 : chat.unread), 0);
+    const unread = unreadIn(shown);
     document.title = unread ? `(${unread}) Zorro` : "Zorro";
   }
   window.addEventListener("zorro-event", ({ detail: event }) => {
@@ -204,6 +312,8 @@
     if (!response) return;
     const { id } = await response.json();
     chats.push({ id, title: "", unread: 0 });
+    inArchive = false;
+    fold(false);
     visit(id);
     text.focus();
   };
@@ -369,9 +479,9 @@
   }
   async function search(before) {
     const query = words.value.trim(), mine = ++searches;
+    searching = !!query;
     byId("scope").hidden = results.hidden = !query;
-    byId("threads").hidden = !!query;
-    byId("archive").hidden = !!query || !chats.some((chat) => chat.archived);
+    arrange();
     if (!query) return;
     let page;
     try {
@@ -383,8 +493,8 @@
     if (mine !== searches) return;
     const list = make("ul", {}, ...page.results.map((hit) =>
       make("li", {}, make("a", { href: `#thread/${hit.thread}/message/${hit.id}` },
-        make("span", { className: "name" }, make("b", { textContent: `${hit.role === "owner" ? "You" : "Zorro"} in ${hit.title || "New chat"}` }), make("small", { textContent: ago(hit.at) })),
-        make("small", {}, marked(hit.text, query))))));
+        make("span", { className: "name" }, make("b", { textContent: `${hit.role === "owner" ? "You" : "Zorro"} in ${hit.title || "New chat"}` }), ...(hit.at ? [when(hit.at)] : [])),
+        make("small", {}, marked(plain(hit.text), query))))));
     // A hit that is already the address does not change it, so the page would not hear about the tap.
     list.onclick = (event) => {
       const link = event.target.closest("a");
@@ -414,23 +524,65 @@
     search();
   };
 
+  // ---- The width of the chat list ----
+
+  const WIDTH = "zorro:side-width", LEAST = 196, USUAL = 208, MOST = 320;
+  const grip = byId("grip");
+  let width = USUAL, drag;
+  function resize(to) {
+    width = Math.min(MOST, Math.max(LEAST, Math.round(to)));
+    byId("side").style.setProperty("--side-width", `${width}px`);
+    grip.setAttribute("aria-valuenow", String(width));
+  }
+  const keepWidth = () => remember(WIDTH, width === USUAL ? "" : String(width));
+  const chosen = Number(recall(WIDTH));
+  if (chosen) resize(chosen);
+  grip.addEventListener("keydown", (event) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const to = { ArrowLeft: width - 8, ArrowRight: width + 8, Home: LEAST, End: MOST, Enter: USUAL }[event.key];
+    if (!to) return;
+    event.preventDefault();
+    resize(to);
+    keepWidth();
+  });
+  grip.addEventListener("dblclick", () => {
+    resize(USUAL);
+    keepWidth();
+  });
+  grip.addEventListener("pointerdown", (event) => {
+    if (event.button) return;
+    grip.setPointerCapture(event.pointerId);
+    drag = { from: event.clientX, width };
+  });
+  grip.addEventListener("pointermove", (event) => { if (drag) resize(drag.width + event.clientX - drag.from); });
+  // Also when the pointer is lost in the middle of it.
+  grip.addEventListener("lostpointercapture", () => {
+    drag = undefined;
+    keepWidth();
+  });
+
   // ---- The chat list on a narrow screen ----
 
   function browse(open) {
     const was = document.body.classList.contains("browsing");
     document.body.classList.toggle("browsing", open);
     byId("menu").setAttribute("aria-expanded", String(open));
-    if (open) byId("new").focus();
-    else if (was) byId("menu").focus();
+    if (open) {
+      inArchive = false;
+      arrange();
+      (searching ? words : byId("new")).focus();
+    } else if (was) byId("menu").focus();
   }
   byId("menu").onclick = () => browse(!document.body.classList.contains("browsing"));
   byId("scrim").onclick = () => browse(false);
-  byId("threads").addEventListener("click", (event) => { if (event.target.closest("a")) browse(false); });
+  for (const id of ["threads", "archived"])
+    byId(id).addEventListener("click", (event) => { if (event.target.closest("a")) browse(false); });
   // Before voice.js, for which Escape ends dictation.
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing) return;
     if (document.body.classList.contains("browsing")) browse(false);
     else if (reply && document.activeElement === text) setReply(undefined);
+    else if (inArchive && !document.querySelector("dialog[open]") && document.activeElement?.closest?.("#archive")) showArchive(false);
     else return;
     event.preventDefault();
   }, true);
