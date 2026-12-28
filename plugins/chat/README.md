@@ -65,6 +65,17 @@ The type of a file is read from its content. HTML and SVG open as plain text, so
 - **After a disconnect** open `/events` again. It has no event ids to resume from: `history` brings the newest 100 messages and all marks. Skip messages whose id you already have.
 - A `/stop` body that is not JSON gets 400. An empty one stops the main chat.
 
+### Names of side chats
+
+A side chat without a name takes one from its first message with text. The code is in `titles.ts`. It runs on this computer, asks no model, and gives the same name for the same words.
+
+- **Short messages**, up to 48 characters, are the name as they are, and it does not change.
+- **Longer ones** first give their beginning. After the first finished reply a name of at most seven words follows, once: the first thing asked for, without greeting, filler, addresses, long numbers, pasted text and code. If nothing fits, the beginning stays. Pages get the new name with the usual `threads` event.
+- **Names you give** stay, also when given while Zorro answers. Chats from before this existed keep their name, and the main chat has none.
+- **Secrets.** Sentences that look like they hold one are not used; without another sentence the chat stays unnamed until the next message. The check is that of the memory. A short message like "The password is plum", with a plain word as the secret, is not recognised and does show.
+- **Attachments** never give a name. A chat that starts with only a file is named after the next message with text.
+- **Deleted or hidden messages** give no new name, and Zorro no longer sees a name made from one. You still see it in the list until you rename the chat.
+
 ### Looking up other chats
 
 The main chat and the side chats belong to the same owner, so Zorro can read any of them from any other. It does so only when it calls one of these tools; nothing from another chat is added by itself. The code is in `transcripts.ts`.

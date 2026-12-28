@@ -126,7 +126,10 @@ const plugin: Plugin = (zorro) => {
                 announce();
               } else if (record.kind === "pi.live") {
                 const now = (value as LiveState).run !== undefined;
-                if (busy.get(conversationId) !== now) announce();
+                if (busy.get(conversationId) !== now) {
+                  announce();
+                  if (!now && threads.isThread(conversationId)) threads.settleTitle(conversationId);
+                }
                 busy.set(conversationId, now);
               }
             }

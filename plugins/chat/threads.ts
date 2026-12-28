@@ -31,6 +31,7 @@ import {
 } from "../../src/history.ts";
 import type { Zorro } from "../../src/plugin.ts";
 import { matcher, snippet } from "./matching.ts";
+import { excerpt, firstTitle, shortTitle } from "./titles.ts";
 
 declare module "../../src/plugin.ts" {
   interface Services {
@@ -42,6 +43,11 @@ declare module "../../src/plugin.ts" {
 type Thread = {
   /** Empty until the owner names it or writes the first message. */
   title: string;
+  /**
+   * Only while the title is one Zorro made: the submission it was made from, and whether a shorter one follows the
+   * reply. Chats from before this was kept have none, and keep their title.
+   */
+  auto?: { from: number; provisional: boolean };
   createdAt: number;
   pinned: boolean;
   archived: boolean;
@@ -152,13 +158,18 @@ const MAIN = "main";
 /** `via` of a message the owner sent from the signed-in app. */
 export const APP = "app";
 
-const excerpt = (text: string, length: number) => {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length > length ? `${line.slice(0, length - 1)}…` : line;
-};
+/** Every name a message can have given a chat, also before `auto` was kept. */
+const titlesFrom = (text: string) => [excerpt(text, 48), firstTitle(text).title, shortTitle(text)];
 
-/** What a thread without a name is called, from the owner's first message. */
-const titleFrom = (text: string) => excerpt(text, 48);
+/** Whether this is an answer that was finished, and not a step on the way or one that was stopped. */
+const isReply = (entry: EntryRecord) => {
+  const message = entry.model?.[0];
+  return (
+    message?.role === "assistant" &&
+    (message.stopReason === "stop" || message.stopReason === "length") &&
+    toMessage(entry) !== undefined
+  );
+};
 
 export const marksView = (marks?: Readonly<MarksState>): MarksView => ({
   deleted: Object.keys(marks?.deleted ?? {}),
@@ -239,8 +250,18 @@ export function createThreads(zorro: Zorro) {
   const owner = zorro.config.owner;
   /** Conversation ids of the threads, kept here so hooks and observers can ask without a read. */
   const known = new Set<number>();
-  /** Deleted threads whose work is still being stopped. */
+  /** Deleted threads whose work is still being stopped, and names being made. */
   const endings = new Set<Promise<void>>();
+  /** Nobody waits for this work, but closing does: see `stop`. */
+  const inBackground = (what: string, work: Promise<unknown>) => {
+    const ending: Promise<void> = work
+      .then(
+        () => {},
+        (error) => zorro.log("chat", `could not ${what}: ${error}`),
+      )
+      .finally(() => endings.delete(ending));
+    endings.add(ending);
+  };
   // Changes to messages run one at a time, as some take more than one commit.
   let line: Promise<unknown> = Promise.resolve();
   const inLine = <T>(work: () => Promise<T>): Promise<T> => {
@@ -305,6 +326,8 @@ export function createThreads(zorro: Zorro) {
       const conversation = await harness.conversation(Number(id) as ConversationId, ctx);
       const want = conversation && (await staleAgent(conversation));
       if (want) await harness.commit((tx) => followMain(tx, conversation.id, want), ctx);
+      // Zorro may have stopped between the reply and the name.
+      settleTitle(Number(id));
     }
   }
 
@@ -341,22 +364,45 @@ export function createThreads(zorro: Zorro) {
       const thread = (await tx.doc(Threads)).threads[id]!;
       for (const [key, value] of Object.entries(change))
         if (value !== undefined) Object.assign(thread, { [key]: value });
+      // From here on the name is the owner's, even if it is the same.
+      if (change.title !== undefined) delete thread.auto;
       if (change.archived) thread.pinned = false;
     }, zorro.ctx);
     if (!change.deleted) return;
     known.delete(conversation.id);
-    // Its work ends too. The owner need not wait for that, but closing does: see `stop`.
-    const ending: Promise<void> = conversation
-      .abort(zorro.ctx, { background: true })
-      .then(
-        () => {},
-        (error) => zorro.log("chat", `could not stop a deleted thread: ${error}`),
-      )
-      .finally(() => endings.delete(ending));
-    endings.add(ending);
+    // Its work ends too.
+    inBackground("stop a deleted thread", conversation.abort(zorro.ctx, { background: true }));
   }
 
-  /** Resolves once the work of deleted threads has ended. The harness must stay open until then. */
+  /**
+   * Gives a thread its short name, once its first long message has a reply. Everything is checked in the commit that
+   * writes the name, so a name the owner gives at the same moment stays, whichever comes first.
+   */
+  async function finishTitle(id: ConversationId) {
+    const { harness, ctx } = zorro;
+    if (!(await harness.snapshot(Threads, ctx))?.threads[id]?.auto?.provisional) return;
+    await harness.commit(async (tx) => {
+      const thread = (await tx.doc(Threads)).threads[id];
+      if (!thread?.auto?.provisional || thread.deleted) return;
+      if ((await tx.doc(LiveDoc, id)).run) return;
+      const source = (await tx.submission(thread.auto.from as SubmissionId))?.entry;
+      const entry = source === undefined ? undefined : await tx.entry(source);
+      if (!entry) return;
+      let replied = false;
+      for await (const later of scan(tx, id, entry.id + 1)) {
+        replied = isReply(later);
+        if (replied) break;
+      }
+      if (!replied) return;
+      thread.auto.provisional = false;
+      // No new name from words that were taken away.
+      if (isGone(await tx.doc(Marks, id), entry.id)) return;
+      thread.title = shortTitle(toMessage(entry)?.text ?? "") ?? thread.title;
+    }, ctx);
+  }
+  const settleTitle = (id: number) => inBackground("name a thread", finishTitle(id as ConversationId));
+
+  /** Resolves once the work of deleted threads and on names has ended. The harness must stay open until then. */
   async function stop() {
     while (endings.size) await Promise.all(endings);
   }
@@ -513,10 +559,12 @@ export function createThreads(zorro: Zorro) {
     return { results: results.slice(0, limit), more: results.length > limit };
   }
 
-  /** The name of a chat for Zorro: empty when it has none, or repeats a message that was deleted or hidden. */
+  /** The name of a chat for Zorro: empty when it has none, or was made from a message that was deleted or hidden. */
   async function titleForZorro(conversation: Conversation): Promise<string> {
     if (conversation.id === zorro.main.id) return "Main chat";
-    const title = (await zorro.harness.snapshot(Threads, zorro.ctx))?.threads[conversation.id]?.title ?? "";
+    const thread = (await zorro.harness.snapshot(Threads, zorro.ctx))?.threads[conversation.id];
+    const title = thread?.title ?? "";
+    const from = thread?.auto?.from;
     const marks = await marksOf(conversation);
     const gone = [
       ...Object.keys(marks?.deleted ?? {}).map(Number),
@@ -524,10 +572,12 @@ export function createThreads(zorro: Zorro) {
     ];
     if (!title || !gone.length) return title;
     const repeats = await zorro.harness.commit(async (tx) => {
+      const source = from === undefined ? undefined : (await tx.submission(from as SubmissionId))?.entry;
+      if (source !== undefined && gone.includes(source)) return true;
       for (const id of gone) {
         const entry = await tx.entry(id as EntryId);
         const message = entry && toMessage(entry);
-        if (message?.role === "owner" && titleFrom(message.text) === title) return true;
+        if (message?.role === "owner" && titlesFrom(message.text).includes(title)) return true;
       }
       return false;
     }, zorro.ctx);
@@ -604,14 +654,19 @@ export function createThreads(zorro: Zorro) {
         receipts.push({ id: requestId, digest });
         if (receipts.length > KEEP_RECEIPTS) receipts.splice(0, receipts.length - KEEP_RECEIPTS);
       }
+      let named: { thread: Thread; provisional: boolean } | undefined;
       if (id !== MAIN) {
         const thread = (await tx.doc(Threads)).threads[id];
         if (!thread || thread.deleted) throw new ChatError(404, "No such thread");
-        thread.title ||= titleFrom(input.text);
+        if (!thread.title) {
+          const { title, provisional } = firstTitle(input.text);
+          thread.title = title;
+          if (title) named = { thread, provisional };
+        }
         thread.archived = false;
         if (want) await followMain(tx, conversation.id, want);
       }
-      return conversation.admit(tx, {
+      const admitted = await conversation.admit(tx, {
         ...base,
         content: content.length > 1 ? content : base.content,
         entry: {
@@ -627,6 +682,8 @@ export function createThreads(zorro: Zorro) {
         whenBusy: "steer",
         ...(requestId === undefined ? {} : { requestId }),
       });
+      if (named) named.thread.auto = { from: admitted, provisional: named.provisional };
+      return admitted;
     }, zorro.ctx);
     return accepted(submission);
   }
@@ -860,6 +917,7 @@ export function createThreads(zorro: Zorro) {
     list,
     page,
     search,
+    settleTitle,
     titleForZorro,
     chatsForZorro,
     send,
