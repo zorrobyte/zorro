@@ -184,8 +184,13 @@ test("anything unexpected in a packed folder stops the build", async (t) => {
     "app/public/README.md",
     "plugins/chat/notes.sqlite",
     "scripts/README.md",
+    "scripts/check-chat.ts",
+    "scripts/check-chats.js",
+    "scripts/check-chats.test.ts",
+    "scripts/check-chats.ts.bak",
     "scripts/check-memory.js",
     "scripts/check-other.ts",
+    "scripts/check.ts",
     "scripts/mine.ts",
     "src/README.md",
     "src/secrets.env",
@@ -286,10 +291,11 @@ test("the two Python helpers and the two example proxies are packed, and nothing
   assert.deepEqual(await packed("without"), []);
 });
 
-test("the memory check is packed when it is there, and is optional", async (t) => {
+test("the checks of chats and memory are packed when they are there, and each is optional", async (t) => {
   const { root } = temporary(t);
   const source = project(root);
-  const check = "scripts/check-memory.ts";
+  const chats = "scripts/check-chats.ts";
+  const memory = "scripts/check-memory.ts";
   const packed = async (name: string) => {
     const { archive, release } = await buildRelease({ source, output: join(root, name) });
     const folder = unpack(archive, join(root, `${name}-unpacked`));
@@ -297,8 +303,11 @@ test("the memory check is packed when it is there, and is optional", async (t) =
     return release.files.map(({ path }) => path);
   };
   assert.deepEqual(await packed("without"), Object.keys(PROJECT).sort());
-  write(source, [[check, "export {};\n"]]);
-  assert.deepEqual(await packed("with"), [...Object.keys(PROJECT), check].sort());
+  for (const [name, checks] of Object.entries({ chats: [chats], memory: [memory], both: [chats, memory] })) {
+    for (const check of checks) write(source, [[check, "export {};\n"]]);
+    assert.deepEqual(await packed(name), [...Object.keys(PROJECT), ...checks].sort(), name);
+    for (const check of checks) rmSync(join(source, check));
+  }
 });
 
 test("a key in a packed file stops the build and is not repeated", async (t) => {
@@ -413,6 +422,7 @@ test("a release of this project can check itself and build itself again before n
     "deploy/Caddyfile.pages.example",
     "plugins/memory/encode.py",
     "plugins/speech/transcribe.py",
+    "scripts/check-chats.ts",
     "scripts/check-memory.ts",
   ];
   for (const path of optional) assert.equal(paths.includes(path), existsSync(join(ROOT, path)), path);

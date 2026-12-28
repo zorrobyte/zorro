@@ -81,6 +81,28 @@ The main chat and the side chats belong to the same owner, so Zorro can read any
 - **Who may use them.** Every message the current run answers must have been sent through `POST /send`, which stores `via: "app"` with it. Scheduled tasks, action reports, Telegram, continued runs and specialists are refused, also in the main chat and also when such a message joins a run of the owner's. Anything new that writes to a chat is refused until it is allowed on purpose.
 - Text from other chats is handed over as quoted JSON, marked as data and not instructions.
 
+### Checking that chats stay apart and find each other
+
+`scripts/check-chats.ts` tries this out on made-up words. Nothing else runs it. Run it in the project folder, after `npm ci`:
+
+```sh
+node scripts/check-chats.ts                 # offline, asks no model
+node scripts/check-chats.ts --check-model   # also lets the configured model answer
+```
+
+- **Offline** it does not look at your Zorro home. It checks that the main chat and two side chats each keep their own messages, and that a deleted message and a deleted chat stay gone after a restart. Whether a chat can read another is not tried: those steps say `SKIP`, and the check can still pass.
+- **With `--check-model`** the model has to answer from other chats, in the three chats and in new ones, and must not find what was deleted. An answer counts only if a tool brought the words. The model has to be on this machine or a private network; otherwise it is not asked.
+- **A home of its own.** Both ways use a new temporary home with made-up chats, and delete it at the end. If that fails, or the check is killed, a `zorro-check-chats-…` folder stays in the system's temporary folder. It holds made-up words only and can be deleted.
+- **Your home is only read,** and only with `--check-model`: the configuration, the key and the chosen model. The default is `ZORRO_HOME` or `~/.zorro`; `--home FOLDER` names another. Your chats are neither opened nor sent, so Zorro can keep running.
+- **Time.** The model gets ten questions, each with at most three minutes and eight requests. A slow model can fail for that reason alone.
+- **The report** has fixed sentences only, without keys, addresses, model names or answers. `--json` prints it as JSON. The exit code is 0 if no step failed, 1 if one did, and 2 for wrong usage or if the check itself broke off.
+
+What it does not show:
+
+- A pass holds for this model and this run. A model can still forget to look, or answer wrongly, another time.
+- It says nothing about your own chats, long or archived chats, attachments, the page, or other plugins. Only the chat plugin runs, and no port is opened.
+- Whether a server is local is told from its address alone. A name is not looked up, and a local server that passes requests on to another one is not noticed.
+
 ### Known gaps when sending
 
 These are in `app/public/page.html`, and the server cannot close them:

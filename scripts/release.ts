@@ -51,7 +51,7 @@ const RUNTIME = [
   /^plugins\/[\w-]+\/[\w-]+\.(css|html|js|md|ts)$/,
   // The helpers for the optional embeddings and for speech on a Mac. No other Python file belongs here.
   /^plugins\/(memory\/encode|speech\/transcribe)\.py$/,
-  /^scripts\/(backup|check-memory|doctor|release|restore)\.ts$/,
+  /^scripts\/(backup|check-chats|check-memory|doctor|release|restore)\.ts$/,
   // The example proxies, for the app and for public pages. A Caddyfile in use can hold the owner's address and keys.
   /^deploy\/([\w-]+\.(md|service)|Caddyfile(\.pages)?\.example)$/,
 ];
