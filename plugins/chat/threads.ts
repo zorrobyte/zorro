@@ -30,6 +30,7 @@ import {
   toMessage,
 } from "../../src/history.ts";
 import type { Zorro } from "../../src/plugin.ts";
+import { matcher, snippet } from "./matching.ts";
 
 declare module "../../src/plugin.ts" {
   interface Services {
@@ -467,8 +468,8 @@ export function createThreads(zorro: Zorro) {
   }
 
   /**
-   * Messages holding every word, newest first, from one thread or all of them. `forZorro` leaves out hidden messages,
-   * and archived threads unless one is named.
+   * Messages holding every word or quoted phrase, newest first, from one thread or all of them. The last word may be
+   * half typed. `forZorro` leaves out hidden messages, and archived threads unless one is named.
    */
   async function search(
     query: string,
@@ -477,7 +478,7 @@ export function createThreads(zorro: Zorro) {
     limit = 30,
     forZorro = false,
   ) {
-    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    const match = matcher(query);
     const state = await zorro.harness.snapshot(Threads, zorro.ctx);
     const conversations =
       only === undefined
@@ -493,17 +494,15 @@ export function createThreads(zorro: Zorro) {
           limit + 1,
           (entry) => {
             const message = toMessage(entry);
-            const text = message?.text.replace(/\s+/g, " ") ?? "";
-            const lower = text.toLowerCase();
-            if (!message || !words.every((word) => lower.includes(word))) return undefined;
-            const start = Math.max(0, lower.indexOf(words[0]!) - 50);
+            const hit = message && match(message.text);
+            if (!hit) return undefined;
             return {
               thread: id,
               title: id === MAIN ? "Main chat" : (state?.threads[id]?.title ?? ""),
               id: message.id,
               role: message.role,
               at: message.at,
-              text: `${start ? "…" : ""}${excerpt(text.slice(start), 180)}`,
+              text: snippet(hit),
             };
           },
           { before, skip: skipIn(marks, forZorro) },
