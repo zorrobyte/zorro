@@ -1,6 +1,6 @@
 /** Requests to connected apps that need a decision: what is stored, and how one is made, run and settled. */
 import { createHash, randomUUID } from "node:crypto";
-import { defineDoc, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
 import { createWorker } from "../actions/approvals.ts";
 import { Schedule } from "../schedule/state.ts";
@@ -40,6 +40,8 @@ export type AppRequest = {
   untraced?: boolean;
   /** The permission for this exact request that approved it, in place of a decision of its own. */
   grantId?: string;
+  /** Only when the owner made it on a page of their own: the key chosen there. The model is never told of these. */
+  key?: string;
 };
 
 export const Requests = defineDoc<{ requests: AppRequest[] }>({
@@ -48,6 +50,19 @@ export const Requests = defineDoc<{ requests: AppRequest[] }>({
   scope: "session",
   initial: () => ({ requests: [] }),
   checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 64,
+});
+
+/** What a key of the owner's stands for. `status` is the last one, and counts once the request itself is dropped. */
+export type OwnerKey = { id: string; contents: string; status: Status };
+
+/** One small record for each key. It is never dropped, so that a key can never make a second request. */
+export const OwnerKeys = defineDocFamily<OwnerKey, OwnerKey>({
+  kind: "zorro.connections.owner-key",
+  version: 1,
+  scope: "session",
+  family: true,
+  initial: (first) => first,
+  checkpointWhen: () => true,
 });
 
 /** The request a tool call already made, so a replayed call does not make another. */
@@ -60,6 +75,8 @@ const Proposed = defineDoc<{ id?: string }>({
 });
 
 const KEPT = 200;
+/** The most bytes of arguments a request may have. */
+export const MAX_PAYLOAD = 64 * 1024;
 const interrupted = "The outcome is unknown. Check the app before asking again.";
 export const refused = "The owner's permissions at /connections do not allow this. Do not try another way.";
 
@@ -67,8 +84,12 @@ export const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}\n[cut: ${text.length - limit} more characters]` : text;
 
 /** A request and an approval that has not started yet both lapse at `expiresAt`. */
-const statusAt = ({ status, expiresAt }: Readonly<AppRequest>, now: number): Status =>
-  (status === "pending" || status === "approved") && expiresAt <= now ? "expired" : status;
+export function statusAt(
+  { status, expiresAt }: Readonly<Pick<AppRequest, "status" | "expiresAt">>,
+  now: number,
+): Status {
+  return (status === "pending" || status === "approved") && expiresAt <= now ? "expired" : status;
+}
 
 export function sweep(requests: AppRequest[], now: number) {
   for (const request of requests) {
@@ -89,6 +110,28 @@ export function withdraw(requests: AppRequest[], now: number, covers: (request: 
     count++;
   }
   return count;
+}
+
+/** Records a request, in place of the oldest settled one when the list is full. Sweep the list first. */
+export async function addRequest(
+  tx: Tx,
+  requests: AppRequest[],
+  now: number,
+  made: Omit<AppRequest, "createdAt" | "updatedAt">,
+): Promise<AppRequest> {
+  if (requests.length >= KEPT) {
+    const settled = requests.findIndex(
+      (entry) => !["approved", "running"].includes(entry.status) && entry.expiresAt <= now,
+    );
+    const dropped = settled < 0 ? undefined : requests[settled];
+    if (!dropped) throw new Error("Too many recent requests. Wait before asking for more.");
+    const { id, key, status } = dropped;
+    if (key !== undefined) (await tx.doc(OwnerKeys, key, { id, contents: "", status })).status = status;
+    requests.splice(settled, 1);
+  }
+  const request: AppRequest = { ...made, createdAt: now, updatedAt: now };
+  requests.push(request);
+  return request;
 }
 
 export type Answer = { run: true } | { refused: string } | { id: string; status: Status };
@@ -283,22 +326,19 @@ export function createRequests(options: {
       // One for each occurrence: a retry or a second call gets the request it made before, so nothing is sent twice.
       const same =
         grant && requests.find((entry) => entry.digest === digest && entry.task?.run === current?.run);
+      // A request the owner made themselves stays apart, or the model would learn of it.
       const existing =
-        same ?? requests.find((entry) => entry.digest === digest && entry.status === "pending");
+        same ??
+        requests.find(
+          (entry) => entry.digest === digest && entry.status === "pending" && entry.key === undefined,
+        );
       if (existing) {
         note("asked", existing.id);
         return known(existing);
       }
       const fresh = grant && grant.lastRun !== current?.run && grant.uses < grant.maxUses;
       const granted = fresh ? grant : undefined;
-      if (requests.length >= KEPT) {
-        const settled = requests.findIndex(
-          (entry) => !["approved", "running"].includes(entry.status) && entry.expiresAt <= now,
-        );
-        if (settled < 0) throw new Error("Too many recent requests. Wait before asking for more.");
-        requests.splice(settled, 1);
-      }
-      const request: AppRequest = {
+      const request = await addRequest(tx, requests, now, {
         id: randomUUID(),
         slug,
         name: tool.name,
@@ -308,8 +348,6 @@ export function createRequests(options: {
         payload,
         digest,
         status: granted ? "approved" : "pending",
-        createdAt: now,
-        updatedAt: now,
         expiresAt: Math.min(now + approvalMs, granted?.expiresAt ?? Number.POSITIVE_INFINITY),
         source: trace.source,
         why: why.text,
@@ -317,7 +355,7 @@ export function createRequests(options: {
         ...(trace.tasks.length ? { tasks: trace.tasks.map(({ id }) => id) } : {}),
         ...(trace.untraced ? { untraced: true } : {}),
         ...(granted ? { grantId: granted.id } : {}),
-      };
+      });
       if (granted && current) {
         granted.uses++;
         granted.lastRun = current.run;
@@ -327,7 +365,6 @@ export function createRequests(options: {
           why: "You allowed exactly this request for the task",
         });
       } else note("asked", request.id);
-      requests.push(request);
       return known(request);
     }, ctx);
     if ("status" in answer && answer.status === "approved") kick();

@@ -163,7 +163,8 @@ const SCRIPT = `
       el("h3", { textContent: request.name }),
       el("div", { className: "dim", textContent: request.slug + " · " + request.toolkit + (request.account ? " · account " + request.account : "") }),
       el("div", { className: "dim", textContent: pending ? "Expires " + when(request.expiresAt) : (RESULTS[request.status] || request.status) + " · " + when(request.updatedAt) }));
-    const from = request.task ? "From the task “" + request.task.title + "”" : request.source === "owner" ? "From your message"
+    const from = request.task ? "From the task “" + request.task.title + "”" : request.key ? "You asked for this yourself, in the inbox or on another page"
+      : request.source === "owner" ? "From your message"
       : request.source ? "Not from a message of yours: " + request.source : "";
     const facts = [from, request.grantId ? "Approved by your permission for this exact request" : request.why].filter(Boolean);
     if (facts.length) row.append(el("div", { className: "dim", textContent: facts.join(" · ") }));

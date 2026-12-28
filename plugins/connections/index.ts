@@ -9,6 +9,7 @@ import { addPendingApprovals } from "../actions/approvals.ts";
 import { sendJson as json, readJson } from "../actions/json.ts";
 import type { Mode } from "../actions/state.ts";
 import { type ConnectionsAdapter, composioAdapter, type Settings } from "./composio.ts";
+import { createOwnerRequests } from "./owner-requests.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
 import {
   applyEdit,
@@ -23,7 +24,7 @@ import {
   TELEGRAM_SEND,
   telegramChat,
 } from "./policy.ts";
-import { clip, createRequests, Requests, refused, sweep, withdraw } from "./requests.ts";
+import { clip, createRequests, MAX_PAYLOAD, Requests, refused, sweep, withdraw } from "./requests.ts";
 import { createScopeRoutes } from "./scope-routes.ts";
 
 export { isReadOnly };
@@ -56,7 +57,6 @@ const GOOGLE_WORKSPACE = [
 ];
 /** Composio's own meta tools, and toolkits that run code instead of using an app. */
 const NOT_APPS = /^(composio|codeinterpreter|shelltool|filetool|browser_tool)/;
-const MAX_PAYLOAD = 64 * 1024;
 const MAX_OUTPUT = 20_000;
 
 /** What the model is told about a tool: in a list, and in full. */
@@ -117,6 +117,11 @@ export function createConnectionsPlugin(
       typeof toolkit === "string" && toolkits.includes(toolkit);
     const connections = async (wanted: readonly string[]) =>
       (await ready().connections(wanted)).filter((app) => wanted.includes(app.toolkit));
+    /** The account an app is signed in to now: empty for one without sign-in, undefined when it cannot be used. */
+    const accountOf = async (toolkit: string) => {
+      const app = adapter && known(toolkit) ? (await connections([toolkit]))[0] : undefined;
+      return app?.connected ? (app.account ?? "") : undefined;
+    };
 
     const policyFor = async (toolkit: string) =>
       policyOf((await zorro.harness.snapshot(Policies, ctx))?.policies, toolkit);
@@ -134,10 +139,10 @@ export function createConnectionsPlugin(
     /** The same, and the account it would use. */
     const resolve = async (name: string, signal?: AbortSignal) => {
       const tool = await lookUp(name, signal);
-      const app = (await connections([tool.toolkit]))[0];
-      if (!app?.connected)
+      const account = await accountOf(tool.toolkit);
+      if (account === undefined)
         throw new Error(`${tool.toolkit} is not connected. The owner can connect it at /connections.`);
-      return { tool, account: app.account ?? "" };
+      return { tool, account };
     };
 
     const { authorize, digestOf, history, idle, kick, problemOf, recover, waiting } = createRequests({
@@ -201,11 +206,16 @@ export function createConnectionsPlugin(
         if (outcome.status === "succeeded") return outcome.data;
         throw new Error(problemOf(outcome));
       },
-      connected: async (toolkit) => {
-        const name = toolkit.toLowerCase();
-        return !!adapter && known(name) && (await connections([name])).some((app) => app.connected);
-      },
+      connected: async (toolkit) => (await accountOf(toolkit.toLowerCase())) !== undefined,
     };
+    zorro.services.ownerRequests = createOwnerRequests({
+      zorro,
+      userId: userId ?? "",
+      approvalMs,
+      accountOf,
+      lookUp: (name) => lookUp(name, shutdown.signal),
+      digestOf,
+    });
 
     return {
       extension: adapter && {
@@ -298,7 +308,8 @@ export function createConnectionsPlugin(
             replay: "safe",
             execute: ({ id }) =>
               answer(async () => {
-                const requests = await history();
+                // What the owner asked for on a page of their own is not the model's to see.
+                const requests = (await history()).filter(({ key }) => key === undefined);
                 if (id === undefined) {
                   const apps = (await connections(toolkits)).map(
                     (app) => `${app.toolkit}: ${app.connected ? "connected" : "not connected"}`,

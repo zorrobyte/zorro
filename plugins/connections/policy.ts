@@ -2,6 +2,7 @@
 import { defineDoc } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
 import { isMode, type Mode } from "../actions/state.ts";
+import { Channels } from "../channels/state.ts";
 import type { AppTool } from "./composio.ts";
 
 /** Who a call traces back to: a message of the owner, or anything else, such as a schedule or another plugin. */
@@ -120,21 +121,9 @@ export function applyEdit(current: Policy, edit: Edit): { next: Policy; changed:
 }
 
 /**
- * The part of the channels plugin's record that shows whether the owner switched Telegram on, and for which chat.
- * It is only read here. An unexpected form counts as off.
+ * The chat of the Telegram channel, while the owner has it switched on. The channels plugin's record is only read here,
+ * and an unexpected form of it counts as off.
  */
-const Channels = defineDoc<{
-  channels?: { telegram?: { enabled?: boolean } };
-  telegram?: { owner?: string };
-}>({
-  kind: "zorro.channels",
-  version: 1,
-  scope: "session",
-  initial: () => ({}),
-  checkpointWhen: () => true,
-});
-
-/** The chat of the Telegram channel, while the owner has it switched on. */
 export async function telegramChat(zorro: Zorro): Promise<string | undefined> {
   const state = await zorro.harness.snapshot(Channels, zorro.ctx);
   return state?.channels?.telegram?.enabled === true ? state.telegram?.owner || undefined : undefined;

@@ -86,6 +86,14 @@ const ready = await zorro.services.composio?.connected("gmail");
 
 `execute` follows the owner's background permissions and never asks. It is for reads fixed in code, never for a call a model chose. It throws if the permissions do not allow the call, which includes every change except a Telegram channel reply, if the call failed, or if its outcome is unknown.
 
+### Requests the owner makes on a page
+
+`zorro.services.ownerRequests` lets a page of the owner's, such as the inbox, ask for one exact call. `../mail/requests.ts` holds its types and what it promises. Never pass it what a model chose.
+
+`submit` only records. The request is always pending, whatever the permissions, and is approved, checked and run like any other. It is refused if another account is connected (`stale`), if the arguments do not fit the tool's schema in Composio's catalogue (`schema`), or if you deny changes or that tool (`denied`). `connection_status` leaves these requests out, and the same call by the model becomes a request of its own.
+
+Each request has a key chosen by the page. The same key with the same contents always returns the first request, also after a restart, a lost answer or an unknown outcome; with other contents it is refused (`conflict`). A small record for each key, with a hash of the contents and the last status, is kept for good, so this still holds once the request itself is dropped. `find` looks up a key without asking Composio.
+
 ### Permissions route
 
 `GET /connections/policy` returns the settings in force for every listed app, defaults included, without asking Composio. `/connections/state` has the same under `permissions`.
@@ -122,4 +130,4 @@ const ready = await zorro.services.composio?.connected("gmail");
 | `POST /connections/scopes/grant` | `request`, its `digest`, `days` and `uses` |
 | `POST /connections/scopes/revoke` | `grant` |
 
-The files: `trace.ts` finds the task behind a call, `scopes.ts` holds the rules, `requests.ts` the requests, and `scope-routes.ts` these routes.
+The files: `trace.ts` finds the task behind a call, `scopes.ts` holds the rules, `requests.ts` the requests, `owner-requests.ts` those the owner makes on a page, and `scope-routes.ts` these routes.
