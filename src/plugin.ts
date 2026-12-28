@@ -27,6 +27,12 @@ export interface Zorro {
   /** A message for a conversation, stamped with the time so the model always knows when it is. */
   message(text: string, source: string): Extract<SubmissionDraft, { type: "input" }>;
   now(): string;
+  /**
+   * Answers a GET route of any plugin within this process; undefined when nothing serves it. It is trusted: no sign-in
+   * is checked, so pass only paths fixed in code, never one from a request or a model. It cannot reach a POST route.
+   * Usable once every plugin has started.
+   */
+  get?(path: string): Response | Promise<Response> | undefined;
   log(plugin: string, message: string): void;
 }
 

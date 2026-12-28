@@ -12,6 +12,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Config } from "./config.ts";
+import { acquireLease } from "./lease.ts";
+import { createTeardown, during, STOP_DEADLINE, within } from "./lifecycle.ts";
 import type { Plugin, PluginParts, Zorro } from "./plugin.ts";
 import { clientPages } from "./server.ts";
 
@@ -28,8 +30,29 @@ export async function findPlugins(config: Config, dir = join(import.meta.dirname
   const found: Record<string, Plugin> = {};
   for (const name of readdirSync(dir).sort())
     if (config.plugins[name] !== false && existsSync(join(dir, name, "index.ts")))
-      found[name] = (await import(join(dir, name, "index.ts"))).default;
+      try {
+        found[name] = (await import(join(dir, name, "index.ts"))).default;
+      } catch (error) {
+        throw during(`importing plugin ${name}`, error);
+      }
   return found;
+}
+
+type Handler = NonNullable<PluginParts["routes"]>[string];
+type Routes = Map<string, { plugin: string; handle: Handler }>;
+
+/** The routes of all plugins. Two plugins on the same one are a mistake, and all such mistakes are told at once. */
+function mergeRoutes(parts: Map<string, PluginParts>): Routes {
+  const routes: Routes = new Map();
+  const conflicts: string[] = [];
+  for (const [plugin, { routes: own = {} }] of parts)
+    for (const [route, handle] of Object.entries(own)) {
+      const first = routes.get(route);
+      if (first) conflicts.push(`${route} (${first.plugin} and ${plugin})`);
+      else routes.set(route, { plugin, handle });
+    }
+  if (conflicts.length) throw new Error(`Plugins serve the same route: ${conflicts.join(", ")}`);
+  return routes;
 }
 
 /**
@@ -60,7 +83,11 @@ export async function openZorro(options: {
   const ctx = BACKGROUND_CONTEXT;
   const registry = createRegistry();
   const shared: Extension[] = [];
-  const parts: PluginParts[] = [];
+  const parts = new Map<string, PluginParts>();
+  let routes: Routes;
+  /** The same routes, but only from when every plugin has started until the first one stops. */
+  let live: Routes | undefined;
+  let storage: Awaited<ReturnType<typeof openNodeSqliteStorage>> | undefined;
   let harness: Harness | undefined;
   let main: Conversation | undefined;
 
@@ -121,69 +148,89 @@ export async function openZorro(options: {
       );
       return pending;
     },
+    // The path has to be a route's exact key. So it cannot name another method, host or file, and nothing resolves it.
+    get(path) {
+      if (!live) throw new Error("Zorro is not running: use get() once every plugin has started");
+      return live.get(`GET ${path}`)?.handle(new Request(`http://localhost${path}`));
+    },
     log: (plugin, message) => console.log(`${new Date().toISOString()} ${plugin}: ${message}`),
   };
 
-  for (const [name, plugin] of Object.entries(options.plugins)) {
-    const made = await plugin(zorro, config.plugins[name] || {});
-    parts.push(made);
-    if (made.extension) {
-      const extension = { ...made.extension, name };
-      registry.install(extension);
-      shared.push(extension);
-    }
-    if (made.privateExtension) registry.install(made.privateExtension);
-  }
-
-  harness = await Harness.open(
-    await openNodeSqliteStorage(join(home, "zorro.sqlite")),
-    {
-      models: options.models,
-      registry,
-      settings: { extensions: shared, steeringMode: "all", afterFailedRun: "continue" },
-      identity: { attribution: null },
-      onReport: (report) => zorro.log("harness", `${report.kind}: ${String(report.error)}`),
-    },
-    ctx,
-  );
-  const slash = config.model.indexOf("/");
-  const agent: AgentChange = {
-    model: { provider: config.model.slice(0, slash), modelId: config.model.slice(slash + 1) },
-    thinkingLevel: config.thinking,
-    instructions: options.persona,
-  };
-  const started: PluginParts[] = [];
-  let closing: Promise<void> | undefined;
-  async function shutdown() {
-    const errors: unknown[] = [];
-    for (const part of started.reverse()) {
+  // Before any plugin runs, since those may already touch the home.
+  const release = acquireLease(home);
+  const teardown = createTeardown();
+  // Runs last. If closing fails, the database may still be in use, so the lease then stays until the process ends.
+  teardown.add(async () => {
+    await (harness ?? storage)?.close(ctx);
+    release();
+  });
+  try {
+    for (const [name, plugin] of Object.entries(options.plugins)) {
       try {
-        await part.stop?.();
+        const made = await plugin(zorro, config.plugins[name] || {});
+        parts.set(name, made);
+        teardown.add(() => made.stop?.());
+        if (made.extension) {
+          const extension = { ...made.extension, name };
+          registry.install(extension);
+          shared.push(extension);
+        }
+        if (made.privateExtension) registry.install(made.privateExtension);
       } catch (error) {
-        errors.push(error);
+        throw during(`loading plugin ${name}`, error);
       }
     }
-    await harness?.close(ctx);
-    if (errors.length) throw new AggregateError(errors, "Plugin shutdown failed");
-  }
-  const close = () => (closing ??= shutdown());
-  try {
+    routes = mergeRoutes(parts);
+    for (const [route, { plugin }] of routes)
+      if (Object.hasOwn(pages, route))
+        zorro.log("kernel", `${route} comes from plugin ${plugin} instead of the web client`);
+
+    try {
+      storage = await openNodeSqliteStorage(join(home, "zorro.sqlite"));
+      harness = await Harness.open(
+        storage,
+        {
+          models: options.models,
+          registry,
+          settings: { extensions: shared, steeringMode: "all", afterFailedRun: "continue" },
+          identity: { attribution: null },
+          onReport: (report) => zorro.log("harness", `${report.kind}: ${String(report.error)}`),
+        },
+        ctx,
+      );
+    } catch (error) {
+      throw during("opening zorro.sqlite", error);
+    }
+    const slash = config.model.indexOf("/");
+    const agent: AgentChange = {
+      model: { provider: config.model.slice(0, slash), modelId: config.model.slice(slash + 1) },
+      thinkingLevel: config.thinking,
+      instructions: options.persona,
+    };
     main = await harness.root(ctx, { agent });
     await main.configure(agent, ctx);
-    for (const part of parts) {
-      started.push(part);
-      await part.start?.();
+    for (const [name, part] of parts) {
+      try {
+        await part.start?.();
+      } catch (error) {
+        throw during(`starting plugin ${name}`, error);
+      }
     }
+    live = routes;
+    const retire = () => {
+      live = undefined;
+    };
+    teardown.add(retire);
+    harness.closed.then(retire, retire);
     harness.resume();
   } catch (error) {
-    await close().catch((cleanup) => console.error("Startup cleanup failed", cleanup));
+    await within(teardown.run(), STOP_DEADLINE).catch((cleanup) =>
+      console.error("Startup cleanup failed", cleanup),
+    );
     throw error;
   }
 
-  const routes = Object.assign({}, ...parts.map((part) => part.routes ?? {})) as NonNullable<
-    PluginParts["routes"]
-  >;
-  const serves = (path: string) => Object.hasOwn(routes, `GET ${path}`);
+  const serves = (path: string) => routes.has(`GET ${path}`);
   const client = clientPages(pages, serves);
   return {
     zorro,
@@ -191,12 +238,12 @@ export async function openZorro(options: {
     closed: harness.closed,
     fetch: (request: Request) => {
       const { pathname } = new URL(request.url);
-      const route = routes[`${request.method} ${pathname}`];
-      if (route) return route(request);
+      const route = routes.get(`${request.method} ${pathname}`);
+      if (route) return route.handle(request);
       // HEAD only tells whether a page is there. Its handler does not run, so asking costs nothing.
       if (request.method === "HEAD" && serves(pathname)) return new Response(null);
       return client(request) ?? new Response("Not found", { status: 404 });
     },
-    close,
+    close: teardown.run,
   };
 }

@@ -42,7 +42,8 @@ async function send(
     port: to,
     path,
     method,
-    headers: { host: new URL(origin).host, ...headers },
+    // Proxies keep their connections. Without this, Node asks for an end right after the answer.
+    headers: { host: new URL(origin).host, connection: "keep-alive", ...headers },
     agent: false,
   });
   const [[response]] = await Promise.all([
@@ -262,10 +263,113 @@ test("other cross-site requests, hosts and request targets are refused", async (
   assert.equal(reached, 0);
 });
 
+test("a chunked body over the limit gets 413 through the app and never finishes at the backend", {
+  timeout: 20_000,
+}, async (t) => {
+  const ended = Promise.withResolvers<string>();
+  const { app, cookie } = await remote(t, async (request) => {
+    await request.arrayBuffer().then(
+      () => ended.resolve("complete"),
+      () => ended.resolve("cut off"),
+    );
+    return new Response("Expected JSON", { status: 400 });
+  });
+  const front = await listen(t, app, origin);
+  const refused = await send(front, "/send", {
+    method: "POST",
+    headers: { cookie, origin, "content-type": "application/json" },
+    body: Readable.from(Array.from({ length: 9 }, () => Buffer.alloc(MiB, " "))),
+  });
+  assert.equal(refused.statusCode, 413);
+  assert.equal(await text(refused), "The request is too large");
+  assert.equal(await ended.promise, "cut off");
+});
+
+test("an upload that is refused early gets the answer, from the backend or without one", {
+  timeout: 20_000,
+}, async (t) => {
+  const { app, cookie } = await remote(t, () =>
+    Response.json({ error: "Files can be at most 1 MB." }, { status: 413 }),
+  );
+  const front = await listen(t, app, origin);
+  const upload = (to: number, headers: object) =>
+    send(to, "/workspace/upload?path=big.bin", {
+      method: "POST",
+      headers: { origin, "content-length": String(20 * MiB), ...headers },
+      body: Readable.from(Array.from({ length: 20 }, () => Buffer.alloc(MiB))),
+    });
+  const refused = await upload(front, { cookie });
+  assert.equal(refused.statusCode, 413);
+  assert.deepEqual(JSON.parse(await text(refused)), { error: "Files can be at most 1 MB." });
+
+  const signedOut = await upload(front, {});
+  assert.equal(signedOut.statusCode, 401);
+  assert.equal(await text(signedOut), "Sign in again");
+
+  // A port that was just given back, so nothing listens there.
+  const reserved = await serve(0, () => new Response());
+  const away = port(reserved);
+  await new Promise((resolve) => reserved.close(resolve));
+  const local = await listen(t, gateway(away));
+  const host = `127.0.0.1:${local}`;
+  const unavailable = await upload(local, { host, origin: `http://${host}` });
+  assert.equal(unavailable.statusCode, 503);
+  assert.equal(await text(unavailable), "Zorro backend unavailable");
+});
+
+test("a client that leaves stops its request at the backend", { timeout: 10_000 }, async (t) => {
+  const started = Promise.withResolvers<void>();
+  const stopped = Promise.withResolvers<void>();
+  const { app, cookie } = await remote(t, (request) => {
+    request.signal.addEventListener("abort", () => stopped.resolve());
+    started.resolve();
+    return new Promise(() => {});
+  });
+  const front = await listen(t, app, origin);
+  const leaving = httpRequest({
+    host: "127.0.0.1",
+    port: front,
+    path: "/history",
+    headers: { host: new URL(origin).host, cookie },
+    agent: false,
+  });
+  leaving.on("error", () => {});
+  leaving.end();
+  await started.promise;
+  leaving.destroy();
+  await stopped.promise;
+});
+
+test("a backend that dies in the middle of an answer does not make it look complete", {
+  timeout: 10_000,
+}, async (t) => {
+  t.mock.method(console, "error", () => {});
+  const failing = Promise.withResolvers<void>();
+  const { app, cookie } = await remote(
+    t,
+    () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode("half of it"));
+            await failing.promise;
+            controller.error(new Error("The disk is gone"));
+          },
+        }),
+      ),
+  );
+  const front = await listen(t, app, origin);
+  const response = await send(front, "/file", { headers: { cookie } });
+  const chunks = response[Symbol.asyncIterator]();
+  assert.equal(String((await chunks.next()).value), "half of it");
+  failing.resolve();
+  await assert.rejects(chunks.next());
+});
+
 test("only safe headers cross the gateway, in either direction", async (t) => {
   const { call, cookie } = await remote(t, (request) =>
     Response.json(Object.fromEntries(request.headers), {
-      headers: { "set-cookie": "backend=1", "x-kept": "yes" },
+      headers: { "set-cookie": "backend=1", "www-authenticate": "Basic", "x-kept": "yes" },
     }),
   );
   const response = await call("/goals", {
@@ -279,6 +383,7 @@ test("only safe headers cross the gateway, in either direction", async (t) => {
     },
   });
   assert.equal(response.headers.get("set-cookie"), null);
+  assert.equal(response.headers.get("www-authenticate"), null);
   assert.equal(response.headers.get("x-kept"), "yes");
   const received = await response.json();
   assert.equal(received.accept, "application/json");
@@ -309,11 +414,12 @@ test("redirects are passed on, never followed, and hide the backend address", as
   }
 });
 
-test("failures are logged without query strings", async (t) => {
+test("failures are logged without query strings and credentials", async (t) => {
   const log = t.mock.method(console, "error", () => {});
   const server = await listen(t, () => {
+    const sent = { authorization: "Bearer hidden-token", cookie: "a=hidden-a; b=hidden-b" };
     throw new Error("Could not load https://example.com/token?code=hidden-code", {
-      cause: new Error("GET /return?state=hidden-state"),
+      cause: Object.assign(new Error("GET /return?state=hidden-state with Basic hidden-basic"), { sent }),
     });
   });
   const response = await fetch(`http://127.0.0.1:${server}/return?code=hidden-code`);

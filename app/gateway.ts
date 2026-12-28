@@ -27,6 +27,8 @@ const PRIVATE_RESPONSE_HEADERS = [
   "connection",
   "keep-alive",
   "proxy-authenticate",
+  // A browser would ask for a password that belongs to nothing here.
+  "www-authenticate",
   "trailer",
   "transfer-encoding",
   "upgrade",
@@ -164,6 +166,8 @@ export function gateway(port: number, origin?: string, key?: string) {
       const body = response.body?.pipeThrough(new TransformStream(), { signal }) ?? null;
       return new Response(body, { status: response.status, headers: safe });
     } catch {
+      // An upload that was under way when its session ended says so, instead of blaming the backend.
+      if (signal.aborted && !request.signal.aborted) return new Response("Sign in again", { status: 401 });
       return new Response("Zorro backend unavailable", { status: 503 });
     }
   };
