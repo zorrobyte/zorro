@@ -30,7 +30,7 @@ import type { Config } from "../src/config.ts";
 import { findPlugins, openZorro } from "../src/kernel.ts";
 import type { Plugin } from "../src/plugin.ts";
 import { serve } from "../src/server.ts";
-import { browserTests } from "./chrome.ts";
+import { browserTests, chatLink } from "./chrome.ts";
 
 const { launch, skip } = await browserTests();
 /** For every test that uses the browser. */
@@ -223,7 +223,7 @@ export async function follow(page: Page, name: string) {
   await pages.getByRole("link", { name, exact: true }).click();
 }
 export async function backToChat(page: Page) {
-  await page.locator('a[href="/"]').first().click();
+  await chatLink(page).click();
   await composer(page).waitFor();
 }
 export async function send(page: Page, text: string) {

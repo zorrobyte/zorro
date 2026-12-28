@@ -8,7 +8,10 @@
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import type { Browser, BrowserType } from "playwright-core";
+import type { Browser, BrowserType, Page } from "playwright-core";
+
+/** The desk renders its mobile link before the desktop rail loads. Wait for the visible one. */
+export const chatLink = (page: Page) => page.locator('a[href="/"]:visible').first();
 
 const OVERRIDE = "ZORRO_TEST_CHROME";
 const MAC = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome";

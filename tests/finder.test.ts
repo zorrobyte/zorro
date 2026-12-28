@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { clientRoutes } from "../app/assets.ts";
-import { browserTests } from "./chrome.ts";
+import { browserTests, chatLink } from "./chrome.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const script = readFileSync(join(ROOT, "app/public/finder.js"), "utf8");
@@ -197,7 +197,7 @@ test("the shortcut opens recent chats on both pages, and gives the focus back", 
   for (const path of ["/", "/desk"])
     await t.test(path, async (t) => {
       const { dialog, errors, field, hits, links, page } = await open(t, path);
-      const start = path === "/" ? page.locator("#text") : page.locator('a[href="/"]').first();
+      const start = path === "/" ? page.locator("#text") : chatLink(page);
       await start.focus();
       await page.keyboard.press("ControlOrMeta+k");
       await dialog.waitFor();
