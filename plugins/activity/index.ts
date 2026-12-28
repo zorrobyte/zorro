@@ -10,7 +10,7 @@ import { within } from "../approvals/sources.ts";
 import { alerts, notices } from "./notices.ts";
 import { servePage } from "./page.ts";
 import { pageOf, parseQuery } from "./query.ts";
-import { actions, computer, connections, workspace } from "./requests.ts";
+import { actions, computer, connections, machines, workspace } from "./requests.ts";
 import { type Entry, entryLink, type Reading, type Source, type SourceReport } from "./types.ts";
 import { jobs, specialists } from "./work.ts";
 
@@ -23,6 +23,7 @@ const SOURCES: readonly Source[] = [
   connections,
   workspace,
   computer,
+  machines,
 ];
 
 export type ActivityData = {

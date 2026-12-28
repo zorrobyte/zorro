@@ -1,11 +1,11 @@
 # Approvals
 
-`/approvals` lists everything that waits for the owner: local actions, requests to connected apps, workspace commands
-and steps in Zorro's browser. The chat shows the first few as folded cards below the conversation.
+`/approvals` lists local actions, requests to connected apps, workspace and machine commands,
+and steps in Zorro's browser that await the owner. The chat shows the first few as folded cards below the conversation.
 
 This plugin stores nothing and decides nothing.
 
-- `GET /approvals/data` reads `/actions`, `/connections/requests`, `/workspace/activity` and `/computer/state` through
+- `GET /approvals/data` reads `/actions`, `/connections/requests`, `/workspace/activity`, `/machines/requests` and `/computer/state` through
   `zorro.get`, and translates them in `sources.ts`.
 - `/connections/state` has the payload and digest of app requests, but also asks Composio about every app. It is read
   when a new request appears, one read at a time, and what it says is kept in memory for ten minutes. After a failure
@@ -21,7 +21,7 @@ This plugin stores nothing and decides nothing.
 
 The notify plugin alerts for what `zorro.services.pendingApprovals` lists. Local actions and connected apps add their
 requests there themselves. This plugin adds those of the sources marked `relayed` in `sources.ts`, which are workspace
-commands and browser steps, with `addPendingApprovals`. It passes on only the id and the time, reads the state anew at
+commands, machine commands and browser steps, with `addPendingApprovals`. It passes on only the id and the time, reads the state anew at
 each call and keeps no list. So a request leaves the service as soon as its plugin says it was decided or has expired.
 Questions in the browser are left out, because they need an answer and not an approval. A source that fails or takes
 longer than a third of the usual time counts as empty for that call and does not hold up the others.

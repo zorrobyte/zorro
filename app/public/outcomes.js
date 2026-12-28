@@ -711,14 +711,14 @@
           const items = runs.map((entry) => el("li", {},
             el("strong", { textContent: RUN_OUTCOMES[entry.outcome] ?? entry.outcome }),
             " · ", date(entry.endedAt ?? entry.startedAt),
+            entry.failedCalls > 0 && el("small", { textContent: " · " + entry.failedCalls + (entry.failedCalls === 1 ? " failed step" : " failed steps") }),
             (entry.reply || entry.error) && el("p", { textContent: entry.error || entry.reply }),
             ...(entry.requests ?? [])
               .map(({ href, id: requestId }) => {
-                const url = href === "/desk#actions" && requestId
-                  ? href + "/" + encodeURIComponent(requestId)
-                  : href;
-                const safe = typeof url === "string" && /^\/(?:desk#actions|connections)(?:$|[/?#])/.test(url);
-                return safe && el("p", {}, el("a", { href: url, textContent: "View action request" }));
+                const targets = { "/desk#actions": "/", "/connections": "#request-", "/machines": "#run-", "/workspace": "", "/computer": "" };
+                if (!Object.hasOwn(targets, href)) return false;
+                const url = requestId && targets[href] ? href + targets[href] + encodeURIComponent(requestId) : href;
+                return el("p", {}, el("a", { href: url, textContent: "View action request" }));
               }),
           ));
           execution.replaceChildren(...[

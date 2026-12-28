@@ -227,6 +227,7 @@ test("four sources with the same id stay apart, and each decision goes to the pl
     connections: "on",
     workspace: "on",
     computer: "on",
+    machines: "missing",
   });
   // Oldest first.
   assert.deepEqual(
@@ -255,7 +256,7 @@ test("four sources with the same id stay apart, and each decision goes to the pl
   assert.deepEqual([step.quote, step.createdAt], ["Find the price of the mug", NOW - 1_000]);
   assert.deepEqual(
     data.sources.flatMap(({ links }) => links.map(({ href }) => href)),
-    ["/desk#actions", "/desk#permissions", "/connections", "/workspace", "/computer"],
+    ["/desk#actions", "/desk#permissions", "/connections", "/workspace", "/computer", "/machines"],
   );
 
   for (const [item, label, path, body] of [
@@ -294,6 +295,17 @@ test("what is expired, settled or already running is not offered", async (t) => 
       ),
     }),
     computer: serving({ "/computer/state": computerView("late", { expiresAt: NOW - 1 }) }),
+    machines: serving({
+      "/machines/requests": {
+        enabled: true,
+        runs: [
+          { id: "late", status: "pending", expiresAt: new Date(NOW).toISOString() },
+          ...["approved", "expired", "running", "succeeded", "blocked", "uncertain"].map((status) => ({
+            status,
+          })),
+        ],
+      },
+    }),
   });
   const data = await dataOf(app);
   assert.deepEqual(data.items, []);
@@ -324,6 +336,7 @@ test("a source that is missing, off, failing or stuck does not hide the others o
     connections: "error",
     workspace: "off",
     computer: "on",
+    machines: "missing",
   });
   assert.deepEqual(
     data.items.map(({ key }) => key),
@@ -350,6 +363,7 @@ test("a source that is missing, off, failing or stuck does not hide the others o
     connections: "error",
     workspace: "error",
     computer: "off",
+    machines: "missing",
   });
   assert.doesNotMatch(JSON.stringify(second), new RegExp(secret));
 });

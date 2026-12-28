@@ -598,7 +598,7 @@ test("more activity is asked for in pages", async () => {
   assert.deepEqual(asked, ["/tasks/activity?limit=50", "/tasks/activity?limit=100"]);
 });
 
-const TRACE = "/activity/data?source=alerts,connections,workspace";
+const TRACE = "/activity/data?source=alerts,connections,workspace,machines";
 /** A record as plugins/activity gives it. */
 const record = (key: string, at: number, more: object = {}) => ({
   key,
@@ -778,6 +778,41 @@ test("approvals link to where they are decided, and the history opens and goes b
   const none = load({ "/actions": { actions: [], settled: 0 } });
   await none.open("approvals");
   assert.match(none.text(), /No approvals waiting[\s\S]*Nothing has been decided yet/);
+});
+
+test("the agent panel links to pending machine requests without exposing commands or output", async () => {
+  const pending = {
+    id: "test-1",
+    status: "pending",
+    machineLabel: "Lab tower",
+    requestedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 60000).toISOString(),
+    command: "SENSITIVE",
+  };
+  const app = load({
+    "/machines/requests": {
+      enabled: true,
+      runs: [
+        pending,
+        { ...pending, id: "old", expiresAt: new Date(0).toISOString() },
+        { ...pending, id: "done", status: "succeeded", output: "PRIVATE" },
+      ],
+    },
+  });
+  await app.open("approvals");
+  assert.match(app.text(), /Run a command on Lab tower/);
+  assert.doesNotMatch(app.text(), /SENSITIVE|PRIVATE/);
+  assert.deepEqual(app.links(), ["/machines#run-test-1", "/machines"]);
+});
+
+test("a failed machine lookup leaves other approvals available without claiming all were checked", async () => {
+  const app = load({
+    "/machines/requests": new Error("private transport problem"),
+    "/actions": { actions: [], settled: 0 },
+  });
+  await app.open("approvals");
+  assert.match(app.text(), /Couldn’t check approvals for machine commands/);
+  assert.doesNotMatch(app.text(), /private transport problem|No approvals waiting/);
 });
 
 test("identity shows the persona and reads memory from /knowledge", async () => {

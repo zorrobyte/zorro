@@ -20,6 +20,7 @@ export const SOURCE_IDS = [
   "connections",
   "workspace",
   "computer",
+  "machines",
 ] as const;
 export type SourceId = (typeof SOURCE_IDS)[number];
 

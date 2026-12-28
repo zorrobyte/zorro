@@ -601,6 +601,7 @@ test("a source that is off, missing, failing or stuck is named and does not hide
     connections: "on",
     workspace: "off",
     computer: "error",
+    machines: "missing",
   });
   assert.equal(data.complete, false);
   assert.deepEqual(keysOf(data), ["jobs:run:kept"]);

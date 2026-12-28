@@ -201,6 +201,7 @@ The app does not read `config.yaml` or `secrets.env`. Its variables come from it
 | `schedule` | On | [Scheduled tasks](#scheduled-tasks), [README](plugins/schedule/README.md) |
 | `library` | On | [README](plugins/library/README.md) |
 | `workspace` | On. Shell commands are off | [README](plugins/workspace/README.md) |
+| `machines` | Off. Named and one-off commands, approved individually | [Machines](#machines), [README](plugins/machines/README.md) |
 | `actions` | Every kind of action is off until you list it | [README](plugins/actions/README.md) |
 | `approvals`, `activity` | On. They show what other plugins recorded | [approvals](plugins/approvals/README.md), [activity](plugins/activity/README.md) |
 | `status`, `usage` | On | [status](plugins/status/README.md), [usage](plugins/usage/README.md) |
@@ -266,6 +267,7 @@ curl -fsS http://127.0.0.1:7800/api/initiative/events \
 | `/watches` | Pages that Zorro checks for you, and what each check found |
 | `/status` | Whether the parts of Zorro work |
 | `/devices` | Signed-in devices, in remote mode. Served by the app only |
+| `/machines` | Choose a managed machine, request a command, decide and check its output |
 | `/gallery` | Documents, images, videos, audio, Spaces and workspace files |
 | `/files`, `/workspace` | Finished documents, and the shared working folder |
 | `/clips` | Videos made from your images, when `clips` is set up |
@@ -440,11 +442,19 @@ plugins:
 
 A listed action asks you first, unless you allow it under Permissions in the desk. Sending email always asks. See the [actions README](plugins/actions/README.md) for all kinds, permissions and the Mac relay.
 
-`/approvals` collects pending local actions, connected app requests, workspace commands and browser steps. You can decide there, on the page for the request or on the cards below the chat. Check `/activity` for the actual outcome.
+`/approvals` collects pending local actions, connected app requests, workspace and machine commands, and browser steps. You can decide there, on the page for the request or on the cards below the chat. Check `/activity` for the actual outcome.
 
 To upload to a site in [Zorro’s browser](plugins/computer/README.md), take control yourself and choose **Upload a file**. Confirm the exact address, field and one file of up to 2 MB. The site may receive the file immediately. The offer is single-use, expires after five minutes and requires one visible file field on the main page.
 
-Phone alerts cover local actions and connected apps, but not workspace commands or browser steps.
+With `approvals` on, phone alerts can also cover machine commands, workspace commands and browser steps.
+
+### Machines
+
+Open **Settings → Devices → Machines** or `/machines`. Add the machines you manage under `plugins.machines` in the backend configuration. The [configuration example](plugins/machines/README.md) covers macOS, Windows, Linux and a NAS. Use existing SSH accounts and verified host keys, or explicitly choose local execution on the backend host. The backend needs system OpenSSH for remote work.
+
+Select a machine and review a named command or, when enabled, enter a one-off command. Zorro can propose a command in chat. Schedules can request named commands only on machines where you enable that option. Every command waits for a separate approval. Review the account, target, command and consequences. Commands have the account's privileges. Keep credentials out of command text and output.
+
+Each machine handles one command at a time. Other machines can run in parallel. The machine page keeps exit status, bounded output and recent history. A lost SSH connection or an interrupted run can leave the outcome uncertain. Check the target before repeating it.
 
 ### Scheduled tasks
 
@@ -584,7 +594,7 @@ This packs the backend, the app and their guides into one archive for another ho
 - The shared interface offers English, Spanish and French. Some pages and controls still use English. The model controls the language of its replies.
 - Images and recordings need the setup in [Voice, images and video](#voice-images-and-video). Clips are made only from images in the library. Zorro cannot generate video or edit an existing one: **New video** in the gallery only writes a request for the chat.
 - No wallet, payments or saved passwords. You enter those yourself in Zorro's browser.
-- Zorro cannot see or control your desktop. It can only run the action kinds you list, and use a browser of its own.
+- Zorro has no general desktop screen control. It can use its own browser, configured app actions and individually approved commands on a workspace or managed machine.
 - `/health` says only that the API answers. `/status` and the doctor also look at memory and, when asked, the model server. Neither contacts Composio.
 - Telegram handles text and captions only. It delivers answers to your Telegram messages, not reminders or messages that Zorro starts. Approvals are given in the web app.
 - An ntfy alert whose request broke off is not sent again by itself, because it may have arrived.

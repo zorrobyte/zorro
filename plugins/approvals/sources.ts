@@ -7,8 +7,9 @@ import { type ActionRecord, DAY, deadline } from "../actions/state.ts";
 import type { ActionKind } from "../actions/types.ts";
 import type { Pending } from "../computer/desk.ts";
 import type { Entry, Task } from "../computer/state.ts";
+import type { Requests as MachineRequests } from "../machines/state.ts";
 
-export type SourceId = "actions" | "connections" | "workspace" | "computer";
+export type SourceId = "actions" | "connections" | "workspace" | "computer" | "machines";
 
 /** A request the page may send, exactly as it stands here. */
 export type Decision = {
@@ -351,5 +352,56 @@ const computer: Source = {
   },
 };
 
+export const machineLink = (id: string) => `/machines#run-${encodeURIComponent(id)}`;
+
+const machines: Source = {
+  id: "machines",
+  name: "Machine commands",
+  links: [{ label: "Machines and history", href: "/machines" }],
+  relayed: true,
+  async read(read, now) {
+    const found = await read<MachineRequests>("/machines/requests");
+    if (!found) return "missing";
+    if (!found.enabled) return "off";
+    return found.runs.flatMap((run): Item[] => {
+      if (run.status !== "pending") return [];
+      const expiresAt = Date.parse(run.expiresAt ?? "");
+      if (expiresAt <= now) return [];
+      const { id, machineLabel, command, target, consequences, timeoutMs, source, transport } = run;
+      const createdAt = Date.parse(run.requestedAt);
+      if (!command || !target || !consequences || !Number.isFinite(createdAt) || !Number.isFinite(expiresAt))
+        throw new Error("Incomplete machine request.");
+      const decide = (label: string, choice: "approve" | "deny") =>
+        decision(label, choice === "approve", "/machines/decide", { id, decision: choice });
+      return [
+        {
+          key: `machines:${id}`,
+          source: "machines",
+          id,
+          title: `Run a command on ${machineLabel}`,
+          consequence:
+            "Runs once with the account’s full access. Check the exact command before approving. A timeout can leave work running on a remote machine.",
+          origin:
+            source === "owner"
+              ? "From the Machines page"
+              : source === "schedule"
+                ? "From a scheduled task"
+                : "Proposed by Zorro in chat",
+          fields: [
+            [transport === "local" ? "Local machine" : "SSH destination", target],
+            ["Command", command],
+            ["Stated consequences", consequences],
+            ["Timeout", `${timeoutMs / 1000} seconds`],
+          ],
+          createdAt,
+          expiresAt,
+          decisions: [decide("Run once", "approve"), decide("Deny", "deny")],
+          href: machineLink(id),
+        },
+      ];
+    });
+  },
+};
+
 /** New ones for each backend, because one of them remembers what it has read. */
-export const createSources = (): Source[] => [actions, connections(), workspace, computer];
+export const createSources = (): Source[] => [actions, connections(), workspace, computer, machines];

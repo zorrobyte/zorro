@@ -1133,6 +1133,7 @@
     ].join(" · "));
     row(here, "Choices kept in this browser", "Appearance, language, voice, notifications and shortcuts.",
       action("Reset", reset, { kind: "zs-danger", again: true, done: "Back to the defaults." }));
+    link(group(page, "Managed machines"), "Machines", "Review and approve commands, and see results for each machine", "/machines");
     const signed = group(page, "Sign-ins"), phone = group(page, "Phone");
     row(group(page, "Apps"), "Desktop and phone apps", "Both are optional and show this same interface. The desktop app opens Zorro on this computer or at its HTTPS address. The phone app needs remote mode, with an HTTPS address. You build them from the desktop and mobile folders of the project. Their READMEs have the steps.");
     await Promise.all([signIns(signed), phoneAlerts(phone).catch((error) => note(phone, error.message, true))]);
@@ -1261,7 +1262,7 @@
     { id: "channels", label: "Messaging channels", render: channels, finds: [["Channels page", "telegram gmail calendar messages"]] },
     { id: "devices", label: "Devices", render: devices,
       finds: [["Choices kept in this browser", "reset defaults"], ["Phone alerts", "ntfy push mobile"], ["Signed-in devices", "sessions sign out revoke"],
-        ["Desktop and phone apps", "install electron ios android client"]] },
+        ["Machines", "ssh remote hosts command approval mac windows linux nas"], ["Desktop and phone apps", "install electron ios android client"]] },
     { id: "data", label: "Data controls", render: data,
       finds: [["Download chats", "export history json"], ["Download memory", "export facts copy json user.md memory.md"],
         ["Deleted chats", "delete erase remove privacy database"], ["Knowledge", "memory facts forget learning pause markdown user.md memory.md"], ["Files and trash", "delete restore"],

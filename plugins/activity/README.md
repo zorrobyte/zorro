@@ -14,7 +14,7 @@ what the other plugins recorded.
 | --- | --- |
 | `kind` | `job`, `notice`, `specialist`, `approval`, `action`; several with commas |
 | `state` | `waiting`, `active`, `done`, `attention`, `ended`; several with commas |
-| `source` | `jobs`, `notices`, `alerts`, `specialists`, `actions`, `connections`, `workspace`, `computer`; several with commas |
+| `source` | `jobs`, `notices`, `alerts`, `specialists`, `actions`, `connections`, `workspace`, `computer`, `machines`. Separate several with commas |
 | `from`, `to` | Milliseconds since 1970, both included |
 | `key` | One entry |
 | `limit` | 1 to 100, default 30 |
@@ -24,6 +24,7 @@ what the other plugins recorded.
 
 - A run is listed only when the schedule's history has it. Planned and overdue times are never read.
 - An approval and its result are two entries that link to each other. There is no result before the work was started.
+- Machine entries show the machine label, decision, times and exit code where available. Follow the link to see the exact command and output in Machines.
 - `status` is the plugin's own word, `state` groups it, and `summary` says what it does not prove.
 - Every entry has its `origin`. Where a plugin does not record one, it says so.
 - Emails, addresses, arguments, commands, chat messages, briefs, answers, results and error texts are left out. Titles

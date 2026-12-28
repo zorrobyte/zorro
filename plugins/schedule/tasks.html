@@ -150,7 +150,7 @@
   const OUTCOMES = { ...TROUBLE, done: "Done", submitted: "Submitted", stopped: "Stopped", cancelled: "Cancelled", running: "Running",
     retrying: "Retrying", unfinished: "No result", proposed: "Awaiting review", pending: "Awaiting review", approved: "Approved",
     succeeded: "Done", denied: "Declined" };
-  const REQUESTED = { "/desk#actions": "Open in Actions", "/connections": "Open Connections", "/workspace": "Open Workspace", "/computer": "Open Computer" };
+  const REQUESTED = { "/desk#actions": "Open in Actions", "/connections": "Open Connections", "/workspace": "Open Workspace", "/computer": "Open Computer", "/machines": "Open Machines" };
   const PODCAST = "zorro:podcast-draft";
   let zone, data, drawn = "", shownActivity = "", limit = 50, editing, busy = false;
   let linked = new URLSearchParams(location.search).get("draft") === "podcast";

@@ -9,7 +9,9 @@ import { defineDoc } from "@earendil-works/pi-durable";
 import type { Origin as ActionOrigin } from "../actions/origin.ts";
 import { type ActionRecord, approvals } from "../actions/state.ts";
 import type { ActionKind } from "../actions/types.ts";
+import { machineLink } from "../approvals/sources.ts";
 import type { Entry as Step } from "../computer/state.ts";
+import type { Requests as MachineRequests } from "../machines/state.ts";
 import {
   brief,
   count,
@@ -337,6 +339,91 @@ export const workspace: Source = {
     const { enabled, runs } = found.commands;
     // Commands from before they were switched off did happen.
     return enabled || runs.length ? runs.flatMap(commandEntries) : "off";
+  },
+};
+
+// ---- Per-machine commands ----
+
+const MACHINE_RESULTS = {
+  running: RESULTS.running!,
+  succeeded: { state: "done", summary: "The command exited successfully." },
+  failed: { state: "attention", summary: "The command failed. See the machine history for details." },
+  uncertain: RESULTS.uncertain!,
+} satisfies Record<string, Meaning>;
+
+function machineEntries(run: MachineRequests["runs"][number]): Entry[] {
+  const { id, status, source, transport, startedAt, decidedAt, exitCode } = run;
+  const created = Date.parse(run.requestedAt);
+  const updated = Date.parse(run.updatedAt);
+  const decision = decidedAt ? Date.parse(decidedAt) : undefined;
+  // A later change of destination or an expired approval can prevent the launch altogether.
+  const ran = !!startedAt && Object.hasOwn(MACHINE_RESULTS, status);
+  const origin: Origin =
+    source === "schedule"
+      ? UNATTENDED.schedule!
+      : source === "owner"
+        ? { by: "owner", text: "Requested on the Machines page" }
+        : { by: "zorro", text: "Proposed by Zorro in chat" };
+  const approval: Meaning =
+    status === "pending"
+      ? PENDING
+      : status === "denied"
+        ? DENIED
+        : status === "expired"
+          ? {
+              state: "ended",
+              summary:
+                decision !== undefined
+                  ? "Your approval expired before the command started."
+                  : "The request expired without a decision.",
+            }
+          : status === "blocked"
+            ? { state: "attention", summary: "The machine or its rules changed. The command was blocked." }
+            : status === "approved" || ran
+              ? APPROVED
+              : meaningOf({}, status);
+  return entriesOf({
+    source: "machines",
+    id,
+    origin,
+    title: transport === "ssh" ? "Run a command over SSH" : "Run a command on the backend",
+    approval: {
+      ...approval,
+      status: ran ? "approved" : status,
+      at: decision ?? created,
+      evidence: [
+        fact("Machine", run.machineLabel),
+        time("Requested", created),
+        ...(decision === undefined ? [] : [time(status === "denied" ? "Declined" : "Approved", decision)]),
+        ...(status === "expired" || status === "blocked" ? [time("Ended", updated)] : []),
+      ],
+    },
+    ...(ran
+      ? {
+          result: {
+            status,
+            ...meaningOf(MACHINE_RESULTS, status),
+            at: updated,
+            evidence: [
+              time("Started", Date.parse(startedAt)),
+              ...(run.endedAt ? [time("Ended", Date.parse(run.endedAt))] : []),
+              ...(exitCode === undefined ? [] : [count("Exit code", exitCode)]),
+            ],
+          },
+        }
+      : {}),
+    links: [page("Open machine operation", machineLink(id))],
+  });
+}
+export const machines: Source = {
+  id: "machines",
+  name: "Machine commands",
+  plugin: "machines",
+  keeps: "Open operations and recent results per machine",
+  async read({ get }) {
+    const found = await get<MachineRequests>("/machines/requests");
+    if (!found) return "missing";
+    return found.enabled || found.runs.length ? found.runs.flatMap(machineEntries) : "off";
   },
 };
 

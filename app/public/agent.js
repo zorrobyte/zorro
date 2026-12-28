@@ -323,7 +323,7 @@
   // Activity
 
   /** What only the activity plugin brings together. Its other sources are read directly, because they say more. */
-  const TRACED = ["alerts", "connections", "workspace"];
+  const TRACED = ["alerts", "connections", "workspace", "machines"];
   const TRACE_PAGE = 100;
   async function loadTrace(limit) {
     const items = [];
@@ -339,13 +339,8 @@
     return { items, failed, more: cursor !== "" };
   }
 
-  async function loadActivity(view) {
-    const names = { chat: "chat activity", tasks: "scheduled tasks", computer: "browser work", jobs: "specialists", actions: "approvals",
-      trace: "apps, commands and alerts" };
-    const loads = { chat: () => optional(`/tasks/activity?limit=${view.limit}`), tasks: () => optional("/tasks/data"),
-      computer: () => optional("/computer/state"), jobs: () => optional("/specialists"), actions: () => optional("/actions"),
-      trace: () => loadTrace(view.limit) };
-    const got = {}, errors = {}, known = views.computer.source.data;
+  async function loadSources(loads) {
+    const got = {}, errors = {};
     await Promise.all(Object.entries(loads).map(async ([name, load]) => {
       try {
         got[name] = await load();
@@ -353,6 +348,16 @@
         errors[name] = error;
       }
     }));
+    return {got, errors};
+  }
+  async function loadActivity(view) {
+    const names = { chat: "chat activity", tasks: "scheduled tasks", computer: "browser work", jobs: "specialists", actions: "approvals",
+      trace: "apps, commands and alerts" };
+    const loads = { chat: () => optional(`/tasks/activity?limit=${view.limit}`), tasks: () => optional("/tasks/data"),
+      computer: () => optional("/computer/state"), jobs: () => optional("/specialists"), actions: () => optional("/actions"),
+      trace: () => loadTrace(view.limit) };
+    const known = views.computer.source.data;
+    const {got, errors} = await loadSources(loads);
     if (!errors.computer) hearBrowser(got.computer, known);
     if (!got.chat && !got.computer && !got.jobs && !got.trace)
       throw errors.chat ?? errors.computer ?? errors.jobs ?? errors.trace ?? problem("Activity is turned off.", 404);
@@ -453,16 +458,27 @@
 
   const settled = (action) => !["pending", "approved", "running"].includes(action.status);
   async function loadApprovals() {
-    const [own, apps] = await Promise.all([optional("/actions"), optional("/connections/requests")]);
-    if (!own && !apps) throw problem("Approvals are turned off.", 404);
+    const {got: {own, apps, machines}, errors} = await loadSources({
+      own: () => optional("/actions"), apps: () => optional("/connections/requests"), machines: () => optional("/machines/requests"),
+    });
+    const operations = machines?.runs ?? [];
+    if (!own && !apps && !machines?.enabled && !operations.length)
+      throw errors.own ?? errors.apps ?? errors.machines ?? problem("Approvals are turned off.", 404);
+    const labels = {own:"local actions", apps:"connected apps", machines:"machine commands"};
     const actions = own?.actions ?? [];
     const history = actions.filter((action) => action.status !== "pending").sort((a, b) => b.updatedAt - a.updatedAt);
     const offset = history.filter(settled).length;
     return {
       own: !!own, apps: !!apps, history, offset, more: (own?.settled ?? 0) > offset,
+      machines: machines?.enabled || operations.length > 0,
+      missing: Object.keys(errors).map(name => labels[name]),
       waiting: [
         ...actions.filter((action) => action.status === "pending").map((action) => ({ ...action, href: `/desk#actions/${encodeURIComponent(action.id)}` })),
         ...(apps?.requests ?? []).map((request) => ({ ...request, summary: `${request.name} · ${request.toolkit}` })),
+        ...operations.filter(run => machines.enabled && run.status === "pending" && Date.parse(run.expiresAt)>Date.now()).map(run => ({
+          summary: `Run a command on ${run.machineLabel}`, createdAt: Date.parse(run.requestedAt), expiresAt: Date.parse(run.expiresAt),
+          href: "/machines#run-" + encodeURIComponent(run.id),
+        })),
       ].sort((a, b) => b.createdAt - a.createdAt),
     };
   }
@@ -502,15 +518,19 @@
     return [
       notes,
       el("h3", {}, "Waiting for you"),
+      data.missing.length && el("div", {className:"agent-note", role:"alert"},
+        el("p", {}, `Couldn’t check approvals for ${data.missing.join(", ")}.`),
+        button("approvals:partial", "Try again", () => view.source.run())),
       data.waiting.length ? el("ul", {}, data.waiting.map((request) => el("li", { className: "agent-card" },
         el("strong", {}, request.summary), dim(`Asked ${when(request.createdAt)}${request.expiresAt ? ` · expires ${when(request.expiresAt)}` : ""}`),
-        link(request.href, "Review and decide →")))) : dim("No approvals waiting."),
+        link(request.href, "Review and decide →")))) : !data.missing.length && dim("No approvals waiting."),
       el("h3", {}, "History"),
-      !data.own ? dim("Actions on this computer are turned off.")
+      !data.own ? !data.missing.length && dim("Actions on this computer are turned off.")
         : data.history.length ? data.history.map(approval) : dim("Nothing has been decided yet."),
       view.pagingError && el("p", { className: "agent-note", role: "alert" }, view.pagingError),
       data.more && button("approvals:more", view.paging ? "Loading…" : "Show older", () => void olderApprovals(view), { disabled: !!view.paging }),
       data.apps && dim(link("/connections", "Decisions about connected apps →")),
+      data.machines && dim(link("/machines", "Machine approvals and command results →")),
     ];
   });
 

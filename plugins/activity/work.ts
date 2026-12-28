@@ -43,6 +43,7 @@ const REQUESTED: Record<string, { label: string; source: SourceId }> = {
   "/connections": { label: "Connections", source: "connections" },
   "/workspace": { label: "Workspace", source: "workspace" },
   "/computer": { label: "Computer", source: "computer" },
+  "/machines": { label: "Machines", source: "machines" },
 };
 
 const requestLinks = (run: Readonly<Run>): Link[] =>
