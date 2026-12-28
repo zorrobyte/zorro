@@ -189,7 +189,7 @@ The app does not read `config.yaml` or `secrets.env`. Its variables come from it
 | `memory` | On. Search by meaning needs setup | [Memory](#memory), [README](plugins/memory/README.md) |
 | `importer` | On. Needs `memory` to check and save facts | [Import from another assistant](#import-from-another-assistant), [README](plugins/importer/README.md) |
 | `intelligence` | On. Nightly review at 03:00, goal study every 6 hours | [README](plugins/intelligence/README.md) |
-| `proactive` | On. At most 2 messages a day, quiet from 21:00 to 08:00 | [README](plugins/proactive/README.md), options below |
+| `proactive` | On. At most 6 messages a day, quiet from 21:00 to 08:00 | [README](plugins/proactive/README.md), options below |
 | `preferences` | On | Below |
 | `goals` | On | Managed in chat and in the desk |
 | `watches` | On. Needs `proactive` | [README](plugins/watches/README.md) |
@@ -221,12 +221,14 @@ Options that have no README of their own:
 plugins:
   proactive:
     settings:
-      reviewTimes: ["08:30", "13:00", "17:30"]
+      reviewTimes: ["08:30", "10:45", "13:00", "15:15", "17:30", "19:45"]
       quietStart: "21:00"
       quietEnd: "08:00"
-      dailyLimit: 2          # messages Zorro starts by itself
-      modelDailyLimit: 6     # private reviews
-      spacingMinutes: 90
+      dailyLimit: 6          # messages Zorro starts by itself
+      modelDailyLimit: 18    # private reviews
+      spacingMinutes: 45
+      sourceDailyLimit: 3
+      sourceCooldownMinutes: 120
   intelligence:
     studyMinutes: 360
     nightHour: 3
@@ -241,7 +243,7 @@ plugins:
     searxng: http://127.0.0.1:8888   # leave out to use DuckDuckGo
 ```
 
-Proactive settings that you change in the desk are stored in the database and win over the ones in YAML. Watches you asked for are delivered even during quiet hours, a pause or after the daily limit. Urgent items can also arrive during quiet hours.
+Use **Quiet hours and limits** under Notifications or open `/desk#settings` to see today's use. Preview the Active or Light pace, adjust any field and save. Light restores the earlier limits of two messages and six private reviews a day. Saved settings take precedence over YAML. Watches you asked for are delivered even during quiet hours, a pause or after the daily limit. Urgent items can also arrive during quiet hours.
 
 A program on the same machine can hand Zorro something to consider. This only queues an observation, and the limits above apply to it.
 

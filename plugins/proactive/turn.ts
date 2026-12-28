@@ -7,7 +7,7 @@ import type { GoalView } from "../goals/model.ts";
 import { type Commitment, FOLLOW_UP, followUp, isDue } from "./commitments.ts";
 import { heldBack, isMuted, type Mutes, type Nudge, preference } from "./feedback.ts";
 import { goalProblem } from "./guards.ts";
-import { isAllowed, type Pace } from "./pace.ts";
+import { isAllowed, messagesUsed, type Pace, reviewsUsed } from "./pace.ts";
 import {
   categoryOf,
   day,
@@ -48,12 +48,11 @@ export const openTurn = (state: State, feedback: Turn["feedback"], pace: Pace, n
 const heldNow = ({ feedback, settings, now, sameDay }: Turn, event: InitiativeEvent) =>
   heldBack(event, feedback, settings, now, sameDay);
 
-export const sentToday = ({ state, sameDay }: Turn) =>
-  (state.sent ?? []).filter(({ at }) => sameDay(at)).length;
+export const sentToday = ({ state, sameDay }: Turn) => messagesUsed(state, sameDay);
 
 /** Whether today's budget has another review. */
 export const mayReview = ({ state, settings, now, sameDay }: Turn) =>
-  isAllowed(settings, now) && (state.runs ?? []).filter(sameDay).length < settings.modelDailyLimit;
+  isAllowed(settings, now) && reviewsUsed(state, sameDay) < settings.modelDailyLimit;
 
 /** Whether it comes from a look at things that the owner has since switched off. */
 function switchedOff({ id, source }: InitiativeEvent, settings: InitiativeSettings): boolean {

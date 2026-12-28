@@ -4,7 +4,7 @@ import type { PluginParts, Zorro } from "../../src/plugin.ts";
 import { type Controls, Refusal } from "./controls.ts";
 import type { Pace } from "./pace.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
-import { eventFrom, type InitiativeEvent } from "./policy.ts";
+import { eventFrom, type InitiativeEvent, paces } from "./policy.ts";
 import { feedbackData } from "./view.ts";
 
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
@@ -39,7 +39,7 @@ export function createRoutes(
   enqueue: (event: InitiativeEvent) => Promise<boolean>,
 ): NonNullable<PluginParts["routes"]> {
   return {
-    "GET /api/initiative": () => respond(controls.getSettings),
+    "GET /api/initiative": () => answer(async () => ({ ...(await controls.getSettings()), paces })),
     "POST /api/initiative/settings": (request) =>
       respond(async () => controls.updateSettings(await request.json())),
     // Only Zorro's own plugins may say that the owner asked for a notice: it skips every limit and is sent as it is.

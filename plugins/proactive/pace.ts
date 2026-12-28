@@ -1,5 +1,17 @@
 /** The settings in force, and the owner's clock that quiet hours and daily limits go by. */
 import { clock, defaults, type InitiativeSettings, settingsPatch } from "./policy.ts";
+import type { State } from "./state.ts";
+
+type Counters = { readonly [K in "sent" | "runs"]?: Readonly<NonNullable<State[K]>> };
+type Today = (at: number) => boolean;
+export const messagesUsed = (state: Counters | undefined, today: Today) =>
+  state?.sent?.filter(({ at }) => today(at)).length ?? 0;
+export const reviewsUsed = (state: Counters | undefined, today: Today) =>
+  state?.runs?.filter(today).length ?? 0;
+export const usageToday = (state: Counters | undefined, today: Today) => ({
+  sent: messagesUsed(state, today),
+  reviews: reviewsUsed(state, today),
+});
 
 export function createPace(timezone: string, configured: unknown = {}) {
   const local = clock(timezone);

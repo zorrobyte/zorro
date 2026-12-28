@@ -117,8 +117,8 @@ Defaults marked with * can be changed in `config.yaml`. The proactive ones can a
 
 | What | Limit |
 | --- | --- |
-| Messages Zorro starts itself | 2 a day*, 90 minutes apart*, quiet from 21:00 to 08:00* |
-| Proactive model reviews | 6 a day* |
+| Messages Zorro starts itself | 6 a day*, 45 minutes apart*, quiet from 21:00 to 08:00*. Each source gets up to 3 a day* |
+| Proactive model reviews | Up to 18 a day*, including 6 scheduled opportunities* |
 | Scheduled tasks | 200, at most one run a minute each, 8 attempts a run*, and a stop after 3 failed runs in a row* |
 | Watches | 30 active |
 | Specialists | 3 at once*, 20 an hour*, 10 minutes* and 12 web calls* each |

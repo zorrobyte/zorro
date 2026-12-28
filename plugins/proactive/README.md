@@ -2,11 +2,22 @@
 
 Zorro reviews what happened, and may write to the owner without being asked. The owner sees each such message at `/feedback`, with the reason for it and a link to what it was about.
 
+## Choose a pace
+
+Open **Settings → General → Notifications → Quiet hours and limits** or `/desk#settings`. The page shows today's use against the owner's local day. Preview a pace, adjust any field and choose Save. Each pace changes only the review times and limits. It leaves quiet hours, pauses, instructions and post-chat settings alone.
+
+| Pace | Scheduled review times | Private reviews per day | Messages per day | Minimum gap | Per source |
+| --- | --- | --- | --- | --- | --- |
+| Active (default) | 08:30, 10:45, 13:00, 15:15, 17:30, 19:45 | 18 | 6 | 45 min | 3 a day, 120 min apart |
+| Light | 08:30, 13:00, 17:30 | 6 | 2 | 90 min | 2 a day, 180 min apart |
+
+These are ceilings. A scheduled opportunity can pass in silence. The same daily review budget covers post-chat checks and incoming events. Saved choices override YAML, which overrides defaults.
+
 ## What holds a message back
 
 - Settings: on or off, pauses, quiet hours, messages and model reviews a day, and minutes between messages.
-- `sourceCooldownMinutes` (180): the least time between two messages from one source. Urgent events skip it.
-- `sourceDailyLimit` (2): messages a day from one source, within `dailyLimit`.
+- `sourceCooldownMinutes` sets the base wait between two messages from one source. Feedback adjusts the wait. Urgent events skip it.
+- `sourceDailyLimit` caps messages a day from one source, within `dailyLimit`.
 - Mutes, per category, with or without an end.
 
 Events the owner asked for (`requested`) skip all of these. They still show up at `/feedback`.

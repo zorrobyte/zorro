@@ -17,7 +17,7 @@ import {
   preference,
   usualCategories,
 } from "./feedback.ts";
-import { isAllowed, type Pace } from "./pace.ts";
+import { isAllowed, type Pace, usageToday } from "./pace.ts";
 import { categoryOf, type InitiativeEvent, type InitiativeSettings } from "./policy.ts";
 import { Proactive } from "./state.ts";
 
@@ -111,10 +111,7 @@ export async function feedbackData(zorro: Zorro, { timezone, show, sameDay, sett
         ? "Zorro may write to you by itself."
         : `Paused until ${show(settings.pausedUntil!)}. Reminders and notices you asked for still arrive.`,
     settings,
-    today: {
-      sent: (state?.sent ?? []).filter((item) => today(item.at)).length,
-      reviews: (state?.runs ?? []).filter(today).length,
-    },
+    today: usageToday(state, today),
     nudges: nudges.slice(0, 50).map((nudge) => nudgeView(nudge, show)),
     pending: [
       ...(proposed ? [eventView(proposed, "Ready to send", true)] : []),

@@ -13,7 +13,7 @@ import {
   openCommitment,
 } from "./commitments.ts";
 import { Feedback, isMuted, type Nudge, type Rating } from "./feedback.ts";
-import type { Pace } from "./pace.ts";
+import { type Pace, usageToday } from "./pace.ts";
 import { day, isCategory, settingsPatch } from "./policy.ts";
 import { decide, Proactive, withdrawEvents } from "./state.ts";
 
@@ -34,12 +34,14 @@ function daysFrom(now: number, days: unknown): number | undefined {
   return now + days * day;
 }
 
-export function createControls(zorro: Zorro, { timezone, settingsOf }: Pace) {
+export function createControls(zorro: Zorro, { timezone, sameDay, settingsOf }: Pace) {
   const { ctx } = zorro;
 
   const getSettings = async () => {
     const state = await zorro.harness.snapshot(Proactive, ctx);
     return {
+      timezone,
+      today: usageToday(state, sameDay(Date.now())),
       settings: settingsOf(state),
       pending: [
         ...(state?.queue ?? []),

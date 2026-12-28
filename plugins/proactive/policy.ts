@@ -39,19 +39,33 @@ export const isExpired = ({ expiresAt = Number.POSITIVE_INFINITY }: InitiativeEv
 export const minute = 60_000;
 export const day = 24 * 60 * minute;
 const time = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+/** Only these fields change when the owner picks a pace. Quiet hours and pauses are independent. */
+export const paces = {
+  active: {
+    reviewTimes: ["08:30", "10:45", "13:00", "15:15", "17:30", "19:45"],
+    dailyLimit: 6,
+    modelDailyLimit: 18,
+    spacingMinutes: 45,
+    sourceCooldownMinutes: 120,
+    sourceDailyLimit: 3,
+  },
+  light: {
+    reviewTimes: ["08:30", "13:00", "17:30"],
+    dailyLimit: 2,
+    modelDailyLimit: 6,
+    spacingMinutes: 90,
+    sourceCooldownMinutes: 180,
+    sourceDailyLimit: 2,
+  },
+};
 export const defaults: InitiativeSettings = {
   enabled: true,
   pausedUntil: null,
   afterChat: true,
   quietAfterMinutes: 20,
-  reviewTimes: ["08:30", "13:00", "17:30"],
   quietStart: "21:00",
   quietEnd: "08:00",
-  dailyLimit: 2,
-  modelDailyLimit: 6,
-  spacingMinutes: 90,
-  sourceCooldownMinutes: 180,
-  sourceDailyLimit: 2,
+  ...paces.active,
   preferences: "",
 };
 

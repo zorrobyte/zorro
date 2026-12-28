@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
+import { paces } from "../plugins/proactive/policy.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const html = readFileSync(join(ROOT, "app/public/desk.html"), "utf8");
@@ -269,6 +270,32 @@ test("settings say what each switch covers", async () => {
   assert.match(paused.text, /Paused until/);
   await paused.press("Resume");
   assert.deepEqual(paused.sent, [{ path: "/api/initiative/settings", body: { pausedUntil: null } }]);
+});
+
+test("previewing a different pace keeps preferences and quiet hours and sends nothing", async () => {
+  const desk = await open("#settings", {
+    "/api/initiative": {
+      settings: { ...settings, quietStart: "19:15", preferences: "Weekend hikes" },
+      paces,
+      timezone: "America/Indiana/Indianapolis",
+      today: { sent: 1, reviews: 2 },
+    },
+  });
+  assert.match(desk.text, /America\/Indiana\/Indianapolis · 1 of 2 messages · 2 of 6 private reviews/);
+  const field = (key: string) =>
+    [...desk.part("section").all("input"), ...desk.part("section").all("textarea")].find(
+      (c) => c.name === key,
+    )?.value;
+  await desk.press("Active · up to 6 messages");
+  assert.equal(field("reviewTimes"), paces.active.reviewTimes.join(", "));
+  assert.equal(field("modelDailyLimit"), "18");
+  assert.equal(field("sourceCooldownMinutes"), "120");
+  assert.equal(field("sourceDailyLimit"), "3");
+  await desk.press("Light · up to 2 messages");
+  assert.equal(field("spacingMinutes"), "90");
+  assert.equal(field("quietStart"), "19:15");
+  assert.equal(field("preferences"), "Weekend hikes");
+  assert.deepEqual(desk.sent, []);
 });
 
 test("the activity tab shows what is available when a source is off", async () => {

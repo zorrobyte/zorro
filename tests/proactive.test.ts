@@ -11,13 +11,14 @@ import { type Goal, viewGoals } from "../plugins/goals/model.ts";
 import type { Mutes } from "../plugins/proactive/feedback.ts";
 import { copiesSource, goalProblem } from "../plugins/proactive/guards.ts";
 import proactive from "../plugins/proactive/index.ts";
-import { createPace } from "../plugins/proactive/pace.ts";
-import { day, eventFrom, minute } from "../plugins/proactive/policy.ts";
+import { createPace, usageToday } from "../plugins/proactive/pace.ts";
+import { day, eventFrom, minute, paces } from "../plugins/proactive/policy.ts";
 import { addEvent, type State, withdrawEvents } from "../plugins/proactive/state.ts";
 import {
   choose,
   gather,
   mayGo,
+  mayReview,
   openTurn,
   sentToday,
   stillChosen,
@@ -72,6 +73,47 @@ test("quiet hours, days and review times follow the owner's clock, also in summe
   assert.equal(morning!.id, "review:2027-01-02:08:30");
   assert.equal(morning!.expiresAt, Date.parse("2027-01-02T15:30Z"));
   assert.deepEqual(reviews("2027-01-02T15:30Z"), [], "a missed review is not made up for later");
+});
+
+test("active pace makes room for six messages, eighteen private reviews and six separate review times", () => {
+  const state: State = { nextAt: 0, sent: [], runs: [] };
+  const turn = turnOf(state);
+  assert.deepEqual(turn.settings.reviewTimes, ["08:30", "10:45", "13:00", "15:15", "17:30", "19:45"]);
+  for (const time of turn.settings.reviewTimes) {
+    const now = Date.parse(`2027-01-02T${time}Z`);
+    const slot: State = { nextAt: 0 };
+    const check = turnOf(slot, { now });
+    gather(check, { commitments: [] });
+    gather(check, { commitments: [] });
+    assert.deepEqual(ids(slot.queue), [`review:2027-01-02:${time}`]);
+  }
+  const update = event("update");
+  for (let i = 0; i < 5; i++) {
+    state.sent!.push({ at: noon - (225 - i * 45) * minute, text: String(i) });
+  }
+  assert.equal(mayGo(turnOf(state, { now: noon - 1 }), update), false);
+  assert.equal(mayGo(turn, update), true);
+  state.sent!.push({ at: noon, text: "sixth" });
+  assert.equal(mayGo(turnOf(state, { now: noon + 90 * minute }), event("urgent", { urgent: true })), false);
+  state.runs = Array.from({ length: 17 }, (_, i) => noon - i * minute);
+  assert.ok(mayReview(turn));
+  state.runs.push(noon);
+  assert.equal(mayReview(turn), false);
+  assert.deepEqual(usageToday(state, turn.sameDay), { sent: 6, reviews: 18 });
+  assert.deepEqual(usageToday(state, turn.pace.sameDay(noon + day)), { sent: 0, reviews: 0 });
+});
+
+test("a saved pace takes precedence over YAML and a repeated local clock hour creates one review", () => {
+  const pace = createPace("America/Indiana/Indianapolis", { ...paces.light, quietStart: "20:25" });
+  const settings = pace.settingsOf({ settings: { spacingMinutes: 70, pausedUntil: noon + day } });
+  assert.equal(settings.dailyLimit, 2);
+  assert.equal(settings.spacingMinutes, 70);
+  assert.equal(settings.quietStart, "20:25");
+  assert.equal(settings.pausedUntil, noon + day);
+  const state: State = { nextAt: 0, settings: { reviewTimes: ["01:30"] } };
+  for (const at of ["2027-11-07T05:30Z", "2027-11-07T06:30Z"])
+    gather(openTurn(state, { nudges: [], mutes: {} }, pace, Date.parse(at)), { commitments: [] });
+  assert.deepEqual(ids(state.queue), ["review:2027-11-07:01:30"]);
 });
 
 test("a proposed message is checked again before it is sent", () => {
@@ -206,7 +248,9 @@ test("a review takes what is over soon first, and starts only if all of it still
       { ...event("retry"), retryAt: noon + 1 },
     ],
   };
-  const turn = turnOf(state);
+  // A one-hour window affords another message at the active pace, but none at the light pace.
+  assert.deepEqual(ids(choose(turnOf(state))), ["new", "soon", "later"]);
+  const turn = turnOf(state, { settings: paces.light });
   const chosen = choose(turn);
   assert.deepEqual(ids(chosen), ["soon", "new", "later"]);
   assert.equal(stillChosen(turn, chosen), true);
@@ -398,6 +442,13 @@ test("initiative enforces pause, budget and event deduplication", { timeout: 10_
     });
     await setTimeout(90, undefined, { signal: t.signal });
     assert.equal(faux.state.callCount, 1);
+    const overview = await app.fetch(new Request("http://localhost/api/initiative"));
+    assert.equal(overview.headers.get("cache-control"), "no-store");
+    const info = await overview.json();
+    assert.deepEqual(info.today, { sent: 1, reviews: 1 });
+    assert.equal(info.timezone, config.timezone);
+    assert.equal(info.settings.dailyLimit, 1);
+    assert.deepEqual(info.paces, paces);
   } finally {
     await app.close();
     await rm(home, { recursive: true, force: true });

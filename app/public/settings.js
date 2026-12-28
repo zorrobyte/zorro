@@ -491,7 +491,10 @@
     row(own, "Pause", paused ? `Paused until ${when(pausedUntil)}.` : "Reminders and watches you asked for still reach you.",
       paused ? action("Resume", () => save({ pausedUntil: null }), { again: true, done: "Resumed." })
         : action("Pause for a day", () => save({ pausedUntil: Date.now() + 86400e3 }), { again: true, done: "Paused." }));
-    link(own, "Quiet hours and limits", "When Zorro may interrupt you, and how often", "/desk#settings");
+    const {today, timezone, settings: limits} = initiative;
+    link(own, "Quiet hours and limits", today
+      ? `${today.sent} of ${limits.dailyLimit} messages today · ${limits.reviewTimes.length} scheduled review times in ${timezone}`
+      : "When Zorro may interrupt you, and how often", "/desk#settings");
   } };
 
   const mac = /mac|iphone|ipad/i.test(navigator.platform ?? "");

@@ -80,10 +80,11 @@ function check(par,label){
   holder.append(document.createTextNode(label));
   return input;
 }
-function editor(par,title,fields,submit){
+function editor(par,title,fields,submit,intro){
   const form=node(par,"form");
   node(form,"h2",title);
   const controls=[];
+  intro?.(form,controls);
   for(const [name,label,type="text",value="",required=false] of fields){
     const holder=node(form,"label");
     const input=node(holder,type==="textarea"?"textarea":"input");
@@ -321,22 +322,43 @@ async function watches(root){
 }
 async function settings(root){
   link(card(root,"Permissions",null,"What Zorro may do on its own, for how long, and what it must ask about."),"Review permissions →","#permissions");
-  const s=(await api("/api/initiative").catch(()=>null))?.settings;
-  if(!s) card(root,"Proactive messages",null,"These settings are unavailable. The proactive plugin may be off.");
-  else proactive(root,s);
+  const initiative=await api("/api/initiative").catch(()=>null);
+  if(!initiative?.settings) card(root,"Proactive messages",null,"These settings are unavailable. The proactive plugin may be off.");
+  else proactive(root,initiative);
   await alerts(root);
 }
-function proactive(root,s){
+function proactive(root,{settings:s,timezone,today,paces}){
+  const intro=(form,controls)=>{
+    if(today) node(form,"p",`Today in ${timezone} · ${today.sent} of ${s.dailyLimit} messages · ${today.reviews} of ${s.modelDailyLimit} private reviews`);
+    if(!paces) return;
+    node(form,"small","Try a pace, then save to apply it. Quiet hours, pause and preferences stay as you set them.");
+    const choices=node(form,"div");
+    const status=node(form,"small");
+    status.setAttribute("role","status");
+    for(const [name,values] of [["Active",paces.active],["Light",paces.light]]){
+      const pick=node(choices,"button",name+" · up to "+values.dailyLimit+" messages");
+      pick.type="button";
+      pick.onclick=()=>{
+        for(const c of controls) if(Object.hasOwn(values,c.name)) {
+          const v=values[c.name];
+          c.value=Array.isArray(v)?v.join(", "):String(v);
+        }
+        status.textContent=name+" pace loaded. Review the times and limits below, then save.";
+      };
+    }
+  };
   editor(root,"Proactive messages",[
     ["enabled","Allow proactive reviews","checkbox",s.enabled],
     ["afterChat","Review after a conversation","checkbox",s.afterChat],
     ["quietAfterMinutes","Minutes of quiet before that review","number",s.quietAfterMinutes],
-    ["reviewTimes","Review times, separated by commas","text",s.reviewTimes.join(", ")],
+    ["reviewTimes","Review times (24-hour local time, separated by commas)","text",s.reviewTimes.join(", ")],
     ["quietStart","Quiet hours start","time",s.quietStart],["quietEnd","Quiet hours end","time",s.quietEnd],
     ["dailyLimit","Most messages per day","number",s.dailyLimit],["modelDailyLimit","Most model reviews per day","number",s.modelDailyLimit],
     ["spacingMinutes","Fewest minutes between messages","number",s.spacingMinutes],
+    ["sourceDailyLimit","Most messages from one source per day","number",s.sourceDailyLimit],
+    ["sourceCooldownMinutes","Minutes between messages from one source, before feedback adjustments","number",s.sourceCooldownMinutes],
     ["preferences","What should Zorro look for?","textarea",s.preferences]
-  ], data=>api("/api/initiative/settings",{...data,reviewTimes:data.reviewTimes.split(",").map(v=>v.trim()).filter(Boolean)}));
+  ], data=>api("/api/initiative/settings",{...data,reviewTimes:data.reviewTimes.split(",").map(v=>v.trim()).filter(Boolean)}),intro);
   const paused=s.pausedUntil>Date.now();
   const pause=card(root,"Pause proactive messages",paused?"Paused until "+when(s.pausedUntil):"Not paused","Reminders and watches you asked for still reach you.");
   button(pause,"Pause for a day",()=>api("/api/initiative/settings",{pausedUntil:Date.now()+86400000}));
