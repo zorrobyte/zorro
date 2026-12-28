@@ -11,6 +11,7 @@ import {
   follow,
   heading,
   morePages,
+  openPages,
   options,
   send,
   status,
@@ -208,12 +209,19 @@ test("every page opens from the chat, shows its content and leads back", options
       links.filter((link) => link !== "Feedback"),
       pages.map(([link]) => link),
     );
+    assert.equal(await page.locator("#pages").isVisible(), false, "the menu starts closed");
+    const menu = await openPages(page);
+    await menu.getByRole("link", { name: "Tasks", exact: true }).waitFor();
     const workspace = morePages(page).locator("a", { hasText: "Workspace" });
     assert.equal(await workspace.isVisible(), false);
     await morePages(page).locator("summary").click();
     await workspace.waitFor();
     await morePages(page).locator("summary").click();
     await workspace.waitFor({ state: "hidden" });
+    // The focus is inside the menu now, and goes back to the button that opened it.
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    await page.locator("#list-options:focus").waitFor();
   });
 
   for (const [link, title, content] of pages)
@@ -239,6 +247,9 @@ test("every page opens from the chat, shows its content and leads back", options
     const menu = page.getByRole("button", { name: "Chats and pages" });
     await tasks.waitFor({ state: "hidden" });
     await menu.click();
+    await page.locator("#new:focus").waitFor();
+    assert.equal(await tasks.isVisible(), false, "the drawer opens with the chats, not with the pages");
+    await openPages(page);
     await tasks.click();
     await heading(page, "Tasks");
     await backToChat(page);
@@ -282,13 +293,17 @@ test("the chat counts all approvals, or only local actions without the inbox", o
     await route.fulfill({ json: {} });
   });
   await openChat();
+  const menu = await openPages(page);
   await entry("Approvals (4)").waitFor();
   await entry("Actions").waitFor();
   await line("4 requests need your approval", "/approvals");
   const cards = page.locator("#approval-cards details");
   assert.equal(await cards.count(), 3);
+  // A click beside the menu closes it, and still does what it is for.
   await cards.first().locator("summary").click();
+  await menu.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Deny: Request a", exact: true }).click();
+  await openPages(page);
   await entry("Approvals (3)").waitFor();
   await line("3 requests need your approval", "/approvals");
   assert.deepEqual(decided, [{ id: "a", decision: "deny" }]);
@@ -300,9 +315,12 @@ test("the chat counts all approvals, or only local actions without the inbox", o
     route.fulfill({ json: { actions: [{ id: "p", status: "pending" }] } }),
   );
   await page.reload();
+  // It stays open from here on, so a link that is hidden below is hidden in the menu itself.
+  await openPages(page);
   await entry("Actions (1)").waitFor();
   await line("1 action needs your approval", "/desk#actions");
   await page.locator("#approvals-page").waitFor({ state: "hidden" });
+  assert.equal(await menu.isVisible(), true);
   assert.equal(await page.locator("#approval-cards").isVisible(), false);
   clean();
 });

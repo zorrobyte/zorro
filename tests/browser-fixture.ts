@@ -216,13 +216,25 @@ export const bubble = (page: Page, role: "owner" | "zorro", text: string) =>
   page.locator(`#log .${role}[data-message]`, { hasText: text });
 export const status = (page: Page, name: string) => page.locator("#status", { hasText: name }).waitFor();
 export const morePages = (page: Page) => page.locator("#pages details#more");
+/**
+ * Shows the menu of pages and returns it. The chat has it behind "Sidebar options", the desk beside its heading. It
+ * opens nothing else: on a phone the drawer has to be open already, and "More pages" stays as it is.
+ */
+export async function openPages(page: Page) {
+  const pages = page.locator("#pages");
+  if (!(await pages.isVisible()))
+    await page.getByRole("button", { name: "Sidebar options", exact: true }).click();
+  await pages.waitFor();
+  return pages;
+}
 /** Follows a link in the menu of the chat or the desk, opening "More pages" when the link is in there. */
 export async function follow(page: Page, name: string) {
+  const pages = await openPages(page);
   const more = morePages(page);
   const folded = await more.locator("a").allTextContents();
   if (folded.includes(name) && (await more.getAttribute("open")) === null)
     await more.locator("summary").click();
-  await page.locator("#pages").getByRole("link", { name, exact: true }).click();
+  await pages.getByRole("link", { name, exact: true }).click();
 }
 export async function backToChat(page: Page) {
   await page.locator('a[href="/"]').first().click();

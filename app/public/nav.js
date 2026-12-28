@@ -156,7 +156,7 @@
     if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
     return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
   };
-  /** The time beside a name, which the interval above keeps up to date. */
+  /** The time beside a name or a search result, which the interval above keeps up to date. */
   function when(at) {
     const element = make("span", { className: "when", textContent: ago(at), title: new Date(at).toLocaleString() });
     element.dataset.at = String(at);
@@ -191,17 +191,19 @@
     return line.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[i]).replace(/\s+/g, " ").trim();
   }
   const showUnread = (count) => ({ textContent: count > 99 ? "99+" : String(count), ariaLabel: `${count} unread` });
+  const spoken = (words) => make("span", { className: "spoken", textContent: words });
+  /** Only the title shows, and the time of a side chat while it is pointed at. The rest is for screen readers. */
   function chatRow(chat) {
-    const name = make("span", { className: "name" }, ...(chat.pinned ? [make("span", { textContent: "📌", ariaLabel: "Pinned" })] : []), make("b", { textContent: nameOf(chat) }));
-    if (chat.last?.at) name.append(when(chat.last.at));
-    const last = chat.last ? `${chat.last.role === "owner" ? "You: " : ""}${plain(chat.last.text)}` : "";
-    const about = make("span", { className: "about" },
-      make("small", { textContent: [chat.busy ? "Working…" : "", last].filter(Boolean).join(" · ") || "Nothing yet" }));
-    if (chat.unread) about.append(make("span", { className: "badge", ...showUnread(chat.unread) }));
-    const link = make("a", { href: `#thread/${chat.id}` }, name, about);
+    const own = chat.id !== "main";
+    const link = make("a", { href: `#thread/${chat.id}`, title: nameOf(chat) },
+      make("b", { textContent: nameOf(chat) }),
+      ...(chat.pinned ? [spoken("Pinned")] : []),
+      ...(chat.busy ? [spoken("Working…")] : []),
+      ...(chat.unread ? [make("span", { className: "badge spoken", ...showUnread(chat.unread) })] : []),
+      ...(own && chat.last?.at ? [when(chat.last.at)] : []));
     if (chat.id === thread) link.setAttribute("aria-current", "page");
     const row = make("li", { className: chat.unread ? "unread" : "" }, link);
-    if (chat.id !== "main") {
+    if (own) {
       const menu = make("button", { type: "button", className: "plain icon", textContent: "⋯" });
       menu.setAttribute("aria-label", `Options for ${nameOf(chat)}`);
       menu.onclick = () => chatMenu(chat.id);
@@ -234,12 +236,12 @@
     byId("threads").hidden = searching || inArchive;
     byId("archive").hidden = searching || !inArchive;
     byId("show-archived").hidden = !archived;
-    byId("archived-count").textContent = archived || "";
   }
   function showArchive(open) {
+    byId("list-menu").hidePopover?.();
     inArchive = open;
     arrange();
-    byId(inArchive ? "back" : "show-archived").focus();
+    byId(inArchive ? "back" : "list-options").focus();
   }
   byId("show-archived").onclick = () => showArchive(true);
   byId("back").onclick = () => showArchive(false);
@@ -247,10 +249,9 @@
   const unreadIn = (list) => list.reduce((sum, chat) => sum + chat.unread, 0);
   /** Folded away, the side chats still say that something in them is unread. */
   function showFold() {
-    const side = chats.filter((chat) => chat.id !== "main" && !chat.archived), unread = unreadIn(side);
+    const unread = unreadIn(chats.filter((chat) => chat.id !== "main" && !chat.archived));
     byId("side-chats").setAttribute("aria-expanded", String(!folded));
     byId("side-list").hidden = folded;
-    byId("side-count").textContent = side.length || "";
     Object.assign(byId("side-unread"), showUnread(unread), { hidden: !folded || !unread });
   }
   function fold(closed) {
@@ -286,11 +287,27 @@
     const unread = unreadIn(shown);
     document.title = unread ? `(${unread}) Zorro` : "Zorro";
   }
+
+  /**
+   * Chats made here that no list from the server has had yet, by id. The answer to "New chat", the event stream and the
+   * first request overtake each other, so a list without such a chat may only be older than the chat.
+   */
+  const made = new Map();
+  let heard = false; // whether the event stream has sent a list, which is newer than what the first request brings
+  /** Shows a list from the server, with every chat once. */
+  function take(list) {
+    const known = new Map(list.map((chat) => [chat.id, chat]));
+    for (const [id, chat] of made)
+      if (known.has(id)) made.delete(id);
+      else known.set(id, chat);
+    chats = [...known.values()];
+    showChats();
+  }
   window.addEventListener("zorro-event", ({ detail: event }) => {
     if (event.type === "message" && event.message.role === "zorro") refresh();
     if (event.type !== "threads") return;
-    chats = event.threads;
-    showChats();
+    heard = true;
+    take(event.threads);
     // Deleted on another device.
     if (!chats.some((chat) => chat.id === thread)) visit("main");
   });
@@ -300,10 +317,7 @@
   });
 
   // The list also comes over the event stream, but possibly before this script has loaded.
-  get("/threads", {}).then(({ threads }) => {
-    chats = threads;
-    showChats();
-  }, () => {});
+  get("/threads", {}).then(({ threads }) => { if (!heard) take(threads); }, () => {});
 
   byId("new").onclick = async () => {
     byId("new").disabled = true;
@@ -311,7 +325,11 @@
     byId("new").disabled = false;
     if (!response) return;
     const { id } = await response.json();
-    chats.push({ id, title: "", unread: 0 });
+    // The event stream may have brought it already.
+    if (!chats.some((chat) => chat.id === id)) {
+      made.set(id, { id, title: "", unread: 0 });
+      take(chats);
+    }
     inArchive = false;
     fold(false);
     visit(id);
@@ -324,6 +342,8 @@
     const own = id !== "main", open = id === thread;
     const taken = await ask({
       title: nameOf(chat),
+      // Without a mouse the list does not show it.
+      about: chat.last?.at && `Last message: ${new Date(chat.last.at).toLocaleString()}`,
       actions: [
         ...(open ? [{ value: "reset", label: "Start a fresh context" }, { value: "compact", label: "Summarise earlier messages for Zorro" }] : []),
         ...(own ? [{ value: "rename", label: "Rename" }] : []),
@@ -345,7 +365,9 @@
         about: "It leaves every list and search, and anything Zorro is doing in it stops. This cannot be undone.",
         actions: [{ value: "yes", label: "Delete chat", danger: true }],
       });
-      if (sure && (await change("/threads/update", { id, deleted: true })) && id === thread) visit("main");
+      if (!sure) return;
+      made.delete(id); // From here on, a list without it is right.
+      if ((await change("/threads/update", { id, deleted: true })) && id === thread) visit("main");
     } else if (taken === "reset") {
       const answer = await ask({
         title: "Start a fresh context",
@@ -526,7 +548,7 @@
 
   // ---- The width of the chat list ----
 
-  const WIDTH = "zorro:side-width", LEAST = 196, USUAL = 208, MOST = 320;
+  const WIDTH = "zorro:side-width", LEAST = 196, USUAL = 240, MOST = 320;
   const grip = byId("grip");
   let width = USUAL, drag;
   function resize(to) {
@@ -580,6 +602,8 @@
   // Before voice.js, for which Escape ends dictation.
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing) return;
+    // The browser closes this menu itself, and only the menu.
+    if (byId("list-menu").matches(":popover-open")) return;
     if (document.body.classList.contains("browsing")) browse(false);
     else if (reply && document.activeElement === text) setReply(undefined);
     else if (inArchive && !document.querySelector("dialog[open]") && document.activeElement?.closest?.("#archive")) showArchive(false);

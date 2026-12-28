@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 import {
   bubble,
   composer,
@@ -12,6 +12,7 @@ import {
   follow,
   heading,
   morePages,
+  openPages,
   options,
   send,
   status,
@@ -245,31 +246,47 @@ test("the desk and gallery show ideas, goals and files, and looking sends nothin
   await rail(page, "Library").click();
   await heading(page, "Library");
   const cards = page.locator("#cards .card");
-  const width = (selector: string) =>
-    page.locator(selector).evaluate(async (image: HTMLImageElement) => {
+  const category = (view: "all" | "documents") =>
+    page.locator(`#library a[data-view="${view}"][aria-current="page"]`).waitFor();
+  /** The card of one kind with exactly this title. What a preview says does not count, since it loads later. */
+  const cardOf = (kind: "images" | "documents", title: string) =>
+    cards
+      .filter({ has: page.locator(`.preview.${kind}`) })
+      .filter({ has: page.locator(`.about strong:text-is("${title}")`) });
+  const width = (picture: Locator) =>
+    picture.evaluate(async (image: HTMLImageElement) => {
       await image.decode(); // fails when the picture cannot be shown
       return image.naturalWidth;
     });
-  for (const title of Object.keys(PICTURES)) await cards.filter({ hasText: title }).waitFor();
+  await category("all");
+  // The text of this preview has the title of a picture in it, so the pictures are looked for once it is there.
+  await cardOf("documents", "Island plan")
+    .locator(".excerpt", { hasText: "Walk to the lighthouse" })
+    .waitFor();
+  for (const title of Object.keys(PICTURES))
+    assert.ok((await width(cardOf("images", title).locator(".preview img"))) > 0, title);
   assert.equal(await cards.locator("img").count(), 2);
-  for (const nth of [0, 1]) assert.ok((await width(`#cards .card img >> nth=${nth}`)) > 0);
+  assert.equal(await cards.locator(".preview.images").count(), 2);
   await forOneOwner(page);
   await railAtTheSide(page);
   await usable(page);
   await snapshot(page, "gallery");
 
   const title = (name: string) => page.locator("#reader #title", { hasText: name }).waitFor();
-  await cards.filter({ hasText: "Harbour" }).getByRole("link").click();
+  await cardOf("images", "Harbour").getByRole("link").click();
   await title("Harbour");
-  assert.ok((await width("#stage img")) > 0);
+  assert.ok((await width(page.locator("#stage img"))) > 0);
   await usable(page);
   await page.getByRole("button", { name: "Next image" }).click();
   await title("Lighthouse");
   await page.getByRole("link", { name: "← Back" }).click();
-  await page.locator("#cards a:focus", { hasText: "Lighthouse" }).waitFor();
+  await cardOf("images", "Lighthouse").locator("a:focus").waitFor();
 
   await page.locator("#library").getByRole("link", { name: "Documents" }).click();
-  await cards.filter({ hasText: "Island plan" }).getByRole("link").click();
+  await category("documents");
+  await cardOf("documents", "Island plan").waitFor();
+  assert.equal(await cards.locator("img").count(), 0, "pictures are not among the documents");
+  await cardOf("documents", "Island plan").getByRole("link").click();
   await page.frameLocator("#stage iframe").getByText("Walk to the lighthouse on Saturday.").waitFor();
   await page.getByRole("link", { name: "Open in Files" }).click();
   await heading(page, "Files");
@@ -312,6 +329,15 @@ test("on a phone the chat, drawer, panel, settings and approvals all fit", optio
   assert.equal(await menu.getAttribute("aria-expanded"), "true");
   await usable(page, "#side");
   await usable(page, "#rail");
+  // Escape closes the menu of pages first, and leaves the drawer below it open.
+  const pages = await openPages(page);
+  await morePages(page).locator("summary").click();
+  await pages.getByRole("link", { name: "Preferences", exact: true }).waitFor();
+  await usable(page, "#list-menu");
+  await page.keyboard.press("Escape");
+  await pages.waitFor({ state: "hidden" });
+  await page.locator("#list-options:focus").waitFor();
+  assert.equal(await side.isVisible(), true, "the drawer is still open");
   await page.mouse.click(PHONE.width - 10, PHONE.height / 2);
   await side.waitFor({ state: "hidden" });
   await page.locator("#menu:focus").waitFor();
@@ -441,7 +467,7 @@ test("the keyboard reaches every control, and status and events need the session
   await composer(page).focus();
   const stops = await tabStops(page);
   const names = stops.map(({ name }) => name);
-  for (const name of ["New chat", "Search messages", "Chat options", "Message Zorro"])
+  for (const name of ["New chat", "Search messages", "Sidebar options", "Chat options", "Message Zorro"])
     assert.ok(names.includes(name), `Tab reaches ${name}: ${names.join(", ")}`);
   for (const { id, key, name, outlined, shown } of stops) {
     assert.ok(name, `${key} has a name`);
@@ -449,6 +475,25 @@ test("the keyboard reaches every control, and status and events need the session
     // The box around the message field shows its focus instead.
     if (id !== "text") assert.ok(outlined, `${key} shows that it has the focus`);
   }
+
+  // The links to the other pages come right after the button that shows them, and Escape leads back to it.
+  const pages = page.locator("#pages");
+  const focused = (name: string) => pages.locator(":focus", { hasText: name }).waitFor();
+  await page.getByRole("button", { name: "Sidebar options", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await pages.waitFor();
+  for (const name of ["Desk", "Actions", "Approvals", "Tasks", "Files", "More pages"]) {
+    await page.keyboard.press("Tab");
+    await focused(name);
+  }
+  await page.keyboard.press("Enter");
+  await pages.getByRole("link", { name: "Goals", exact: true }).waitFor();
+  await page.keyboard.press("Tab");
+  await focused("Goals");
+  await page.keyboard.press("Escape");
+  await pages.waitFor({ state: "hidden" });
+  await page.locator("#list-options:focus").waitFor();
+
   const border = () => page.locator("#form").evaluate((form) => getComputedStyle(form).borderTopColor);
   await rail(page, "Shortcuts").focus();
   const before = await border();
