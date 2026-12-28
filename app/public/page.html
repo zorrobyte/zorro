@@ -404,10 +404,10 @@
     saveDrafts();
   }
   const announce = (type, detail) => globalThis.dispatchEvent?.(new CustomEvent(type, { detail }));
-  const post = (path, body = {}) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const get = async (path, params) => {
+  const post = (path, body = {}, signal) => fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
+  const get = async (path, params, signal) => {
     const query = Object.entries(params).filter(([, value]) => value !== undefined);
-    const response = await fetch(`${path}?${query.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&")}`);
+    const response = await fetch(`${path}?${query.map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&")}`, { signal });
     if (!response.ok) throw Object.assign(new Error(await response.text()), { status: response.status });
     return response.json();
   };
@@ -1033,6 +1033,8 @@
   // ---- Messages the server has not confirmed. Nothing here sends one: only the owner does. ----
 
   const UNCONFIRMED = Symbol("unconfirmed");
+  // Only the wait for acknowledgement is bounded. The server can keep working on the same message id.
+  const sendDeadline = () => globalThis.AbortSignal?.timeout?.(20_000);
   const chatOf = (sent) => sent.message.thread ?? "main";
   // Live agent updates, including an idle event on reconnect, are not receipts for a send.
   const warnsHere = (sent) => sent !== leaving && sent.warn !== false && inBox(chatOf(sent));
@@ -1071,7 +1073,7 @@
   }
   /** What the server says about a message, or undefined if it does not have it or cannot be asked. */
   const receiptOf = ({ id, message }) =>
-    get("/send/status", { id, thread: message.thread }).then((receipt) => (receipt?.state ? receipt : undefined), () => undefined);
+    get("/send/status", { id, thread: message.thread }, sendDeadline()).then((receipt) => (receipt?.state ? receipt : undefined), () => undefined);
   /** Stopped before it got into the chat, where it will not appear any more. Its id starts nothing either. */
   const neverShown = (receipt) => receipt.finished && !receipt.message;
   function forget(sent) {
@@ -1127,7 +1129,7 @@
       else {
         const { id } = sent;
         announce("zorro-sending", { id, thread: from, text: value, attachments: attachments.length }); // nav.js shows it meanwhile
-        problem = await post("/send", { ...message, id }).then(
+        problem = await post("/send", { ...message, id }, sendDeadline()).then(
           async (r) => (r.ok ? "" : (r.status < 500 && (await r.text().catch(() => ""))) || UNCONFIRMED), () => UNCONFIRMED);
         announce(problem ? "zorro-unsent" : "zorro-accepted", { id });
       }
@@ -1159,7 +1161,7 @@
     if (pending || (nothing && !busy) || (!nothing && reply && !preview)) return;
     pending = go.disabled = true;
     if (nothing) {
-      const stopped = await post("/stop", { thread }).then((r) => r.ok, () => false);
+      const stopped = await post("/stop", { thread }, sendDeadline()).then((r) => r.ok, () => false);
       if (!stopped) say(() => failed("Couldn’t stop Zorro. Try again."), true);
       pending = go.disabled = false;
       button();

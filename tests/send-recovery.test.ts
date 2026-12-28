@@ -347,6 +347,52 @@ test(
   },
 );
 
+test("a stalled send and a stalled receipt cannot lock up the composer", options, async (t) => {
+  const { box, button, clean, idle, intercept, page, posted, settled, stored, write } = await open(t);
+  // Let the test expire the active deadline after the request reaches the network, without a real 20-second wait.
+  const timer = await page.evaluateHandle(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    let active: AbortController | undefined;
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 20_000) return timeout(ms);
+      active = new AbortController();
+      return active.signal;
+    };
+    return () => {
+      if (!active) return false;
+      active.abort(new DOMException("Timed out", "TimeoutError"));
+      active = undefined;
+      return true;
+    };
+  });
+  const { passed } = await intercept(false, "nothing");
+  const checked = page.waitForResponse((r) => new URL(r.url()).pathname === "/send/status");
+  await write("Reserve two tickets");
+  await passed;
+  assert.ok(await timer.evaluate((expire) => expire()), "a deadline protects the send");
+  await idle();
+  await page.getByText("Send unconfirmed").waitFor();
+  assert.equal(await box(), "Reserve two tickets");
+  assert.equal((await checked).status(), 404);
+  assert.equal(posted.length, 1, "no automatic resend");
+
+  const held = Promise.withResolvers<void>();
+  await page.route(
+    (url) => url.pathname === "/send/status",
+    () => held.resolve(),
+    { times: 1 },
+  );
+  await button.click();
+  await held.promise;
+  assert.ok(await timer.evaluate((expire) => expire()), "the owner's retry bounds the receipt check");
+  await settled();
+  await idle();
+  assert.equal(posted.length, 2);
+  assert.deepEqual(posted[1], posted[0]);
+  assert.deepEqual(texts(await stored()), ["Reserve two tickets"]);
+  clean();
+});
+
 test("a refused send shows its reason instead of a delivery warning", options, async (t) => {
   const { box, clean, idle, page, write } = await open(t);
   await page.route("**/send", (route) => route.fulfill({ status: 409, body: "Please reattach this file." }));

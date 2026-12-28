@@ -151,13 +151,14 @@ What it does not show:
 - It says nothing about your own chats, long or archived chats, attachments, the page, or other plugins. Only the chat plugin runs, and no port is opened.
 - Whether a server is local is told from its address alone. A name is not looked up, and a local server that passes requests on to another one is not noticed.
 
-### Known gaps when sending
+### Recovering a send
 
-The page keeps unconfirmed messages with their ids in `sessionStorage`, also over a reload, and asks `/send/status` about them. One that arrived leaves the message box, and one that did not goes out again under its old id. These gaps are left, in `app/public/page.html` and `nav.js`:
+The page keeps unconfirmed messages with their ids in `sessionStorage` across reloads and checks `/send/status` for receipts. On browsers with `AbortSignal.timeout`, each send, stop and receipt request has a 20-second deadline. This only bounds the wait in the app. The server can still accept a message or finish the work.
+
+An uncertain send puts the words back in the composer and shows a warning in that chat. A receipt clears the warning. Dismissing it keeps the draft and its id. The app never resends on its own. Manually retrying the unchanged message checks its receipt first and reuses its id if the receipt is unavailable.
 
 - **Only so much is kept:** the newest ten unconfirmed messages of a tab, and about 200,000 characters of them over a reload. If storage is blocked, they last until the page closes. Another tab or device does not know them. A message that is forgotten this way goes out with a new id, so it can appear twice.
 - **Without an answer from `/send/status`** the text stays in the box although the message may be in the chat. Sending it unchanged is safe. With other words, another reply or other files it is a new message, next to the first one if that arrived.
-- **The page does not repeat a failed send by itself,** and `fetch` has no time limit. On a stalled mobile connection nothing else can be sent until the browser gives up.
 - **Messages without a `clientId`,** as from an older server, are matched by their words. The same words from another device can then be taken for a message on its way, and two equal ones for each other.
 - **A message that was accepted but stopped** before it got into the chat stays there as "Sent" until the page is loaded again.
 
