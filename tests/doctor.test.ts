@@ -411,7 +411,9 @@ test("a release without installed packages can already be checked", async (t) =>
 });
 
 test("the real API-only backend and the real app in front of it are recognised", async (t) => {
-  const f = await fixture(t);
+  const f = await fixture(t, { programs: ["node"] });
+  // This backend really locks its home, which on Linux takes the real flock and not a stand-in.
+  if (process.platform === "linux") symlinkSync("/usr/bin/flock", join(f.bin, "flock"));
   process.env.ZORRO_API_ONLY = "1";
   const home = mkdtempSync(join(tmpdir(), "zorro-doctor-backend-"));
   const faux = fauxProvider();
