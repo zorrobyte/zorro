@@ -93,7 +93,7 @@ function fixture(
 test("facts are never collected here, and records of the retired lane stay dormant", {
   timeout: 5000,
 }, async (t) => {
-  // Only the intelligence plugin runs, as when Hindsight is switched off.
+  // Only the intelligence plugin runs, as when long-term memory is switched off.
   const f = fixture(t);
   const app = await f.open();
   await f.settle();
@@ -304,6 +304,56 @@ test("goal study uses active goal evidence and refreshes stale briefings", { tim
   await f.settle();
   assert.deepEqual(await f.items(), []);
   assert.equal(f.faux.state.callCount, 4);
+});
+
+test("a briefing whose words still fit the changed goal is not new, so a dismissal holds", {
+  timeout: 5000,
+}, async (t) => {
+  const f = fixture(t);
+  const app = await f.open();
+  await f.settle();
+  const study = async (next: string) => {
+    await app.zorro.main.commit(async (tx) => {
+      const { goals } = await tx.doc(Goals);
+      goals["Learn Spanish"] = { title: "Learn Spanish", status: "active", next, notes: [] };
+    }, app.zorro.ctx);
+    f.faux.setResponses([
+      (context) => {
+        const { evidence } = JSON.parse(contentText(context.messages.at(-1)!.content)) as {
+          evidence: { ref: string }[];
+        };
+        const sources = [{ ref: evidence[0]!.ref, quote: "Learn Spanish" }];
+        const text = "Suggestion: practise every day.";
+        return fauxAssistantMessage(
+          JSON.stringify([{ kind: "briefing", title: "Learn Spanish", text, sources }]),
+        );
+      },
+      fauxAssistantMessage("[0]"),
+    ]);
+    f.tick();
+    await f.settle();
+    assert.equal(f.faux.getPendingResponseCount(), 0);
+  };
+  const dismiss = async (id: string, dismissed: boolean) => {
+    const response = await app.fetch(
+      new Request("http://localhost/intelligence/dismiss", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, dismissed }),
+      }),
+    );
+    assert.equal(response.status, 200);
+  };
+  await study("Find a tutor");
+  const [first] = await f.items();
+  assert.ok(first);
+  await dismiss(first.id, true);
+  await study("Book a first lesson");
+  assert.deepEqual(await f.items(), []);
+  await dismiss(first.id, false);
+  const [kept] = await f.items();
+  assert.deepEqual([kept?.id, kept?.at, kept?.previous], [first.id, first.at, undefined]);
+  assert.notEqual(kept?.goalVersion, first.goalVersion);
 });
 
 test("nightly review verifies reflections, skills, feeds, and ideas against source material", {

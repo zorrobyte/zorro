@@ -308,6 +308,7 @@ class Element {
   id = "";
   href = "";
   hidden = false;
+  isConnected = true;
   open = false;
   onclose: (() => void) | undefined;
   constructor(tag: string) {
@@ -373,6 +374,12 @@ async function show(
   const drafts: string[] = [];
   const visited: string[] = [];
   const stored: Record<string, string> = {};
+  const timers: (() => Promise<void>)[] = [];
+  /** An answer can be a function, which gets the body and may throw as a lost connection does. */
+  const answered = (path: string, body?: unknown) => {
+    const answer = answers[path];
+    return typeof answer === "function" ? (answer as (body: unknown) => unknown)(body) : answer;
+  };
   const window: Record<string, unknown> = chat ? { zorroDraft: (text: string) => drafts.push(text) } : {};
   runInNewContext(script, {
     window,
@@ -392,14 +399,16 @@ async function show(
       },
     },
     confirm: () => true,
+    setTimeout: (run: () => Promise<void>) => timers.push(run),
     fetch: async (path: string, init: { method?: string; body?: string }) => {
+      if (init.method !== "POST" && path in answers) return Response.json(answered(path));
       if (init.method !== "POST")
         return page && path === `/intelligence/stream?tab=${tab}`
           ? Response.json({ items: [], brief: null, nextReviewAt: null, ...page })
           : new Response("Not found", { status: 404 });
       const body: unknown = JSON.parse(init.body!);
       sent.push({ path, body });
-      return Response.json(answers[path] ?? body);
+      return Response.json(answered(path, body) ?? body);
     },
   });
   const stream = window.zorroStream as (root: Element, tab: string) => Promise<void>;
@@ -417,6 +426,7 @@ async function show(
     drafts,
     visited,
     stored,
+    timers,
     render,
     find,
     headings: () => root.all("h2").map((heading) => heading.textContent),
@@ -544,6 +554,151 @@ test("ideas can be narrowed to a category", async () => {
   assert.equal(find("Learning")["aria-pressed"], "true");
   await press("All");
   assert.deepEqual(headings(), ["Entry 1", "Entry 2"]);
+});
+
+const prepared = {
+  request: "idea:1:1",
+  state: "prepared",
+  startedAt: 1,
+  completed: false,
+  text: "Start this",
+};
+const START = "/intelligence/idea/start";
+const COMPLETE = "/intelligence/idea/complete";
+const RUN = "/intelligence/idea/run?id=1";
+
+test("an idea is sent to the chat only by its own button, is followed, and is retired by the owner", async () => {
+  let state = "queued";
+  const { root, press, find, headings, sent, drafts, timers } = await show(
+    "ideas",
+    { items: [offer("1", "home")] },
+    {
+      answers: {
+        [START]: { run: prepared },
+        [RUN]: () => ({ run: { ...prepared, state, text: undefined, message: "9" } }),
+      },
+    },
+  );
+  await press("View idea");
+  assert.deepEqual([sent, timers.length], [[], 0]);
+  await press("Start in chat", root.all("dialog")[0]);
+  assert.equal(root.all("dialog").length, 0);
+  assert.deepEqual(sent.splice(0), [
+    { path: START, body: { id: "1" } },
+    { path: "/send", body: { id: "idea:1:1", text: "Start this" } },
+  ]);
+  assert.deepEqual(drafts, []);
+  assert.match(root.textContent, /waits in the chat/);
+  assert.equal(root.all("a").find(({ text }) => text === "Open chat")?.href, "/#thread/main/message/9");
+
+  state = "working";
+  await timers.shift()!();
+  assert.match(root.textContent, /working on it/);
+  assert.throws(() => find("It worked, retire this idea"));
+  await press("Stop");
+  assert.deepEqual(sent.splice(0), [{ path: "/stop", body: { thread: "main" } }]);
+
+  state = "answered";
+  await timers.shift()!();
+  assert.match(root.textContent, /does not prove that anything was carried out/);
+  assert.equal(timers.length, 0);
+  await press("It worked, retire this idea");
+  assert.deepEqual(headings(), []);
+  await press("Undo");
+  assert.deepEqual(headings(), ["Entry 1"]);
+  assert.deepEqual(sent, [
+    { path: COMPLETE, body: { id: "1", completed: true } },
+    { path: COMPLETE, body: { id: "1", completed: false } },
+  ]);
+});
+
+test("a send whose answer was lost counts when the chat has the message, and can be repeated when not", async () => {
+  let state = "prepared";
+  const { root, press, sent } = await show(
+    "ideas",
+    { items: [offer("1", "home")] },
+    {
+      answers: {
+        [START]: { run: prepared },
+        [RUN]: () => ({ run: { ...prepared, state } }),
+        "/send": () => {
+          throw Error("The connection was lost.");
+        },
+      },
+    },
+  );
+  await press("View idea");
+  await press("Start in chat", root.all("dialog")[0]);
+  assert.match(root.textContent, /The connection was lost\.[\s\S]*Not sent to the chat yet/);
+  state = "queued";
+  await press("Send to chat");
+  assert.doesNotMatch(root.textContent, /The connection was lost|Not sent/);
+  assert.match(root.textContent, /waits in the chat/);
+  const requests = sent.filter(({ path }) => path === "/send").map(({ body }) => body);
+  assert.deepEqual(requests, [
+    { id: "idea:1:1", text: "Start this" },
+    { id: "idea:1:1", text: "Start this" },
+  ]);
+});
+
+test("a failed idea can be tried again until it expires", async () => {
+  const run = { ...prepared, state: "failed", text: undefined };
+  const { root, find } = await show("ideas", {
+    items: [offer("1", "home")].map((item) => ({ ...item, run, expiresAt: Date.now() + 60_000 })),
+  });
+  assert.match(root.textContent, /Offered until[\s\S]*could not finish/);
+  find("Try again");
+  const expired = await show("ideas", {
+    items: [offer("1", "home")].map((item) => ({ ...item, run, expiresAt: Date.now() - 1 })),
+  });
+  assert.throws(() => expired.find("Try again"));
+  await expired.press("View idea");
+  assert.throws(() => expired.find("Start in chat"));
+});
+
+test("new updates are marked and reported as seen, with their reason and the age of their source", async () => {
+  const at = Date.now() - 60_000;
+  const sources = [{ label: "Chat", quote: "a", at }];
+  const { root, sent } = await show("feed", {
+    items: [
+      entry("1", { at, unread: true, reason: "You asked for it.", sources }),
+      entry("2", { at: at - 1, unread: true }),
+      entry("3", { at: at - 2 }),
+    ],
+  });
+  const [first, , third] = root.all("article");
+  assert.match(first!.textContent, /New · Update[\s\S]*Why you see this: You asked for it\./);
+  assert.match(root.all("summary")[1]!.textContent, /Based on: Chat[\s\S]*1 minute ago/);
+  assert.doesNotMatch(third!.textContent, /New ·|Why you see this/);
+  assert.deepEqual(sent, [{ path: "/intelligence/seen", body: { tab: "feed", through: at } }]);
+});
+
+test("the feed can be searched and turned off", async () => {
+  const { root, headings, press, find, sent } = await show(
+    "feed",
+    { items: [entry("1"), entry("2")] },
+    {
+      answers: {
+        "/intelligence/stream?tab=feed&q=red%20roses": { items: [entry("7")] },
+        "/intelligence/stream?tab=feed&q=nothing": { items: [] },
+      },
+    },
+  );
+  const form = root.all("form")[1]!;
+  const search = async (words: string) => {
+    root.all("input")[0]!.value = words;
+    await (form.onsubmit as (event: object) => Promise<void>)({ preventDefault() {} });
+    return headings();
+  };
+  assert.deepEqual(await search(" red roses "), ["Entry 7"]);
+  assert.deepEqual(await search("nothing"), ["Nothing found"]);
+  assert.deepEqual(await search(""), ["Entry 1", "Entry 2"]);
+
+  await press("Turn feed off");
+  assert.match(root.textContent, /feed is off/);
+  find("Turn feed on");
+  assert.deepEqual(headings(), ["Entry 1", "Entry 2"]);
+  assert.deepEqual(sent, [{ path: "/intelligence/feed", body: { enabled: false } }]);
 });
 
 test("without the chat box on the page, the draft waits for the chat to open", async () => {

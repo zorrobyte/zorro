@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { EntryRecord } from "@earendil-works/pi-durable";
+import { ownerMessage, toLearn } from "../memory/learn.ts";
 import { ownWords, sensitive } from "../memory/screen.ts";
 
-/** Facts and people are not among these: they live in Hindsight only. */
+/** Facts and people are not among these: they live in long-term memory only. */
 export const kinds = ["reflection", "briefing", "skill", "feed", "idea"] as const;
 export type Kind = (typeof kinds)[number];
 
@@ -40,12 +41,16 @@ export type IdeaDetail = {
   /** What the owner would get, one entry each. */
   includes: string[];
   how: string;
+  /** After this the idea is pointless, for example because the event is over. */
+  until?: number;
 };
 
 export type Candidate = {
   kind: Kind;
   title: string;
   text: string;
+  /** Why the owner gets to see this. Entries from earlier versions do not have it. */
+  reason?: string;
   sources: Source[];
   goalVersion?: string;
   /** Only on ideas. Ideas from earlier versions do not have it. */
@@ -63,14 +68,48 @@ export function fingerprint(text: string) {
   return createHash("sha256").update(text).digest("hex");
 }
 
+const plainTitle = (title: string) =>
+  title
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+
 export function itemId({ kind, title }: Pick<Candidate, "kind" | "title">) {
-  return fingerprint(
-    `${kind}:${title
-      .normalize("NFKC")
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}]+/gu, " ")
-      .trim()}`,
-  ).slice(0, 24);
+  return fingerprint(`${kind}:${plainTitle(title)}`).slice(0, 24);
+}
+
+const ARTICLES = new Set(["a", "an", "the", "my", "your"]);
+
+/** The same for titles with the same words in another order, or with other articles. */
+function subject({ kind, title }: Pick<Candidate, "kind" | "title">) {
+  const words = [...new Set(plainTitle(title).split(" "))].sort();
+  const telling = words.filter((word) => !ARTICLES.has(word));
+  return `${kind}:${(telling.length ? telling : words).join(" ")}`;
+}
+
+/**
+ * Gives a feed entry or idea the title its subject already has. A model rewords titles, and the id comes from the title,
+ * so without this a dismissed or finished idea would return under a new one.
+ */
+export function withKnownTitles(
+  candidates: readonly Candidate[],
+  items: readonly Pick<Candidate, "kind" | "title">[],
+): Candidate[] {
+  const known = new Set(items.map(itemId));
+  const titles = new Map<string, string>();
+  for (const item of items) if (!titles.has(subject(item))) titles.set(subject(item), item.title);
+  const taken = new Set<string>();
+  return candidates.flatMap((candidate) => {
+    const { kind } = candidate;
+    const free = (kind === "feed" || kind === "idea") && !known.has(itemId(candidate));
+    const title = (free && titles.get(subject(candidate))) || candidate.title;
+    const id = itemId({ kind, title });
+    if (taken.has(id)) return [];
+    taken.add(id);
+    if (free) titles.set(subject(candidate), title);
+    return [{ ...candidate, title }];
+  });
 }
 
 export const isItemId = (value: unknown): value is string =>
@@ -78,6 +117,38 @@ export const isItemId = (value: unknown): value is string =>
 
 export function sourceId(source: Pick<Source, "kind" | "id">) {
   return `${source.kind}:${source.id}`;
+}
+
+/** Whether any of these sources is a chat message the owner deleted or hid from Zorro. */
+export const restsOn = (sources: readonly Source[], removed: ReadonlySet<number>) =>
+  sources.some(({ kind, id }) => kind === "chat" && removed.has(Number(id)));
+
+/** The items, and their earlier versions, that rest on nothing the owner deleted or hid. Nothing stored changes. */
+export function withoutRemoved(items: readonly Item[], removed: ReadonlySet<number>): Item[] {
+  return items
+    .filter((item) => !restsOn(item.sources, removed))
+    .map((item) =>
+      item.previous?.some((old) => restsOn(old.sources, removed))
+        ? { ...item, previous: item.previous.filter((old) => !restsOn(old.sources, removed)) }
+        : item,
+    );
+}
+
+/**
+ * The ids of the entries a review may quote. The owner's messages count by the rules of long-term memory, so not those
+ * they took back. An answer of Zorro's can repeat what the owner said, so it only counts after a message that does. One
+ * whose message is not among the entries is left out too.
+ */
+export function quotable(entries: readonly EntryRecord[], removed: ReadonlySet<number>): Set<number> {
+  const there = entries.filter(({ id }) => !removed.has(id));
+  const said = new Set(toLearn(there).map(({ id }) => Number(id)));
+  const usable = new Set<number>();
+  let open = false;
+  for (const entry of entries) {
+    if (ownerMessage(entry)) open = said.has(entry.id);
+    if (open && !removed.has(entry.id)) usable.add(entry.id);
+  }
+  return usable;
 }
 
 export function chatEvidence(entry: EntryRecord, includeAssistant: boolean): Evidence | undefined {
@@ -112,18 +183,28 @@ export function readJson(answer: string): unknown {
   return JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ""));
 }
 
+/** The trimmed text, or nothing when it is no text or too long. */
+const short = (text: unknown, limit: number) => {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  return trimmed.length <= limit ? trimmed : "";
+};
+
+/** The end of an ISO day. Anything else, including a day that does not exist, is no deadline. */
+function deadline(value: unknown): number | undefined {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+  const end = Date.parse(`${value}T23:59:59.999Z`);
+  return Number.isNaN(end) || new Date(end).toISOString().slice(0, 10) !== value ? undefined : end;
+}
+
 /** Details are optional extras: a missing or malformed one is left out, and the idea itself stays. */
 function ideaDetail(value: Record<string, unknown>): IdeaDetail {
-  const short = (text: unknown, limit: number) => {
-    const trimmed = typeof text === "string" ? text.trim() : "";
-    return trimmed.length <= limit ? trimmed : "";
-  };
+  const until = deadline(value.deadline);
   const category = ideaCategories.find((known) => known === value.category) ?? "other";
   const includes = (Array.isArray(value.includes) ? (value.includes as unknown[]) : [])
     .map((entry) => short(entry, 160))
     .filter(Boolean)
     .slice(0, 6);
-  return { category, includes, how: short(value.how, 600) };
+  return { category, includes, how: short(value.how, 600), ...(until === undefined ? {} : { until }) };
 }
 
 export function parseCandidates(raw: unknown, allowed: readonly Kind[], evidence: readonly Evidence[]) {
@@ -145,7 +226,8 @@ export function parseCandidates(raw: unknown, allowed: readonly Kind[], evidence
     const title = value.title.trim();
     const text = value.text.trim();
     const idea = kind === "idea" ? ideaDetail(value) : undefined;
-    const written = [title, text, ...(idea ? [...idea.includes, idea.how] : [])].join("\n");
+    const reason = short(value.reason, 240);
+    const written = [title, text, reason, ...(idea ? [...idea.includes, idea.how] : [])].join("\n");
     if (!title || !text || title.length > 100 || text.length > 1200 || sensitive(written)) continue;
     const sources: Source[] = [];
     const seen = new Set<string>();
@@ -190,6 +272,7 @@ export function parseCandidates(raw: unknown, allowed: readonly Kind[], evidence
       kind,
       title,
       text,
+      ...(reason ? { reason } : {}),
       sources,
       ...(goalVersion === undefined ? {} : { goalVersion }),
       ...(idea ? { idea } : {}),

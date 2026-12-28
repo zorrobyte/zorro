@@ -1,6 +1,6 @@
 // Feed and Ideas for the desk: `await window.zorroStream(root, "feed" | "ideas")` fills `root`, or throws when the
-// entries cannot be loaded. Nothing here starts any work: the buttons that lead to the chat only prepare a message,
-// which the owner sends or discards.
+// entries cannot be loaded. Only "Start in chat" and the buttons that repeat it send anything. The other buttons that
+// lead to the chat prepare a message, which the owner sends or discards.
 (() => {
   const CSS = `
 .zstream{--zs-card:#1b1b1d;--zs-raised:#262629;--zs-line:#343438;--zs-fg:#ececee;--zs-dim:#a3a3ab;--zs-blue:#2563eb;--zs-link:#7fb0ff;color:var(--zs-fg)}
@@ -23,6 +23,10 @@
 .zstream .zs-filters{margin:0 0 16px}
 .zstream .zs-actions button,.zstream .zs-filters button{margin:0}
 .zstream .zs-source{margin:12px 0}
+.zstream .zs-run{margin-top:14px;padding-top:12px;border-top:1px solid var(--zs-line)}
+.zstream .zs-search{display:flex;flex-wrap:wrap;align-items:end;gap:8px;background:none;border:0;padding:0;margin:0 0 16px}
+.zstream .zs-search label{flex:1 1 200px}
+.zstream input{background:#111113;color:var(--zs-fg);border:1px solid var(--zs-line);border-radius:12px}
 .zstream .zs-notice:not(:empty){margin:0 0 14px;color:var(--zs-dim)}
 .zstream dialog{background:var(--zs-card);color:var(--zs-fg);border:1px solid var(--zs-line);border-radius:22px;padding:26px;width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 48px);overflow:auto;overflow-wrap:anywhere}
 .zstream dialog::backdrop{background:rgb(0 0 0/.65)}
@@ -103,6 +107,40 @@
       "Tell me what you would do first, and ask before you change or send anything.",
     ].join("\n\n");
 
+  /** An answer in the chat is Zorro's word. Only the owner can tell whether the work was really done. */
+  const progress = {
+    prepared: "Not sent to the chat yet.",
+    queued: "Sent. It waits in the chat until Zorro gets to it.",
+    working: "Zorro is working on it in the chat.",
+    answered: "Zorro has answered. That does not prove that anything was carried out, so check it in the chat.",
+    stopped: "Stopped before Zorro finished.",
+    failed: "Zorro could not finish this.",
+  };
+  const isActive = (run) => run?.state === "queued" || run?.state === "working";
+  const canStart = ({ run, expiresAt }) =>
+    !(expiresAt <= Date.now()) && (!run || ["prepared", "stopped", "failed"].includes(run.state));
+
+  async function check(item) {
+    const { run } = await api(`/intelligence/idea/run?id=${item.id}`);
+    if (run) item.run = run;
+  }
+  /** Sends an idea to the main chat. The server names the request, so doing this twice still makes one message. */
+  async function start(item) {
+    const { run } = await api("/intelligence/idea/start", { id: item.id });
+    item.run = run;
+    if (run.state !== "prepared") return;
+    let failure;
+    try {
+      await api("/send", { id: run.request, text: run.text });
+      item.run = { ...run, state: "queued" };
+    } catch (error) {
+      failure = error;
+    }
+    // Only the answer may have been lost, with the message safely in the chat.
+    await check(item).catch(() => {});
+    if (failure && item.run.state === "prepared") throw failure;
+  }
+
   function styles() {
     if (document.getElementById("zorro-stream-style")) return;
     node(document.head, "style", CSS).id = "zorro-stream-style";
@@ -175,7 +213,12 @@
     function provenance(parent, item, remove) {
       const block = node(parent, "details");
       const from = [...new Set(item.sources.map(({ label }) => label))].join(", ");
-      node(block, "summary", `Based on: ${from || "no recorded source"}`);
+      const summary = node(block, "summary", `Based on: ${from || "no recorded source"}`);
+      const newest = Math.max(0, ...item.sources.map(({ at }) => at ?? 0));
+      if (newest) {
+        node(summary, "span", " · ");
+        time(summary, newest);
+      }
       sources(block, item);
       if (item.previous.length) {
         const old = node(block, "details");
@@ -192,13 +235,14 @@
       });
     }
 
-    function brief(saved, nextReviewAt) {
+    function brief(saved, nextReviewAt, enabled) {
       const block = node(box, "details", undefined, "zs-brief");
       const summary = node(block, "summary");
-      const label = (value) => {
-        summary.textContent = value ? "Feed brief" : "Feed brief · not set";
+      let isSet = Boolean(saved);
+      const label = () => {
+        summary.textContent = `Feed brief${isSet ? "" : " · not set"}${enabled ? "" : " · feed is off"}`;
       };
-      label(saved);
+      label();
       const form = node(block, "form");
       const field = node(form, "label", "What should your feed cover?");
       const input = node(field, "textarea");
@@ -215,7 +259,8 @@
         try {
           const result = await api("/intelligence/brief", { text: input.value });
           input.value = result.brief?.text ?? "";
-          label(result.brief);
+          isSet = Boolean(result.brief);
+          label();
           tell(result.brief ? "Brief saved for future reviews." : "Brief cleared.");
         } catch (error) {
           tell(error.message);
@@ -223,9 +268,64 @@
           save.disabled = false;
         }
       };
+      const toggle = button(block, "", async () => {
+        ({ enabled } = await api("/intelligence/feed", { enabled: !enabled }));
+        show();
+        tell(enabled ? "The feed is on again." : "The feed is off. What is here stays, and nothing new is added.");
+      });
+      const show = () => {
+        toggle.textContent = enabled ? "Turn feed off" : "Turn feed on";
+        label();
+      };
+      show();
     }
 
-    function openIdea(item) {
+    /** Searches everything in the feed, also earlier versions of an entry. Without words, the whole feed is back. */
+    function search(show) {
+      const form = node(box, "form", undefined, "zs-search");
+      const input = node(node(form, "label", "Search earlier updates"), "input");
+      input.type = "search";
+      input.maxLength = 200;
+      node(form, "button", "Search").type = "submit";
+      let latest = 0;
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const turn = ++latest;
+        tell("");
+        try {
+          const words = input.value.trim();
+          const query = words ? `&q=${encodeURIComponent(words)}` : "";
+          const { items } = await api(`/intelligence/stream?tab=feed${query}`);
+          if (turn === latest) show(items, words !== "");
+        } catch (error) {
+          if (turn === latest) tell(error.message);
+        }
+      };
+    }
+
+    /** How far a started idea is, and what the owner can do about it. */
+    function follow(parent, item, act, retire) {
+      const { run } = item;
+      if (!run) return;
+      const block = node(parent, "div", undefined, "zs-run");
+      node(block, "p", progress[run.state] ?? "");
+      const actions = node(block, "div", undefined, "zs-actions");
+      if (canStart(item))
+        button(actions, run.state === "prepared" ? "Send to chat" : "Try again", () => act(() => start(item)));
+      if (isActive(run))
+        button(actions, "Stop", async () => {
+          if (!confirm("This stops everything Zorro is doing in the main chat. Stop it?")) return;
+          await act(async () => {
+            await api("/stop", { thread: "main" });
+            await check(item);
+          });
+        });
+      if (run.state === "answered") button(actions, "It worked, retire this idea", retire);
+      if (run.state !== "prepared")
+        node(actions, "a", "Open chat").href = run.message ? `/#thread/main/message/${run.message}` : "/";
+    }
+
+    function openIdea(item, act) {
       const dialog = node(box, "dialog");
       dialog.setAttribute("aria-label", item.title);
       node(dialog, "small", categoryName(item.category));
@@ -241,20 +341,30 @@
       node(
         dialog,
         "p",
-        "Looking at an idea starts nothing. “Use this idea” puts a message in your chat box, and you decide whether to send it.",
+        "Looking at an idea starts nothing. “Start in chat” sends it to Zorro right away. “Use this idea” puts a message in your chat box, and you decide whether to send it.",
       );
+      if (item.reason) {
+        node(dialog, "h3", "Why you see this");
+        node(dialog, "p", item.reason);
+      }
       node(dialog, "h3", "Where it comes from");
       sources(dialog, item);
       const actions = node(dialog, "div", undefined, "zs-actions");
-      button(
-        actions,
-        "Use this idea",
-        () => {
-          dialog.close();
-          return draft(ideaText(item));
-        },
-        "main",
-      );
+      if (canStart(item))
+        button(
+          actions,
+          "Start in chat",
+          () => {
+            // Closed first, since a problem is told on the page behind it.
+            dialog.close();
+            return act(() => start(item));
+          },
+          "main",
+        );
+      button(actions, "Use this idea", () => {
+        dialog.close();
+        return draft(ideaText(item));
+      });
       button(actions, "Close", () => dialog.close());
       dialog.onclick = (event) => {
         if (event.target === dialog) dialog.close();
@@ -263,26 +373,37 @@
       dialog.showModal();
     }
 
-    function empty(parent) {
+    function empty(parent, found) {
       const block = node(parent, "article");
-      node(block, "h2", "Nothing here yet");
-      node(block, "p", "New entries appear after Zorro has enough information to complete a review.");
+      node(block, "h2", found ? "Nothing found" : "Nothing here yet");
+      node(
+        block,
+        "p",
+        found
+          ? "No update has all of these words."
+          : "New entries appear after Zorro has enough information to complete a review.",
+      );
     }
 
-    function entries(items) {
+    let body;
+    /** Lists these entries in place of the ones before. `found` says that they are search results. */
+    function entries(items, found = false) {
+      body?.remove();
+      body = node(box, "div");
       const slots = new Map();
+      const watched = new Set();
       let selected;
       let filters;
       let chips = [];
       const mark = () => {
         for (const { key, chip } of chips) chip.setAttribute("aria-pressed", String(key === selected));
       };
-      const list = node(box, "div", undefined, tab === "ideas" ? "zs-list zs-ideas" : "zs-list");
+      const list = node(body, "div", undefined, tab === "ideas" ? "zs-list zs-ideas" : "zs-list");
       const refresh = () => {
         if (!slots.size) {
           filters?.remove();
           list.replaceChildren();
-          empty(list);
+          empty(list, found);
           return;
         }
         // The last entry of the chosen category may just have been removed.
@@ -301,31 +422,71 @@
         document.querySelector("h1")?.focus();
       };
 
+      /** Puts a line with an undo button in the place of an entry. */
+      function fold(el, item, text, undo) {
+        item.folded = true;
+        el.replaceChildren();
+        const gone = node(el, "article");
+        node(gone, "small", text);
+        button(gone, "Undo", async () => {
+          await undo();
+          fill(el, item).focus();
+        }).focus();
+      }
+
+      /** Looks again every few seconds while Zorro has a started idea, for as long as this list is on the page. */
+      function watch(el, item) {
+        if (!isActive(item.run) || watched.has(item.id)) return;
+        watched.add(item.id);
+        setTimeout(async () => {
+          watched.delete(item.id);
+          if (!list.isConnected || !slots.has(item.id)) return;
+          const { state } = item.run;
+          await check(item).catch(() => {});
+          if (item.run.state !== state && !item.folded) fill(el, item);
+          else watch(el, item);
+        }, 3000);
+      }
+
       /** Shows an entry in its place in the list and returns its main button. */
       function fill(el, item) {
+        item.folded = false;
         el.replaceChildren();
         const card = node(el, "article");
-        const meta = node(card, "small", `${tab === "ideas" ? categoryName(item.category) : kinds[item.kind]} · `);
+        const kind = tab === "ideas" ? categoryName(item.category) : kinds[item.kind];
+        const meta = node(card, "small", `${item.unread ? "New · " : ""}${kind} · `);
         time(meta, item.at);
         node(card, "h2", item.title);
         node(card, "p", item.text);
+        if (item.reason) node(card, "p", `Why you see this: ${item.reason}`);
+        if (item.expiresAt)
+          node(card, "small", `Offered until ${new Date(item.expiresAt).toLocaleDateString()}`);
         const actions = node(card, "div", undefined, "zs-actions");
+        /** Does something about a started idea and shows how far it is then, also when that failed. */
+        const act = async (work) => {
+          try {
+            await work();
+          } finally {
+            fill(el, item).focus();
+          }
+        };
         const main =
           tab === "ideas"
-            ? button(actions, "View idea", () => openIdea(item), "main")
+            ? button(actions, "View idea", () => openIdea(item, act), "main")
             : button(actions, "Discuss in chat", () => draft(discussText(item)), "main");
         heart(actions, item);
+        const setDismissed = (dismissed) => api("/intelligence/dismiss", { id: item.id, dismissed });
         button(actions, "Dismiss", async () => {
-          await api("/intelligence/dismiss", { id: item.id, dismissed: true });
-          el.replaceChildren();
-          const gone = node(el, "article");
-          node(gone, "small", `Dismissed “${item.title}”`);
-          button(gone, "Undo", async () => {
-            await api("/intelligence/dismiss", { id: item.id, dismissed: false });
-            fill(el, item).focus();
-          }).focus();
+          await setDismissed(true);
+          fold(el, item, `Dismissed “${item.title}”`, () => setDismissed(false));
+        });
+        const setCompleted = (completed) => api("/intelligence/idea/complete", { id: item.id, completed });
+        follow(card, item, act, async () => {
+          await setCompleted(true);
+          fold(el, item, `Retired “${item.title}”`, () => setCompleted(false));
         });
         provenance(card, item, remove);
+        watch(el, item);
         return main;
       }
 
@@ -337,7 +498,7 @@
 
       const used = Object.keys(categories).filter((key) => items.some((item) => item.category === key));
       if (tab === "ideas" && used.length > 1) {
-        filters = node(box, "div", undefined, "zs-filters");
+        filters = node(body, "div", undefined, "zs-filters");
         filters.setAttribute("role", "group");
         filters.setAttribute("aria-label", "Categories");
         list.before(filters);
@@ -353,15 +514,25 @@
       refresh();
     }
 
-    return { brief, entries };
+    return { brief, search, entries };
+  }
+
+  /** Tells the server how far the owner has seen a tab, so that nothing counts as new again on another device. */
+  function markSeen(tab, items) {
+    const fresh = items.filter(({ unread }) => unread).map(({ at }) => at);
+    if (fresh.length) api("/intelligence/seen", { tab, through: Math.max(...fresh) }).catch(() => {});
   }
 
   window.zorroStream = async (root, tab) => {
     if (tab !== "feed" && tab !== "ideas") throw Error("Unknown tab.");
-    const { items, brief, nextReviewAt } = await api(`/intelligence/stream?tab=${tab}`);
+    const { items, brief, nextReviewAt, enabled = true } = await api(`/intelligence/stream?tab=${tab}`);
     styles();
     const page = view(root, tab);
-    if (tab === "feed") page.brief(brief, nextReviewAt);
+    if (tab === "feed") {
+      page.brief(brief, nextReviewAt, enabled);
+      page.search(page.entries);
+    }
     page.entries(items);
+    markSeen(tab, items);
   };
 })();

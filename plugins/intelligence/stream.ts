@@ -7,24 +7,33 @@ import type { PluginParts, Zorro } from "../../src/plugin.ts";
 import { readJson, sendJson } from "../actions/json.ts";
 import { hasSecret } from "../memory/screen.ts";
 import { type IdeaDetail, type Item, isItemId, type Kind, type Source } from "./evidence.ts";
+import type { RunView } from "./ideas.ts";
 
 export type Mark = { heartedAt?: number; dismissedAt?: number };
 type Marks = Readonly<Record<string, Mark>>;
 type Brief = { text: string; updatedAt: number };
-
-export const Stream = defineDoc<{ brief?: Brief; marks: Record<string, Mark> }>({
-  kind: "zorro.stream",
-  version: 1,
-  scope: "session",
-  initial: () => ({ marks: {} }),
-  checkpointWhen: () => true,
-});
 
 const tabs = {
   feed: ["feed", "briefing"],
   ideas: ["idea"],
 } as const satisfies Record<string, readonly Kind[]>;
 type Tab = keyof typeof tabs;
+const isTab = (value: unknown): value is Tab => typeof value === "string" && Object.hasOwn(tabs, value);
+
+export const Stream = defineDoc<{
+  brief?: Brief;
+  marks: Record<string, Mark>;
+  /** When the owner turned the feed off. It is on without this. */
+  feedOffAt?: number;
+  /** The time of the newest entry the owner has seen in each tab, on any device. */
+  seen?: { [T in Tab]?: number };
+}>({
+  kind: "zorro.stream",
+  version: 1,
+  scope: "session",
+  initial: () => ({ marks: {} }),
+  checkpointWhen: () => true,
+});
 
 const shown: readonly Kind[] = Object.values(tabs).flat();
 const isShown = (item: Pick<Item, "kind">) => shown.includes(item.kind);
@@ -60,12 +69,16 @@ type EntryView = {
   title: string;
   text: string;
   at: number;
+  /** Why the owner gets to see this, in the reviewer's words. */
+  reason?: string;
   hearted: boolean;
+  unread: boolean;
   sources: SourceView[];
   previous: { text: string; at: number }[];
 };
 export type FeedEntry = EntryView & { kind: "feed" | "briefing" };
-export type IdeaEntry = EntryView & { kind: "idea" } & IdeaDetail;
+type Offer = Omit<IdeaDetail, "until"> & { expiresAt?: number; run?: RunView };
+export type IdeaEntry = EntryView & { kind: "idea" } & Offer;
 
 function sourceView({ kind, id, speaker, url, quote, at }: Source): SourceView {
   const place = (): Pick<SourceView, "label" | "href"> => {
@@ -81,32 +94,45 @@ function sourceView({ kind, id, speaker, url, quote, at }: Source): SourceView {
   return { ...place(), quote, ...(at === undefined ? {} : { at }) };
 }
 
-export function entryView(item: Item, marks: Marks): FeedEntry | IdeaEntry | undefined {
-  const { id, kind, title, text, at } = item;
+export function entryView(item: Item, marks: Marks, seen = 0): FeedEntry | IdeaEntry | undefined {
+  const { id, kind, title, text, at, reason } = item;
   const entry: EntryView = {
     id,
     title,
     text,
     at,
+    ...(reason ? { reason } : {}),
     hearted: marks[id]?.heartedAt !== undefined,
+    unread: at > seen,
     sources: item.sources.map(sourceView),
     previous: (item.previous ?? []).map((old) => ({ text: old.text, at: old.at })),
   };
   if (kind === "idea") {
-    const detail: IdeaDetail = item.idea ?? { category: "other", includes: [], how: "" };
-    return { ...entry, kind, ...detail };
+    const { category, includes, how } = item.idea ?? { category: "other" as const, includes: [], how: "" };
+    return { ...entry, kind, category, includes, how };
   }
   return kind === "feed" || kind === "briefing" ? { ...entry, kind } : undefined;
+}
+
+/** Whether an entry has every word, also in its earlier versions and in what it quotes. */
+function mentions({ title, text, reason, sources, previous = [] }: Item, words: readonly string[]) {
+  const quotes = sources.map(({ quote }) => quote);
+  const earlier = previous.map((old) => old.text);
+  const all = [title, text, reason ?? "", ...quotes, ...earlier].join("\n").toLowerCase();
+  return words.every((word) => all.includes(word));
 }
 
 type LibraryAccess = {
   /** Current entries the owner has not dismissed, newest first. */
   list(): Promise<{ items: readonly Item[]; nextReviewAt?: number }>;
   find(tx: Tx, id: string): Promise<Pick<Item, "kind"> | undefined>;
+  /** What the ideas among these entries add to their view. */
+  progress(items: readonly Item[]): Promise<Record<string, Pick<IdeaEntry, "expiresAt" | "run">>>;
 };
 
 const BRIEF_LIMIT = 2000;
-const refuse = (error: string, status = 400) => sendJson({ error }, status);
+const QUERY_LIMIT = 200;
+export const refuse = (error: string, status = 400) => sendJson({ error }, status);
 
 export function streamRoutes(zorro: Zorro, library: LibraryAccess): NonNullable<PluginParts["routes"]> {
   /** Sets or clears one opinion on an entry. The body is `{id, [field]: boolean}`. */
@@ -132,20 +158,60 @@ export function streamRoutes(zorro: Zorro, library: LibraryAccess): NonNullable<
 
   return {
     "GET /intelligence/stream": async (request) => {
-      const tab = new URL(request.url).searchParams.get("tab") ?? "feed";
-      if (!Object.hasOwn(tabs, tab)) return refuse("Unknown tab.");
-      const kinds: readonly Kind[] = tabs[tab as Tab];
+      const query = new URL(request.url).searchParams;
+      const tab = query.get("tab") ?? "feed";
+      if (!isTab(tab)) return refuse("Unknown tab.");
+      const search = query.get("q") ?? "";
+      if (search.length > QUERY_LIMIT) return refuse("Search for fewer words.");
+      const words = search.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+      if (search.trim() && !words.length) return refuse("Search for a word or a number.");
+      const kinds: readonly Kind[] = tabs[tab];
       const [{ items, nextReviewAt }, state] = await Promise.all([
         library.list(),
         zorro.harness.snapshot(Stream, zorro.ctx),
       ]);
+      // Goal studies go on for the rest of Zorro while the feed is off, but add nothing to it.
+      const last = tab === "feed" ? (state?.feedOffAt ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY;
+      const chosen = items.filter(
+        (item) => kinds.includes(item.kind) && item.at <= last && mentions(item, words),
+      );
+      const progress = await library.progress(chosen);
       return sendJson({
-        items: items
-          .filter((item) => kinds.includes(item.kind))
-          .flatMap((item) => entryView(item, state?.marks ?? {}) ?? []),
+        items: chosen.flatMap((item) => {
+          const entry = entryView(item, state?.marks ?? {}, state?.seen?.[tab]);
+          return entry ? [{ ...entry, ...progress[item.id] }] : [];
+        }),
         brief: state?.brief ?? null,
+        enabled: state?.feedOffAt === undefined,
         nextReviewAt: nextReviewAt ?? null,
       });
+    },
+    /** Turning the feed off keeps what is there and stops new entries, also from a review under way. */
+    "POST /intelligence/feed": async (request) => {
+      const enabled = (await readJson(request, 1000))?.enabled;
+      if (typeof enabled !== "boolean") return refuse("Invalid request.");
+      await zorro.harness.commit(async (tx) => {
+        const state = await tx.doc(Stream);
+        if (enabled) delete state.feedOffAt;
+        else state.feedOffAt ??= Date.now();
+      }, zorro.ctx);
+      return sendJson({ enabled });
+    },
+    /** Marks a tab as seen through the time of one of its entries. An older time changes nothing. */
+    "POST /intelligence/seen": async (request) => {
+      const body = await readJson(request, 1000);
+      const tab = body?.tab;
+      const through = body?.through;
+      if (!isTab(tab) || typeof through !== "number" || !Number.isSafeInteger(through) || through < 0)
+        return refuse("Invalid request.");
+      const seen = await zorro.harness.commit(async (tx) => {
+        const state = await tx.doc(Stream);
+        state.seen ??= {};
+        const newest = Math.max(state.seen[tab] ?? 0, Math.min(through, Date.now()));
+        state.seen[tab] = newest;
+        return newest;
+      }, zorro.ctx);
+      return sendJson({ tab, through: seen });
     },
     "POST /intelligence/heart": marking("hearted"),
     "POST /intelligence/dismiss": marking("dismissed"),

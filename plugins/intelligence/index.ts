@@ -1,6 +1,7 @@
 /**
  * Private, evidence-checked background workflows. Their only output is the intelligence library, which holds reviews
- * and goal studies. Facts about the owner are Hindsight's alone (plugins/memory), also when that plugin is off.
+ * and goal studies. Facts about the owner are in the Markdown files of plugins/memory alone, also when that plugin is
+ * off. A review may look some up, but keeps none.
  */
 
 import type { Context } from "@earendil-works/chord/context";
@@ -18,7 +19,9 @@ import {
 import { obj, str } from "@earendil-works/pi-schema";
 import { CronExpressionParser } from "cron-parser";
 import { type Plugin, say } from "../../src/plugin.ts";
+import { Marks, marksView } from "../chat/threads.ts";
 import { type Goal, Goals } from "../goals/index.ts";
+import { removedFrom } from "../memory/learn.ts";
 import { sensitive } from "../memory/screen.ts";
 import { readWatchPage, watchUrl } from "../watches/read.ts";
 import {
@@ -33,9 +36,14 @@ import {
   type Kind,
   kinds,
   parseCandidates,
+  quotable,
   readJson,
+  restsOn,
   sourceId,
+  withKnownTitles,
+  withoutRemoved,
 } from "./evidence.ts";
+import { createIdeas, expiresAt, isOffered, type Run, Runs } from "./ideas.ts";
 import { isDismissed, opinions, Stream, streamRoutes } from "./stream.ts";
 
 declare module "../../src/plugin.ts" {
@@ -97,12 +105,18 @@ type Checkpoint =
 type Runtime = TaskRuntime<Lane | RetiredLane, Checkpoint, null, object>;
 
 const guidance: Record<Lane, string> = {
-  nightly: `Leave out facts about the owner, people, relationships and preferences for their own sake, because long-term memory keeps those. Propose a reflection only for specific owner feedback or a demonstrable conversation pattern, with a practical alignment adjustment. Propose a skill only for a reusable workflow whose successful steps are evidenced by at least two distinct chat entries. Include the actual repeatable steps. A feed item is a useful dated digest of evidenced activity. An idea is a concrete optional suggestion grounded in an expressed need. Label suggestions as such and skip generic ideas. An idea also has a category (one of ${ideaCategories.join(", ")}), includes (up to six short strings naming what the owner would get) and how (one or two sentences on how Zorro would help if asked). These describe an offer and must not claim that anything was done or set up.`,
+  nightly: `Leave out facts about the owner, people, relationships and preferences for their own sake, because long-term memory keeps those. Propose a reflection only for specific owner feedback or a demonstrable conversation pattern, with a practical alignment adjustment. Propose a skill only for a reusable workflow whose successful steps are evidenced by at least two distinct chat entries. Include the actual repeatable steps. A feed item is a useful dated digest of evidenced activity. An idea is a concrete optional suggestion grounded in an expressed need. Label suggestions as such and skip generic ideas. An idea also has a category (one of ${ideaCategories.join(", ")}), includes (up to six short strings naming what the owner would get) and how (one or two sentences on how Zorro would help if asked). These describe an offer and must not claim that anything was done or set up. When the evidence itself gives a last day after which an idea is pointless, add deadline (YYYY-MM-DD). today is the current date.`,
   study: `Return one briefing for each changed active goal only where you see a grounded opportunity. Use the goal title exactly and cite the goal. Include an actionable next step, open questions, or a plan based on the known goal. Label suggestions and uncertainty. Public reference sources may be present. Cite a public source when reporting a finding from it. Otherwise draw only on the goal. Never claim to have found anything absent from these sources.`,
 };
 
 /** Goes with the owner's brief and opinions. They steer what is picked, and nothing may be concluded from them. */
 const taste = `The input also holds what the owner wants to see. brief is their own description of the feed: use it to choose and phrase feed entries. opinions lists entries they liked or dismissed: prefer subjects and categories like the liked ones, avoid repeating dismissed ones, and still try another category now and then. Neither is evidence, so never cite them or draw facts from them.`;
+
+/** Goes with what long-term memory has on the subject. It is not evidence, so that no copy of a fact is kept here. */
+const remembered = `known holds facts from the owner's long-term memory, each with where it is written down. Use them only to judge what is relevant, and to leave out what the owner already has or does not want. They are not evidence: never cite them or restate one in an entry.`;
+
+/** Entries of each kind a review is told about, so that it does not propose them again. */
+const MAX_EXISTING = 8;
 
 function duration(value: unknown, minutes: number, option: string) {
   const ms = Math.ceil(Number(value ?? minutes) * 60_000);
@@ -146,6 +160,22 @@ function goalVersions(goals: readonly Evidence[]) {
 
 /** False for the dormant items of the retired lane. */
 const isLive = (item: Item) => kinds.includes(item.kind);
+
+/**
+ * The same idea, found again in newer messages, is offered for longer. It keeps its older sources as well, and a deadline
+ * still to come that the newer messages do not mention.
+ */
+function refresh(item: Item, { sources, reason, idea }: Candidate, now: number) {
+  const cited = new Set(sources.map(sourceId));
+  const older = item.sources.filter((source) => !cited.has(sourceId(source)));
+  item.at = now;
+  item.source = sources[0]!;
+  item.sources = [...sources, ...older].slice(0, 8);
+  if (reason) item.reason = reason;
+  if (!idea) return;
+  const until = idea.until ?? item.idea?.until;
+  item.idea = until !== undefined && until > now ? { ...idea, until } : idea;
+}
 
 function currentItems(items: readonly Item[], goals: readonly Evidence[]) {
   const versions = goalVersions(goals);
@@ -228,13 +258,21 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
     const retire = (runtime: Runtime, ctx: Context) =>
       runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result: null } }), ctx);
 
-    function finish(
+    /** What long-term memory has on the newest messages and the brief. A review goes on without it. */
+    const recall = async (said: readonly string[], brief = "") => {
+      const newest = said.slice(-4).reverse();
+      const query = [...newest.map((text) => text.slice(0, 300)), brief].join("\n").trim();
+      return (await zorro.services.recall?.(query).catch(() => "")) ?? "";
+    };
+
+    async function finish(
       runtime: Runtime,
       ctx: Context,
       lane: Lane,
       batch: Batch,
       accepted: readonly Candidate[] = [],
     ) {
+      const removed = accepted.length ? await removedFrom(zorro, zorro.main.id) : new Set<number>();
       return runtime.commit(async (tx) => {
         const state = await tx.doc(Library);
         const progress = state.progress[lane];
@@ -243,11 +281,15 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
           lane === "study"
             ? goalVersions(goalSources(Object.values((await tx.doc(Goals)).goals)))
             : undefined;
+        // The owner may have turned the feed off while the review ran.
+        const { feedOffAt } = await tx.doc(Stream);
         if (state.revision === batch.revision) {
           for (const candidate of accepted) {
             const id = itemId(candidate);
+            if (candidate.kind === "feed" && feedOffAt !== undefined) continue;
             if (
               state.forgottenItems[id] ||
+              restsOn(candidate.sources, removed) ||
               candidate.sources.some((source) => state.excludedSources[sourceId(source)])
             )
               continue;
@@ -257,8 +299,19 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
               )
             )
               continue;
-            const previous = state.items[id];
-            if (previous?.text === candidate.text && previous.goalVersion === candidate.goalVersion) continue;
+            // One that rests on a removed message is not shown, so the new one takes its place without its history.
+            const stored = state.items[id];
+            const previous = stored && !restsOn(stored.sources, removed) ? stored : undefined;
+            if (previous?.text === candidate.text) {
+              if (candidate.kind === "idea") refresh(previous, candidate, now);
+              else if (candidate.goalVersion && candidate.goalVersion !== previous.goalVersion) {
+                // The same words fit the changed goal. That is nothing new to see, so a dismissal still holds.
+                previous.goalVersion = candidate.goalVersion;
+                previous.source = candidate.sources[0]!;
+                previous.sources = candidate.sources;
+              }
+              continue;
+            }
             const revisions = previous
               ? [
                   { text: previous.text, at: previous.at, sources: previous.sources },
@@ -324,6 +377,7 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
               return runtime.sleepUntil(progress.nextAt, taskState.checkpoint, ctx);
             const batch: Batch = { revision: state.revision };
             let evidence: Evidence[] = [];
+            const removed = await removedFrom(zorro, zorro.main.id);
             const goals = lane === "study" ? await goalEvidence(runtime, ctx) : [];
             if (lane === "study") {
               const studied = await Promise.all(
@@ -376,6 +430,7 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
                 if (version !== old && !state.excludedSources[sourceId(goal)]) evidence.push(goal, ...pages);
               }
             } else {
+              // Only the main chat, which this task belongs to. Side threads never reach the feed.
               const page = await runtime.entries(
                 {
                   order: "ascending",
@@ -385,9 +440,11 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
                 undefined,
                 ctx,
               );
+              const usable = quotable(page.items, removed);
               for (const [index, entry] of page.items.entries()) {
                 if (entry.id === progress.cursor) continue;
                 batch.cursor = entry.id;
+                if (!usable.has(entry.id)) continue;
                 const claim = chatEvidence(entry, lane === "nightly");
                 if (claim && !state.excludedSources[sourceId(claim)]) evidence.push(claim);
                 if (evidence.length === 24) {
@@ -401,32 +458,57 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
             if (!evidence.length) return finish(runtime, ctx, lane, batch);
             // Read when a review starts, so a new brief only ever changes later reviews.
             const stream = lane === "nightly" ? await runtime.snapshot(Stream, ctx) : undefined;
+            const runs: Readonly<Record<string, Run>> = (await runtime.snapshot(Runs, ctx))?.runs ?? {};
+            const now = runtime.now();
+            const allowed = (lanes[lane] as readonly Kind[]).filter(
+              (kind) => kind !== "feed" || stream?.feedOffAt === undefined,
+            );
             const marks = stream?.marks ?? {};
-            const liking = opinions(state.items, marks);
+            const held = withoutRemoved(Object.values(state.items), removed);
+            const liking = opinions(Object.fromEntries(held.map((item) => [item.id, item])), marks);
             const wishes = {
               ...(stream?.brief ? { brief: stream.brief.text } : {}),
               ...(liking.length ? { opinions: liking } : {}),
             };
-            const existing = currentItems(Object.values(state.items), goals)
-              .filter((item) => (lanes[lane] as readonly Kind[]).includes(item.kind))
-              .slice(0, 16)
+            const said = evidence.filter(({ speaker }) => speaker === "owner").map(({ text }) => text);
+            const known = lane === "nightly" ? await recall(said, stream?.brief?.text) : "";
+            const current = currentItems(held, goals).filter(
+              (item) =>
+                !isDismissed(item, marks) && (item.kind !== "idea" || isOffered(item, runs[item.id], now)),
+            );
+            // A limit for each kind, so that a full feed does not hide the ideas already offered.
+            const existing = allowed
+              .flatMap((kind) => current.filter((item) => item.kind === kind).slice(0, MAX_EXISTING))
               .map(({ kind, title, text }) => ({ kind, title, text: text.slice(0, 400) }));
+            const asides = [...(Object.keys(wishes).length ? [taste] : []), ...(known ? [remembered] : [])];
             const result = await generate(
               runtime,
               ctx,
-              `Draft evidence-based entries. ${guidance[lane]}${Object.keys(wishes).length ? ` ${taste}` : ""} Return an array of {kind,title,text,sources:[{ref,quote}]}. Cite exact contiguous quotes with their evidence ref. Give each distinct subject a stable title. If nothing qualifies, return [].`,
+              `Draft evidence-based entries. ${[guidance[lane], ...asides].join(" ")} Return an array of {kind,title,text,reason,sources:[{ref,quote}]}, with only the allowed kinds. reason tells the owner in one short sentence why they get to see the entry, and rests on the cited sources alone. Cite exact contiguous quotes with their evidence ref. Give each distinct subject a stable title. If nothing qualifies, return [].`,
               {
-                allowed: lanes[lane],
+                allowed,
+                // The owner's day, as YYYY-MM-DD. At night it is often not yet, or no longer, the day in UTC.
+                today: new Date(now).toLocaleDateString("sv-SE", { timeZone: zorro.config.timezone }),
                 existing,
                 ...wishes,
+                ...(known ? { known } : {}),
                 evidence: evidence.map((entry) => ({ ...entry, ref: sourceId(entry) })),
               },
             );
-            const candidates = parseCandidates(result, lanes[lane], evidence).filter((candidate) => {
+            const proposed = withKnownTitles(
+              parseCandidates(result, allowed, evidence),
+              Object.values(state.items),
+            );
+            const candidates = proposed.filter((candidate) => {
               const id = itemId(candidate);
+              // An idea that worked is retired, and one whose deadline has passed is of no use.
+              const over =
+                candidate.kind === "idea" &&
+                (runs[id]?.completedAt !== undefined || expiresAt({ at: now, idea: candidate.idea }) <= now);
               return (
+                !over &&
                 !state.forgottenItems[id] &&
-                !isDismissed({ id, kind: candidate.kind, at: runtime.now() }, marks)
+                !isDismissed({ id, kind: candidate.kind, at: now }, marks)
               );
             });
             const cited = new Set(candidates.flatMap((candidate) => candidate.sources.map(sourceId)));
@@ -452,13 +534,25 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
             const state = await runtime.snapshot(Library, ctx);
             if (state?.revision !== batch.revision) return finish(runtime, ctx, lane, batch);
             const goals = lane === "study" ? await goalEvidence(runtime, ctx) : [];
+            // Read again: the owner may have removed a message since it was quoted.
+            const removed = await removedFrom(zorro, zorro.main.id);
+            // They may also have turned the feed off or dismissed an idea, which then needs no second request.
+            const stream = await runtime.snapshot(Stream, ctx);
+            const wanted = candidates.filter(
+              (candidate) =>
+                (candidate.kind !== "feed" || stream?.feedOffAt === undefined) &&
+                !isDismissed(
+                  { id: itemId(candidate), kind: candidate.kind, at: runtime.now() },
+                  stream?.marks ?? {},
+                ),
+            );
             const evidence = new Map<string, Evidence>(
               (checkpoint.references ?? []).map((source) => [sourceId(source), source]),
             );
-            for (const { sources } of candidates) {
+            for (const { sources } of wanted) {
               for (const source of sources) {
                 const key = sourceId(source);
-                if (evidence.has(key)) continue;
+                if (evidence.has(key) || (source.kind === "chat" && removed.has(Number(source.id)))) continue;
                 const entry =
                   source.kind === "chat" ? await runtime.entry(Number(source.id) as EntryId, ctx) : undefined;
                 const original = entry
@@ -467,7 +561,7 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
                 if (original) evidence.set(key, original);
               }
             }
-            const available = candidates.filter((candidate) =>
+            const available = wanted.filter((candidate) =>
               candidate.sources.every((source) => {
                 const original = evidence.get(sourceId(source));
                 return (
@@ -477,15 +571,18 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
               }),
             );
             if (!available.length) return finish(runtime, ctx, lane, batch);
+            const earlier = new Map(
+              withoutRemoved(Object.values(state.items), removed).map(({ id, text }) => [id, text]),
+            );
             const decision = await generate(
               runtime,
               ctx,
-              `Independently check each proposal against its source. ${guidance[lane]} Reject secrets, duplicated or unsupported claims, speculative intentions, mismatched quotes, and any suggestion represented as fact. A workflow needs evidence of successful use. A correction needs direct newer evidence. Return only an array of integer indexes that pass every check, or [].`,
+              `Independently check each proposal against its source. ${guidance[lane]} Reject secrets, duplicated or unsupported claims, speculative intentions, mismatched quotes, a reason or deadline the sources do not support, and any suggestion represented as fact. idea.until is a deadline in milliseconds. A workflow needs evidence of successful use. A correction needs direct newer evidence. Return only an array of integer indexes that pass every check, or [].`,
               {
                 candidates: available.map((candidate, index) => ({
                   ...candidate,
                   index,
-                  previous: state.items[itemId(candidate)]?.text,
+                  previous: earlier.get(itemId(candidate)),
                 })),
                 evidence: [...evidence.values()].map((entry) => ({ ...entry, ref: sourceId(entry) })),
               },
@@ -511,16 +608,27 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
     });
 
     const list = async () => {
-      const [state, stream, goals] = await Promise.all([
+      const [state, stream, started, goals, removed] = await Promise.all([
         zorro.harness.snapshot(Library, zorro.ctx),
         zorro.harness.snapshot(Stream, zorro.ctx),
+        zorro.harness.snapshot(Runs, zorro.ctx),
         goalEvidence(zorro.harness, zorro.ctx),
+        removedFrom(zorro, zorro.main.id),
       ]);
-      const items = currentItems(Object.values(state?.items ?? {}), goals).filter(
-        (item) => !isDismissed(item, stream?.marks ?? {}),
+      const now = Date.now();
+      const items = currentItems(withoutRemoved(Object.values(state?.items ?? {}), removed), goals).filter(
+        (item) =>
+          !isDismissed(item, stream?.marks ?? {}) &&
+          (item.kind !== "idea" || isOffered(item, started?.runs[item.id], now)),
       );
       return { items, progress: state?.progress };
     };
+
+    const ideas = createIdeas(zorro, async (tx, id) => {
+      const item = (await tx.doc(Library)).items[id];
+      const { deleted, hidden } = marksView(await tx.doc(Marks, zorro.main.id));
+      return item && !restsOn(item.sources, new Set([...deleted, ...hidden].map(Number))) ? item : undefined;
+    });
 
     const summary = (items: readonly Item[]) =>
       items.slice(0, 16).map(({ id, kind, title, text }) => ({ id, kind, title, text: text.slice(0, 420) }));
@@ -537,9 +645,13 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
         sections: [
           section("intelligence", async ({ read, conversationId }, ctx) => {
             if (conversationId !== zorro.main.id) return undefined;
-            const [state, goals] = await Promise.all([read.snapshot(Library, ctx), goalEvidence(read, ctx)]);
+            const [state, goals, removed] = await Promise.all([
+              read.snapshot(Library, ctx),
+              goalEvidence(read, ctx),
+              removedFrom(zorro, conversationId),
+            ]);
             const items = summary(
-              currentItems(Object.values(state?.items ?? {}), goals).filter(
+              currentItems(withoutRemoved(Object.values(state?.items ?? {}), removed), goals).filter(
                 (item) => item.kind === "reflection" || item.kind === "skill",
               ),
             );
@@ -584,7 +696,19 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
             return { items, ...(nextReviewAt === undefined ? {} : { nextReviewAt }) };
           },
           find: async (tx, id) => (await tx.doc(Library)).items[id],
+          progress: async (items) => {
+            const offered = items.filter((item) => item.kind === "idea");
+            if (!offered.length) return {};
+            const runs = await ideas.views(offered.map(({ id }) => id));
+            return Object.fromEntries(
+              offered.map((item) => {
+                const run = runs[item.id];
+                return [item.id, { expiresAt: expiresAt(item), ...(run ? { run } : {}) }];
+              }),
+            );
+          },
         }),
+        ...ideas.routes,
         "GET /intelligence": async () => {
           const { items, progress } = await list();
           return Response.json(
@@ -623,10 +747,12 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
               .filter((value) => value.id === key || sources(value).some((source) => excludes.has(source)))
               .map((value) => value.id);
             const { marks } = await tx.doc(Stream);
+            const { runs } = await tx.doc(Runs);
             for (const id of ids) {
               state.forgottenItems[id] = true;
               delete state.items[id];
               delete marks[id];
+              delete runs[id];
             }
             state.revision++;
             return ids;
