@@ -1,15 +1,15 @@
 /**
  * The shortcuts of keys.js: which key does what and when it is left alone, on a page of stand-ins, and the same on the
- * real chat and desk in the installed Chrome. Without macOS, Google Chrome or playwright-core the latter are skipped.
+ * real chat and desk in the installed Chrome. The latter are skipped where chrome.ts says so.
  */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { clientRoutes } from "../app/assets.ts";
+import { browserTests } from "./chrome.ts";
 
 const PUBLIC = join(import.meta.dirname, "../app/public");
 const read = (file: string) => readFileSync(join(PUBLIC, file), "utf8");
@@ -397,18 +397,10 @@ test("a frame gets no shortcuts, and a page that loads the file twice gets them 
 
 // ---- The real pages ----
 
-const playwright = await import("playwright-core").catch(() => undefined);
-const program = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const chrome = [join("/", program), join(homedir(), program)].find((path) => existsSync(path));
-const skip =
-  process.platform !== "darwin"
-    ? "needs macOS"
-    : !chrome
-      ? "Google Chrome is not installed"
-      : !playwright
-        ? "playwright-core is not installed"
-        : false;
+const { launch, skip } = await browserTests();
 const options = { skip, timeout: 60_000 };
+/** These tests press the keys of a Mac, on every system: elsewhere shell.js leaves Ctrl+J to the browser. */
+const ON_A_MAC = 'Object.defineProperty(Navigator.prototype, "platform", { get: () => "MacIntel" });';
 
 const SHELL = '<script src="/shell.js" defer></script>';
 const KEYS = '<script src="/keys.js" defer></script>';
@@ -477,9 +469,10 @@ async function visit(t: TestContext, path: string) {
   assert.ok(address && typeof address === "object");
   const origin = `http://127.0.0.1:${address.port}`;
 
-  const browser = await playwright!.chromium.launch({ executablePath: chrome, headless: true });
+  const browser = await launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await page.addInitScript(ON_A_MAC);
   page.setDefaultTimeout(10_000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -507,7 +500,7 @@ test("in the browser the keys reach the message box and the search in the open c
   await page.getByText("The ferry leaves at noon.").waitFor();
   await page.evaluate("document.getElementById('collapse').click()");
   assert.equal(await has("side-closed"), true);
-  await page.keyboard.press("ControlOrMeta+Shift+K");
+  await page.keyboard.press("Meta+Shift+K");
   assert.deepEqual([await has("side-closed"), await focused()], [false, "words"]);
   await page.keyboard.insertText("ferry");
   await page.getByText("No messages found.").waitFor();
@@ -517,13 +510,13 @@ test("in the browser the keys reach the message box and the search in the open c
   assert.equal(await focused(), "text");
   assert.equal(await page.locator("#words").inputValue(), "ferry", "the search stays");
   await page.locator("#menu, #options").last().focus();
-  await page.keyboard.press("ControlOrMeta+j");
+  await page.keyboard.press("Meta+j");
   assert.equal(await focused(), "text");
 
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.keyboard.press("ControlOrMeta+Shift+K");
+  await page.keyboard.press("Meta+Shift+K");
   assert.deepEqual([await has("browsing"), await focused()], [true, "words"]);
-  await page.keyboard.press("ControlOrMeta+j");
+  await page.keyboard.press("Meta+j");
   assert.deepEqual([await has("browsing"), await focused()], [false, "text"]);
   assert.deepEqual(errors, []);
 });
@@ -536,7 +529,7 @@ test("in the browser Escape first closes what is open, and then stops the answer
   await live(true);
 
   const search = page.getByRole("dialog", { name: "Search", exact: true });
-  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.press("Meta+k");
   await search.waitFor();
   await page.keyboard.press("Escape");
   await search.waitFor({ state: "hidden" });
@@ -567,7 +560,7 @@ test("in the browser Escape first closes what is open, and then stops the answer
 
   await live(false);
   await page.keyboard.press("Escape");
-  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.press("Meta+k");
   await search.waitFor();
   assert.equal(stops.length, 1);
   assert.deepEqual(errors, []);
@@ -575,9 +568,9 @@ test("in the browser Escape first closes what is open, and then stops the answer
 
 test("in the browser Cmd+J leads from the desk to the chat", options, async (t) => {
   const { errors, origin, page } = await visit(t, "/desk");
-  await page.keyboard.press("ControlOrMeta+Shift+K");
+  await page.keyboard.press("Meta+Shift+K");
   assert.equal(new URL(page.url()).pathname, "/desk");
-  await page.keyboard.press("ControlOrMeta+j");
+  await page.keyboard.press("Meta+j");
   await page.waitForURL(`${origin}/`);
   await page.locator("#text").waitFor();
   assert.deepEqual(errors, []);

@@ -1,12 +1,12 @@
 /**
  * Podcasts from the gallery: what the page works out, and the whole way in the installed Chrome with the real library.
  * The voice service, the podcast routes and the Tasks page are stand-ins. Like in gallery.test.ts, the browser tests
- * are skipped without macOS, Google Chrome or playwright-core. Nothing leaves this computer.
+ * are skipped where chrome.ts says so. Nothing leaves this computer.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import type { Server } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
@@ -17,22 +17,13 @@ import type { Config } from "../src/config.ts";
 import { openZorro } from "../src/kernel.ts";
 import type { Plugin } from "../src/plugin.ts";
 import { serve } from "../src/server.ts";
+import { browserTests } from "./chrome.ts";
 import { usable } from "./fixtures/ui-smoke.ts";
 
 // The page's own module. The address is computed, because plain JavaScript has no types to check against.
 const model = await import(new URL("../plugins/gallery/model.js", import.meta.url).href);
 
-const playwright = await import("playwright-core").catch(() => undefined);
-const program = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const chrome = [join("/", program), join(homedir(), program)].find((path) => existsSync(path));
-const skip =
-  process.platform !== "darwin"
-    ? "needs macOS"
-    : !chrome
-      ? "Google Chrome is not installed"
-      : !playwright
-        ? "playwright-core is not installed"
-        : false;
+const { launch, skip } = await browserTests();
 const inBrowser = { skip, timeout: 90_000 };
 
 // ---- Logic ----
@@ -256,12 +247,7 @@ async function browse(t: TestContext, plugins: Record<string, Plugin>) {
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const origin = `http://127.0.0.1:${address.port}`;
-  const browser = await playwright!.chromium.launch({
-    executablePath: chrome,
-    headless: true,
-    chromiumSandbox: true,
-    args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"],
-  });
+  const browser = await launch();
   t.after(async () => {
     await browser.close();
     server.close();

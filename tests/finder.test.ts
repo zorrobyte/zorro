@@ -1,30 +1,20 @@
 /**
  * The search dialog on the real chat and desk pages, in the installed Chrome, with canned answers from a small server.
- * Without macOS, Google Chrome or playwright-core the browser tests are skipped.
+ * The browser tests are skipped where chrome.ts says so.
  */
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { clientRoutes } from "../app/assets.ts";
+import { browserTests } from "./chrome.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const script = readFileSync(join(ROOT, "app/public/finder.js"), "utf8");
 
-const playwright = await import("playwright-core").catch(() => undefined);
-const program = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const chrome = [join("/", program), join(homedir(), program)].find((path) => existsSync(path));
-const skip =
-  process.platform !== "darwin"
-    ? "needs macOS"
-    : !chrome
-      ? "Google Chrome is not installed"
-      : !playwright
-        ? "playwright-core is not installed"
-        : false;
+const { launch, skip } = await browserTests();
 const options = { skip, timeout: 60_000 };
 
 const MINUTE = 60_000;
@@ -165,7 +155,7 @@ async function open(t: TestContext, path: string, answers: Answers = everything)
   assert.ok(address && typeof address === "object");
   const origin = `http://127.0.0.1:${address.port}`;
 
-  const browser = await playwright!.chromium.launch({ executablePath: chrome, headless: true });
+  const browser = await launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(10_000);

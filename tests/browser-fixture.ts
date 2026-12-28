@@ -2,15 +2,15 @@
  * The real app in the installed Chrome, signed in through the gateway over HTTPS, for the browser tests.
  *
  * Every test has a home folder, browser profile, access key and certificate of its own. The model is scripted, and
- * nothing may leave this computer. Without macOS, Google Chrome or playwright-core the tests are skipped.
+ * nothing may leave this computer. chrome.ts says which browser is used and when the tests are skipped.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { connect, type Server } from "node:net";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream";
 import type { TestContext } from "node:test";
@@ -30,18 +30,9 @@ import type { Config } from "../src/config.ts";
 import { findPlugins, openZorro } from "../src/kernel.ts";
 import type { Plugin } from "../src/plugin.ts";
 import { serve } from "../src/server.ts";
+import { browserTests } from "./chrome.ts";
 
-const playwright = await import("playwright-core").catch(() => undefined);
-const program = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const chrome = [join("/", program), join(homedir(), program)].find((path) => existsSync(path));
-const skip =
-  process.platform !== "darwin"
-    ? "needs macOS"
-    : !chrome
-      ? "Google Chrome is not installed"
-      : !playwright
-        ? "playwright-core is not installed"
-        : false;
+const { launch, skip } = await browserTests();
 /** For every test that uses the browser. */
 export const options = { skip, timeout: 90_000 };
 
@@ -170,12 +161,7 @@ export async function fixture(t: TestContext, script: Script = {}) {
   const accessKey = randomBytes(24).toString("hex");
   front = await listen(0, gateway(backend, origin, accessKey), origin);
 
-  const browser = await playwright!.chromium.launch({
-    executablePath: chrome,
-    headless: true,
-    chromiumSandbox: true,
-    args: ["--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"],
-  });
+  const browser = await launch();
   undo.push(() => browser.close());
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,

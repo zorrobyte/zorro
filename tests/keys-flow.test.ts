@@ -14,6 +14,7 @@ const RECORD = `
   window.addEventListener("keydown", (event) => window.pressed.push(event), true);`;
 const as = (property: "platform" | "userAgent", value: string) =>
   `Object.defineProperty(Navigator.prototype, "${property}", { get: () => ${JSON.stringify(value)} });`;
+const MAC = as("platform", "MacIntel");
 const WINDOWS = as("platform", "Win32");
 const DESKTOP_APP = as("userAgent", "Mozilla/5.0 Chrome/140.0.0.0 Electron/38.0.0 Safari/537.36");
 
@@ -23,7 +24,8 @@ async function start(
 ) {
   const app = await fixture(t, script);
   const { context, openChat, page } = app;
-  await context.addInitScript(browser + RECORD);
+  // The keyboard cases below describe a Mac unless a different platform is requested.
+  await context.addInitScript((browser === WINDOWS ? WINDOWS : MAC + browser) + RECORD);
   await openChat();
   return {
     ...app,
