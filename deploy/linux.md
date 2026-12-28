@@ -4,6 +4,8 @@ This moves the program to a Linux PC, for example the one with the graphics card
 
 Services, remote access and backups work as in [README.md](README.md). This page covers only what a release adds.
 
+The host needs no screen. The backend and the app both run there, from the same release, as two services. You use Zorro from other devices through the app's HTTPS address, see [Where each part runs](README.md#where-each-part-runs).
+
 You need on the Linux host:
 
 - Node 24 or 26 with npm. Any later version also satisfies `package.json`, but may not have been tried.
@@ -11,7 +13,7 @@ You need on the Linux host:
 - An OpenAI-compatible model server, which is not in the release.
 - Internet access for `npm ci`.
 
-Memory needs nothing else. Only the optional [local embeddings](embeddings.md) need Python and a model of their own.
+Memory needs nothing else. The optional [local embeddings](embeddings.md) need Python and a model of their own, and optional [clips](../plugins/clips/README.md) need ffmpeg.
 
 ## Build
 
@@ -25,7 +27,7 @@ The new folder has two files, `zorro-VERSION-ID.tar` and the same name with `.sh
 
 The same source always gives the same archive, byte for byte. `ID` comes from the contents, so two releases with one name are the same, even when `VERSION` in `package.json` was not changed.
 
-Only the kinds of files listed in `RUNTIME` in `scripts/release.ts` are packed. A link or any other file in `app`, `deploy`, `plugins`, `scripts` or `src` stops the build and is named. The one Python file allowed is `plugins/memory/encode.py`, the helper for local embeddings, and the build works without it too. Tests, `docs`, and the desktop and mobile projects are left out, so links to those from the guides do not work in a release.
+Only the kinds of files listed in `RUNTIME` in `scripts/release.ts` are packed. A link or any other file in `app`, `deploy`, `plugins`, `scripts` or `src` stops the build and is named. Two Python files are allowed, and the build works without them too. `plugins/memory/encode.py` is the helper for local embeddings. `plugins/speech/transcribe.py` is the helper for speech on a Mac and is not used on Linux. Tests, `docs`, and the desktop and mobile projects are left out, so links to those from the guides do not work in a release.
 
 The build also stops at a packed file that seems to hold a key, such as a private key or a filled-in `…_KEY=` line. It goes by a few common forms, so it can miss one. Keys belong in the `.env` files in Zorro Home, which is never packed.
 
@@ -50,7 +52,7 @@ The hash you wrote down shows that nobody changed the archive on purpose. The `.
 
 ## Try it on its own
 
-This runs both parts in the foreground on other ports, with a new, empty home. It does not touch `~/.zorro` or a Zorro that is already running. Do not use a restored home for it: the schedules, approvals and channels in there would go on, next to the real ones.
+This runs both parts in the foreground on other ports, with a new, empty home. It does not touch `~/.zorro` or a Zorro that is already running. Do not use a restored home for it, because the schedules, approvals and channels in there would go on, next to the real ones.
 
 ```sh
 mkdir -m 700 ~/zorro-try
@@ -100,7 +102,7 @@ curl -fsS http://127.0.0.1:17802/health                    # {"ok":true}: the ap
 curl -fsS -X POST http://127.0.0.1:17800/status/check      # asks the model server too
 ```
 
-In the second answer, the `state` of `model` should be `healthy`, and `memory` is `disabled`. Run the doctor again: `backend` and `app` should now be `OK`. End both parts with Ctrl+C, and delete `~/zorro-try` when you are done.
+In the second answer, the `state` of `model` should be `healthy`, and `memory` is `disabled`. Run the doctor again. `backend` and `app` should now be `OK`. End both parts with Ctrl+C, and delete `~/zorro-try` when you are done.
 
 ## Put it in use
 
@@ -127,7 +129,7 @@ This is the order of the steps. [recovery.md](recovery.md#from-a-mac-to-linux) s
 
 On the Mac:
 
-1. Settle what waits at `/approvals` and `/renders`. Open work goes on when Zorro starts on the new host. Then stop Zorro and the action relay, and leave Zorro stopped.
+1. Settle what waits at `/approvals`, `/renders` and `/clips`. Open work goes on when Zorro starts on the new host. Then stop Zorro and the action relay, and leave Zorro stopped.
 2. Make the portable backup, and write down its digest:
 
    ```sh
@@ -148,7 +150,10 @@ On the Linux host, in `~/zorro`:
    npm run restore -- --portable --from ~/zorro-portable-1 --digest DIGEST
    ```
 
-5. Correct the settings in `config.yaml` that it names, such as the model's address. Write `secrets.env` again, with mode 0600, and `app.env` and `backend.env` if you use them. The backup leaves those files out.
+5. Correct the settings in `config.yaml` that it names, such as the model's address. Write `secrets.env` again, with mode 0600, and `app.env` and `backend.env` if you use them. The backup leaves those files out. Also look at these optional parts:
+   - `engine: mac` under `speech` does not work on Linux. Use a Friday voice service, or remove the section.
+   - `ffmpeg` under `clips` needs the path on this host.
+   - [Public pages](pages.md) need their two lines in `app.env` and their proxy site again. Their links are in the database and come along.
 6. Go on with step 4 of [Put it in use](#put-it-in-use). `backend` and `memory` are not running yet, which is fine.
 7. Look for a few facts at `/knowledge`, and only then delete the portable backup on both hosts. Keep the old home until you are satisfied.
 
@@ -161,8 +166,11 @@ A release contains every plugin, but no key and no choice of yours. On an empty 
 | Connected apps (Composio) | `COMPOSIO_API_KEY`, `plugins.connections.userId`, and connecting each app at `/connections` |
 | Telegram, Gmail and Google Calendar channels | A switch for each at `/channels`, after its app is connected |
 | Actions in local apps | Listing each kind under `plugins.actions.local`, or setting up the Mac relay |
-| Inbox, Zorro's own browser, image rendering | `enabled: true` under `mail`, `computer` or `render` |
-| Shell commands in the workspace, speech, phone alerts | Their own settings, see the README of each plugin |
+| Inbox, Zorro's own browser, image rendering, clips | `enabled: true` under `mail`, `computer`, `render` or `clips`, and what each of them needs |
+| Speech | `url` and `tokenEnv` of your own Friday voice service, see the [speech README](../plugins/speech/README.md#friday) |
+| Shell commands in the workspace, phone alerts | Their own settings, see the README of each plugin |
+| Access from other devices | `ZORRO_ORIGIN` and `ZORRO_ACCESS_KEY` in `app.env`, and a proxy, see [README.md](README.md#access-from-other-devices) |
+| Public pages from Spaces | `publicOrigin` in `config.yaml`, two lines in `app.env`, a proxy site of its own and your approval of each page, see [pages.md](pages.md) |
 | Signed Composio triggers | `plugins.triggers.enabled: true`, a secret and a proxy site of its own, see [triggers.md](triggers.md) |
 
 On from the start are chat, memory, web search and reading (through DuckDuckGo unless you set `searxng`), and tasks, files, goals and proactive reviews inside Zorro. `name: false` under `plugins` switches one off, for example `memory: false`.
@@ -203,7 +211,7 @@ Start with the doctor. It works whether Zorro runs or not, and before `npm ci` t
 cd ~/zorro && node scripts/doctor.ts --check-model
 ```
 
-It checks the installation from outside: Node, packages, permissions, settings, ports and services. `/status` shows what the running backend itself sees, such as its database, its memory and the last answer of the model server. Neither contacts Composio. Neither report holds keys or addresses, but `/status/data` names your model.
+It checks the installation from outside, which means Node, packages, permissions, settings, ports and services. It does not look at speech, clips or public pages. `/status` shows what the running backend itself sees, such as its database, its memory and the last answer of the model server. Neither contacts Composio. Neither report holds keys or addresses, but `/status/data` names your model.
 
 | Question | Command |
 | --- | --- |
@@ -229,13 +237,14 @@ Logs and `config.yaml` can hold private text. Read them before you share them.
 - **`Zorro is already running on …`** means that another process has this home. Two releases can lie next to each other, but only one may run on a home. Keep the home on a local disk, not on NFS or SMB, where locks can be unreliable.
 - **Zorro's own browser** needs a Chromium that is not from Snap, and unprivileged user namespaces. See the [computer README](../plugins/computer/README.md#setup-on-linux).
 - **Mail, Calendar and Reminders without Composio need a Mac.** A Linux host can use the [Mac relay](../plugins/actions/README.md#https-relay).
-- **The graphics card belongs to the model server.** Zorro does not use it itself, and the optional local embeddings run on the CPU.
+- **Speech with `engine: mac` needs a Mac.** On Linux, speech comes from a Friday voice service that you run. It is a program of its own and not in the release.
+- **The graphics card belongs to the model server** and to the Friday speech and image services, if you run them. Zorro does not use it itself. The optional local embeddings run on the CPU.
 - **Start the model server first, or wait.** Zorro starts without it, but cannot answer until it is up.
 
 ## What the tests cover
 
 `tests/release.test.ts` builds a release of this project twice, unpacks it in an empty folder with the system's `tar`, checks it, and finds deliberate damage. It then starts the backend and the app as the unit files say, on a temporary home and free ports, and lets a second copy take over that home as in a change of release. The doctor runs from the unpacked copy, before the packages are there and next to the running services. On the new home, every channel, action, connected app and trigger must be off.
 
-It also checks the links and commands in these guides, that the limit in `Caddyfile.example` is the backend's own, and that the app does not pass on a signed trigger. Caddy itself is not run.
+It also checks the links and commands in these guides, that `Caddyfile.example` leads to the app only and has the backend's own limit for ordinary requests, and that the app does not pass on a signed trigger. Caddy itself is not run. Sign-ins and public pages have tests of their own in the project.
 
 It uses the packages of the project instead of running `npm ci`, and does not use systemd, a model or a graphics card. Memory is off in it. Going back from newer to older stored data is not tested either. Check those on the host.
