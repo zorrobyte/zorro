@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import chat from "../plugins/chat/index.ts";
 import { loadConfig } from "../src/config.ts";
 import { history } from "../src/history.ts";
@@ -221,11 +222,27 @@ test("the bundled plugins work together and shutdown closes chat streams", {
   timeout: 20000,
 }, async (t) => {
   const { findPlugins } = await import("../src/kernel.ts");
-  const { Hindsight } = await import("../plugins/memory/hindsight.ts");
+  const { Archive } = await import("../plugins/memory/archive.ts");
   const { createModels, fauxProvider, fauxAssistantMessage } = await import("@earendil-works/pi-ai");
-  t.mock.method(Hindsight.prototype, "run", () => {});
-  t.mock.method(Hindsight.prototype, "up", async () => false);
   const options = fixture(t);
+  // What an earlier run learned. The memory plugin has to find it in the home by itself.
+  const archive = new Archive(options.home, options.config.timezone);
+  await archive.open();
+  await archive.append(
+    "owner-boat-0001",
+    [
+      {
+        text: "Owner's boat is moored in Hoorn",
+        kind: "fact",
+        salience: "normal",
+        confidence: 1,
+        quote: "My boat is moored in Hoorn",
+        evidence: ["owner-boat-0001"],
+      },
+    ],
+    Date.UTC(2026, 4, 3, 12),
+  );
+  await archive.close();
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -263,30 +280,44 @@ test("the bundled plugins work together and shutdown closes chat streams", {
 
   const app = await openZorro({ ...options, config, models, plugins });
   t.after(() => app.close());
-  for (const name of added) {
+  for (const name of [...added, "knowledge"]) {
     const page = await app.fetch(new Request(`http://localhost/${name}`));
     assert.equal(page.status, 200, name);
     assert.match(page.headers.get("content-type") ?? "", /^text\/html/, name);
   }
+  // Memory may open its files in the background.
+  while (!(await app.zorro.services.recall!("boat"))) await setTimeout(10);
   const events = await app.fetch(new Request("http://localhost/events"));
   const stream = events.text();
-  faux.setResponses([fauxAssistantMessage("Hi!")]);
+  const requests: string[] = [];
+  faux.setResponses([
+    (context) => {
+      requests.push(JSON.stringify(context.messages));
+      return fauxAssistantMessage("In Hoorn!");
+    },
+  ]);
+  const text = "Where is my boat?";
   const send = () =>
     app.fetch(
       new Request("http://localhost/send", {
         method: "POST",
-        body: JSON.stringify({ text: "hey", id: "repeat" }),
+        body: JSON.stringify({ text, id: "repeat" }),
       }),
     );
   assert.ok((await send()).ok);
   assert.ok((await send()).ok);
   const { main, ctx, message } = app.zorro;
-  const submission = await main.submit({ ...message("hey", "owner"), requestId: "repeat" }, ctx);
+  const submission = await main.submit({ ...message(text, "owner"), requestId: "repeat" }, ctx);
   assert.equal((await submission.wait(ctx)).status, "done");
+  assert.equal(requests.length, 1);
+  assert.match(requests[0]!, /<memory>\\n- [^<]*boat is moored in Hoorn[^<]*<\/memory>/);
+  // What memory added is for the model only.
   assert.deepEqual(
     (await history(main, ctx, 20)).map((m) => m.text),
-    ["hey", "Hi!"],
+    [text, "In Hoorn!"],
   );
   await app.close();
-  assert.match(await stream, /"text":"hey"/);
+  const streamed = await stream;
+  assert.match(streamed, /"text":"Where is my boat\?"/);
+  assert.doesNotMatch(streamed, /moored/);
 });

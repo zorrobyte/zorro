@@ -25,7 +25,6 @@ import {
 import type { Page } from "playwright-core";
 import { gateway } from "../app/gateway.ts";
 import { createActionsPlugin } from "../plugins/actions/index.ts";
-import memory from "../plugins/memory/index.ts";
 import { createPreferences } from "../plugins/preferences/index.ts";
 import type { Config } from "../src/config.ts";
 import { findPlugins, openZorro } from "../src/kernel.ts";
@@ -55,14 +54,15 @@ function portOf(server: Server) {
   return address.port;
 }
 
-/** The plugins as they are, except those that would start another program or act on this computer. */
+/**
+ * The plugins as they are, except those that would start another program or act on this computer. Memory is the real
+ * one: it writes Markdown in the temporary home, and has no model to learn with, since none is configured.
+ */
 async function isolatedPlugins(config: Config, models: Models): Promise<Record<string, Plugin>> {
   return {
     ...(await findPlugins(config)),
     // Offers the scripted models instead of the configured servers.
     preferences: createPreferences(() => models),
-    // Its page and routes, without start(), which downloads and runs Hindsight.
-    memory: async (zorro, settings) => ({ routes: (await memory(zorro, settings)).routes }),
     actions: createActionsPlugin({
       available: () => false,
       execute: async () => {

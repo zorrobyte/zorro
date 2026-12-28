@@ -1,23 +1,16 @@
 /**
  * Whether the parts of Zorro work, at /status for the owner and at /status/data for programs.
  *
- * Looking only reads what is on this machine. Servers are asked when the owner chooses to check, and the latest answers
- * stay in memory for a few minutes. Nothing is stored or logged. `GET /health` still belongs to the chat plugin.
+ * Looking only reads what is in this process and on this machine. The model server is asked when the owner chooses to
+ * check, and its latest answer is kept for a few minutes. Nothing is stored or logged. `GET /health` still belongs to
+ * the chat plugin.
  */
 import { existsSync, readdirSync } from "node:fs";
 import { statfs } from "node:fs/promises";
 import { join } from "node:path";
 import type { Plugin } from "../../src/plugin.ts";
 import { sendJson } from "../actions/json.ts";
-import {
-  type Checked,
-  type Finding,
-  memoryServer,
-  modelServer,
-  probe,
-  type State,
-  type Target,
-} from "./health.ts";
+import { type Checked, type Finding, memoryHealth, modelServer, probe, type State } from "./health.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
 
 export interface Component extends Finding {
@@ -25,7 +18,7 @@ export interface Component extends Finding {
   name: string;
   /** Set up in the configuration, which does not mean that it works. */
   configured: boolean;
-  /** Only for a component that was asked. */
+  /** Only for a server that was asked. */
   checkedAt?: string;
   latencyMs?: number;
 }
@@ -43,7 +36,7 @@ export interface Report {
 }
 
 export interface StatusOptions {
-  /** Milliseconds a server has to answer. */
+  /** Milliseconds the model server and the memory plugin each have to answer. */
   timeout?: number;
   now?: () => number;
   space?: (path: string) => Promise<{ bavail: number; blocks: number; bsize: number }>;
@@ -74,19 +67,11 @@ export const createStatus =
       .sort()
       .map((name) => ({ name, enabled: config.plugins[name] !== false }));
 
-    /** The latest answer per server, by model for the inference server because the owner can change the model. */
+    /** The latest answer of the inference server, by model because the owner can change that. */
     const answers = new Map<string, Checked>();
-    const latest = (server: string): Finding | Checked => {
-      const answer = answers.get(server);
+    const latest = (name: string): Finding | Checked => {
+      const answer = answers.get(name);
       return answer && now() - Date.parse(answer.checkedAt) < FRESH ? answer : UNCHECKED;
-    };
-    const modelName = () => `model:${config.model}`;
-
-    /** Hindsight's port, or undefined when the memory plugin is not running. */
-    const memoryPort = () => {
-      const options = config.plugins.memory;
-      // 7801 is the memory plugin's own default.
-      return options === false || !zorro.services.recall ? undefined : Number(options?.port ?? 7801);
     };
 
     const model = (): Component => {
@@ -95,14 +80,16 @@ export const createStatus =
       if (typeof server === "string")
         return { ...part, configured: false, state: "unconfigured", detail: server };
       const name = server.separate ? `${part.name} on a separate server` : part.name;
-      return { ...part, name, configured: true, ...latest(modelName()) };
+      return { ...part, name, configured: true, ...latest(config.model) };
     };
 
-    const memory = (): Component => {
-      const part = { id: "memory", name: "Memory (Hindsight)" } as const;
-      return memoryPort() === undefined
-        ? { ...part, configured: false, state: "disabled", detail: "The memory plugin is off." }
-        : { ...part, configured: true, ...latest("memory") };
+    /** Asked anew each time, because it is part of this process. */
+    const memory = async (): Promise<Component> => {
+      const part = { id: "memory", name: "Memory" } as const;
+      if (config.plugins.memory === false || !zorro.services.recall)
+        return { ...part, configured: false, state: "disabled", detail: "The memory plugin is off." };
+      const finding = await memoryHealth(zorro.get, timeout);
+      return { ...part, configured: finding.state !== "disabled", ...finding };
     };
 
     const storage = async (): Promise<Component> => {
@@ -147,8 +134,8 @@ export const createStatus =
     };
 
     const report = async (): Promise<Report> => {
-      const [stored, { part, sizes }] = await Promise.all([storage(), disk()]);
-      const components = [model(), memory(), stored, part, apps()];
+      const [remembers, stored, { part, sizes }] = await Promise.all([memory(), storage(), disk()]);
+      const components = [model(), remembers, stored, part, apps()];
       return {
         state: overall(components),
         generatedAt: new Date(now()).toISOString(),
@@ -163,17 +150,12 @@ export const createStatus =
       };
     };
 
-    const checkAll = async () => {
-      const targets: [string, Target][] = [];
+    const checkModel = async () => {
       const server = modelServer(config);
-      if (typeof server !== "string") targets.push([modelName(), server]);
-      const port = memoryPort();
-      if (port !== undefined) targets.push(["memory", memoryServer(port)]);
-      await Promise.all(
-        targets.map(async ([name, target]) => {
-          answers.set(name, await probe(target, { timeout, stop: shutdown.signal, now }));
-        }),
-      );
+      // The owner can change the model while its server is asked.
+      const name = config.model;
+      if (typeof server !== "string")
+        answers.set(name, await probe(server, { timeout, stop: shutdown.signal, now }));
     };
     /** The check under way, which everyone who asks meanwhile shares. */
     let checking: Promise<void> | undefined;
@@ -191,7 +173,7 @@ export const createStatus =
         "GET /status/data": async () => sendJson(await report()),
         // The request's body is not read: what to ask comes from the configuration alone.
         "POST /status/check": async () => {
-          checking ??= checkAll().finally(() => {
+          checking ??= checkModel().finally(() => {
             checking = undefined;
           });
           await checking;

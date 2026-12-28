@@ -446,6 +446,21 @@
     return { query: memory.query, facts: [...new Map(found.map((fact) => [fact.id, fact])).values()] };
   }, () => paint("identity"));
   memory.query = "";
+  /** What memory says about itself. Empty when nothing serves it, since the facts already say that memory is off. */
+  const learning = resource(async () => {
+    const [state, capture] = await Promise.all([optional("/memory/status"), optional("/memory/capture")]);
+    return { ...state, capture };
+  }, () => paint("identity"));
+  function learningFacts({ ready, claims, lastCaptureAt, lastError, capture }) {
+    const paused = (capture?.threads ?? []).filter((chat) => !chat.enabled).length;
+    return facts([
+      ["Learning", capture && (!capture.enabled ? "Paused for all chats"
+        : paused ? `On, paused in ${paused} ${paused === 1 ? "chat" : "chats"}` : "On")],
+      ["In memory", ready ? `${claims} ${claims === 1 ? "fact" : "facts"}` : ""],
+      ["Last learned", when(lastCaptureAt)],
+      ["Last problem", lastError],
+    ]);
+  }
   // Made once, so that drawing the view again does not lose what is being typed.
   const words = el("input", { type: "search", key: "memory:words", placeholder: "Search memory", "aria-label": "Search memory", maxLength: 500 });
   const search = el("form", { role: "search", className: "agent-search" }, words, el("button", { type: "submit", key: "memory:search" }, "Search"));
@@ -456,7 +471,8 @@
   };
   const factCard = (fact) => el("li", { className: "agent-card" },
     fact.secret ? el("p", {}, "Hidden: this looks like a password, code or account number.") : pre(fact.text),
-    dim([fact.source === "owner" ? "You added this" : fact.source === "chat" ? "From a chat" : "", fact.at ? when(Date.parse(fact.at)) : ""].filter(Boolean).join(" · ")));
+    dim([fact.source === "owner" ? "You added this" : fact.source === "chat" ? "From a chat" : "", fact.at ? when(Date.parse(fact.at)) : ""].filter(Boolean).join(" · ")),
+    fact.origin && link(fact.origin.href, fact.origin.label));
   define("identity", "Identity", () => api("/preferences/state"), (view) => {
     const { data } = view.source;
     return [
@@ -469,15 +485,25 @@
         dim(link("/preferences", "Change name, persona or model →")),
       ],
       el("h3", {}, "Memory"),
+      learning.error && status(learning, "learning"),
+      learning.data && learningFacts(learning.data),
       search,
       status(memory, "memory", "Long-term memory is turned off."),
       memory.data && [
         memory.data.query ? dim(`Results for “${memory.data.query}”`) : undefined,
         memory.data.facts.length ? el("ul", {}, memory.data.facts.map(factCard)) : dim(memory.data.query ? "Nothing found." : "Zorro has not remembered anything yet."),
-        dim(link("/knowledge", "Add, correct or forget facts →")),
+        dim(link("/knowledge", "Change facts, edit memory files or pause learning →")),
       ],
     ];
-  }, { also: memory });
+  }, { also: {
+    get loading() {
+      return memory.loading || learning.loading;
+    },
+    run() {
+      void learning.run();
+      void memory.run();
+    },
+  } });
   // The persona is what this tab is about, so it starts open.
   views.identity.unfolded.add("persona");
 

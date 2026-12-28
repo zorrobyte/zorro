@@ -116,8 +116,8 @@ export const PAGE = `<!doctype html>
   </div>
   <h2>Parts</h2>
   <ul id="components"></ul>
-  <p class="dim">Check now asks your model server for its list of models, and Hindsight whether it is well. It writes no
-    text with the model and contacts nobody else.</p>
+  <p class="dim">Check now asks your model server for its list of models. It writes no text with the model and contacts
+    nobody else. Memory is part of Zorro, so its state is always current.</p>
   <h2>Plugins that are on</h2>
   <div id="on" class="card dim"></div>
   <h2>Plugins that are off</h2>

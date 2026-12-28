@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,7 +17,7 @@ import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import chat from "../plugins/chat/index.ts";
 import type { MarksView, ThreadView } from "../plugins/chat/threads.ts";
-import { Hindsight } from "../plugins/memory/hindsight.ts";
+import { Archive } from "../plugins/memory/archive.ts";
 import memory from "../plugins/memory/index.ts";
 import type { Config } from "../src/config.ts";
 import { type ChatItem, history } from "../src/history.ts";
@@ -61,7 +62,7 @@ function fixture(t: TestContext, plugins: Record<string, Plugin> = {}) {
     apps.push(app);
     return app;
   };
-  return { answer, requests, open };
+  return { answer, requests, open, home };
 }
 
 const call = async (app: App, path: string, body?: object) =>
@@ -493,51 +494,127 @@ test("a stream carries its own thread, marks and the thread list", { timeout: 10
   assert.equal((await call(app, "/events?thread=999999")).status, 404);
 });
 
-/** The chat with the memory plugin, whose store always answers the same. `asked` has the automatic lookups. */
-async function withMemory(t: TestContext) {
-  const asked: string[] = [];
-  t.mock.method(Hindsight.prototype, "run", () => {});
-  t.mock.method(Hindsight.prototype, "up", async () => true);
-  t.mock.method(Hindsight.prototype, "setup", async () => {});
-  t.mock.method(Hindsight.prototype, "retain", async () => ({}));
-  t.mock.method(
-    Hindsight.prototype,
-    "recall",
-    async (query: string, _tokens: number, _timeout: number, types?: string[]) => {
-      // The memory_search tool asks for certain types.
-      if (!types) asked.push(query);
-      return [{ id: "tea", text: "Likes green tea", type: "world" }];
-    },
-  );
-  const { answer, requests, open } = fixture(t, { memory });
-  const app = await open();
-  while (!(await app.zorro.services.recall!("ready?"))) await setTimeout(10);
-  asked.length = 0;
-  return { app, answer, requests, asked };
+/** When the owner said what `remember` stores. */
+const SAID = Date.UTC(2026, 4, 3, 12);
+
+/** Waits for something that takes a moment after the start, and fails when it takes two seconds. */
+async function until(what: string, holds: () => unknown) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    if (await holds()) return;
+    await setTimeout(10);
+  }
+  assert.fail(`${what} took too long`);
 }
 
+/**
+ * The chat with the real memory plugin on a temporary home that already holds `known`. Facts go straight into the
+ * plugin's own archive, because no model is configured that could learn them.
+ */
+async function withMemory(t: TestContext, ...known: string[]) {
+  const archives: Archive[] = [];
+  const { open: openArchive, records: readRecords } = Archive.prototype;
+  t.mock.method(Archive.prototype, "open", async function (this: Archive) {
+    await openArchive.call(this);
+    archives.push(this);
+  });
+  // The archive is also read for the standing pages, and to check that recalled facts still hold. Only a search weighs
+  // the evidence of the facts it finds, so that tells a search from those.
+  const searches: Set<string>[] = [];
+  t.mock.method(Archive.prototype, "records", async function (this: Archive) {
+    const hits = new Set<string>();
+    return (await readRecords.call(this)).map((item) => ({
+      ...item,
+      get evidence() {
+        if (!hits.size) searches.push(hits);
+        hits.add(item.text);
+        return item.evidence;
+      },
+    }));
+  });
+  const { answer, requests, open, home } = fixture(t, { memory });
+
+  const remember = (...facts: string[]) => {
+    const document = `owner-${randomUUID()}`;
+    return archives.at(-1)!.append(
+      document,
+      facts.map((text) => ({
+        text,
+        kind: "fact",
+        salience: "normal",
+        confidence: 1,
+        quote: `In my words: ${text}`,
+        evidence: [document],
+      })),
+      SAID,
+    );
+  };
+  const start = async (fact: string) => {
+    const app = await open();
+    await until("Recall", () => app.zorro.services.recall!(fact));
+    return app;
+  };
+  const app = await open();
+  await until("Opening the archive", () => archives.length);
+  await remember(...known);
+  await until("Recall", () => app.zorro.services.recall!(known[0]!));
+  /** The facts that each search found meanwhile. */
+  const searched = async (run: () => Promise<unknown>) => {
+    const before = searches.length;
+    await run();
+    return searches.slice(before).map((hits) => [...hits]);
+  };
+  return { app, answer, requests, home, remember, start, searched };
+}
+
+/** What memory added to the owner's messages in a request to the model. */
+const recalled = (request: string) =>
+  (JSON.parse(request) as { messages: Message[] }).messages
+    .flatMap(({ role, content }) => {
+      if (role !== "user") return [];
+      if (typeof content === "string") return [content];
+      return content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    })
+    .flatMap((text) => Array.from(text.matchAll(/<memory>\n([\s\S]*?)\n<\/memory>/g), ([, found]) => found!));
+
 test("the main chat and threads recall long-term memory once per message", { timeout: 10_000 }, async (t) => {
-  const { app, answer, requests, asked } = await withMemory(t);
+  const { app, answer, requests, remember } = await withMemory(
+    t,
+    "Owner likes to drink green tea",
+    "Owner checks the backup every Friday",
+  );
   const { main, message, ctx } = app.zorro;
   const thread = await create(app);
   const search = () =>
     fauxAssistantMessage(fauxToolCall("memory_search", { query: "drinks" }), { stopReason: "toolUse" });
-  answer(search, "Tea.");
+  // Something new is learned during the run. A search finds it, and the memory of this message stays as it was.
+  answer(async () => {
+    await remember("Owner must not drink coffee after noon");
+    return search();
+  }, "Tea.");
   await say(app, "What should I drink?", { thread });
   assert.equal(requests.length, 2);
-  for (const request of requests) assert.match(request, /<memory>\\n- Likes green tea/);
-  assert.deepEqual(asked, ["What should I drink?"]);
+  const [first, second] = requests.map(recalled);
+  assert.equal(first!.length, 1);
+  assert.match(first![0]!, /^- .*green tea/);
+  assert.doesNotMatch(first![0]!, /coffee|backup/);
+  assert.deepEqual(second, first);
+  assert.match(requests[1]!, /must not drink coffee/);
 
-  // What else arrives during the run neither starts a lookup nor takes the memory away.
+  // The next message has a lookup of its own. What else arrives during its run neither starts one nor takes it away.
+  assert.match(await app.zorro.services.recall!("The backup finished."), /every Friday/);
   answer(async () => {
     await main.submit({ ...message("The backup finished.", "schedule"), whenBusy: "steer" }, ctx);
     return search();
   }, "Tea again.");
-  await say(app, "And tonight?");
+  await say(app, "And what can I drink tonight?");
   assert.equal(requests.length, 4);
   assert.match(requests[3]!, /The backup finished/);
-  for (const request of requests.slice(2)) assert.match(request, /<memory>\\n- Likes green tea/);
-  assert.deepEqual(asked, ["What should I drink?", "And tonight?"]);
+  const [third, fourth] = requests.slice(2).map(recalled);
+  assert.equal(third!.length, 1);
+  assert.match(third![0]!, /green tea/);
+  assert.match(third![0]!, /must not drink coffee/);
+  assert.doesNotMatch(third![0]!, /backup/);
+  assert.deepEqual(fourth, third);
   assert.deepEqual(
     (await app.zorro.services.threads!()).map(({ id }) => id),
     [main.id, Number(thread)],
@@ -547,7 +624,14 @@ test("the main chat and threads recall long-term memory once per message", { tim
 test("recall searches for the owner's own words, without quotes and attachments", {
   timeout: 10_000,
 }, async (t) => {
-  const { app, answer, requests, asked } = await withMemory(t);
+  const { app, answer, requests } = await withMemory(
+    t,
+    "Owner's boat is teal",
+    "Owner keeps an orchid inventory",
+    "Owner wants people to summarise in three points",
+  );
+  const { recall } = app.zorro.services;
+  assert.match(await recall!("orchid inventory"), /orchid/);
   const thread = await create(app);
   answer("Noted.", "Done.");
   const { messages } = await say(app, "The boat is teal", { thread });
@@ -564,50 +648,124 @@ test("recall searches for the owner's own words, without quotes and attachments"
   await (await conversation(app, thread)).waitForIdle(app.zorro.ctx);
   assert.match(requests[1]!, /orchid inventory/);
   assert.match(requests[1]!, /In reply to their own message/);
-  assert.match(requests[1]!, /<memory>\\n- Likes green tea/);
-  assert.deepEqual(asked, ["The boat is teal", text]);
+  const [boat, summary] = requests.map(recalled);
+  assert.equal(boat!.length, 1);
+  assert.match(boat![0]!, /boat is teal/);
+  // The quoted message and the attachment would have found the other two.
+  assert.equal(summary!.length, 1);
+  assert.match(summary![0]!, /three points/);
+  assert.doesNotMatch(summary![0]!, /boat|orchid/);
 });
 
 test("a repeated request looks up no memory and asks the model nothing", { timeout: 10_000 }, async (t) => {
-  const { app, answer, requests, asked } = await withMemory(t);
+  const fact = "Owner likes to drink green tea";
+  const { app, answer, requests, searched } = await withMemory(t, fact);
   const thread = await create(app);
-  answer("Tea.");
+  // A second answer is ready, so a second request to the model would show.
+  answer("Tea.", "Tea again.");
   const request = { text: "What should I drink?", thread, id: "drink" };
   const conversationOf = await conversation(app, thread);
-  await Promise.all([ok(app, "/send", request), ok(app, "/send", request)]);
-  await conversationOf.waitForIdle(app.zorro.ctx);
-  await ok(app, "/send", request);
-  await conversationOf.waitForIdle(app.zorro.ctx);
-  assert.deepEqual(asked, ["What should I drink?"]);
+  const both = await searched(async () => {
+    await Promise.all([ok(app, "/send", request), ok(app, "/send", request)]);
+    await conversationOf.waitForIdle(app.zorro.ctx);
+  });
+  assert.deepEqual(both, [[fact]]);
+  const again = await searched(async () => {
+    await ok(app, "/send", request);
+    await conversationOf.waitForIdle(app.zorro.ctx);
+  });
+  assert.deepEqual(again, []);
   assert.equal(requests.length, 1);
-  assert.match(requests[0]!, /<memory>\\n- Likes green tea/);
+  assert.equal(recalled(requests[0]!).length, 1);
+  assert.match(recalled(requests[0]!)[0]!, /green tea/);
   assert.deepEqual(texts(await read(app, thread)), ["What should I drink?", "Tea."]);
 });
 
 test("nothing is recalled for secrets, opt-outs, pasted text, other input or other conversations", {
   timeout: 10_000,
 }, async (t) => {
-  const { app, answer, requests, asked } = await withMemory(t);
-  const { main, message, ctx, config } = app.zorro;
+  // Every message below has a fact that its words find, as this shows first.
+  const facts = {
+    "password manager": "Owner uses a password manager",
+    party: "Owner is planning a party in June",
+    golf: "Owner loves golf",
+    wifi: "Owner has slow wifi at home",
+    tulip: "Owner grows tulips",
+    calendar: "Owner keeps a paper calendar",
+    "sort the files": "Owner sorts files by year",
+  };
+  const { app, answer, requests, searched } = await withMemory(t, ...Object.values(facts));
+  const { main, message, ctx, config, services } = app.zorro;
+  for (const [query, fact] of Object.entries(facts))
+    assert.deepEqual(await searched(() => services.recall!(query)), [[fact]], query);
+
+  /** Sends one message, which has to reach the model without a search and without any of the facts. */
+  const hidden = async (text: string, send: () => Promise<unknown>) => {
+    requests.length = 0;
+    assert.deepEqual(await searched(send), [], text);
+    assert.equal(requests.length, 1, text);
+    const [request] = requests;
+    assert.ok(request!.includes(text), text);
+    assert.deepEqual(recalled(request!), [], text);
+    for (const fact of Object.values(facts)) assert.ok(!request!.includes(fact), `${text}: ${fact}`);
+  };
   const thread = await create(app);
   answer("Ok.", "Ok.", "Ok.", "What is the password?", "Ok.", "Ok.", "Ok.");
-  await say(app, "My password is hunter22", { thread });
-  await say(app, "Don't remember this: I am planning a party", { thread });
-  await say(app, "> The owner loves golf", { thread });
-  assert.deepEqual(asked, []);
+  for (const text of [
+    "My password is hunter22",
+    "Don't remember this: I am planning a party",
+    "> The owner loves golf",
+  ])
+    await hidden(text, () => say(app, text, { thread }));
 
-  await say(app, "Open the wifi page", { thread });
-  assert.deepEqual(asked.splice(0), ["Open the wifi page"]);
+  // An ordinary message in the same thread does get its fact, so what hides the others is what they say.
   requests.length = 0;
-  await say(app, "tulip", { thread });
+  assert.deepEqual(await searched(() => say(app, "Open the wifi page", { thread })), [[facts.wifi]]);
+  assert.equal(requests.length, 1);
+  assert.equal(recalled(requests[0]!).length, 1);
+  assert.match(recalled(requests[0]!)[0]!, /^- Owner has slow wifi at home/);
 
-  await (await main.submit(message("Review the calendar.", "schedule"), ctx)).wait(ctx);
+  // The model just asked for the password, so a single word is likely the answer.
+  await hidden("tulip", () => say(app, "tulip", { thread }));
+  await hidden("Review the calendar.", async () =>
+    (await main.submit(message("Review the calendar.", "schedule"), ctx)).wait(ctx),
+  );
   const [provider, modelId] = config.model.split("/") as [string, string];
   const work = await app.zorro.conversation("work", { model: { provider, modelId } });
-  await (await work.submit(message("Sort the files.", "owner"), ctx)).wait(ctx);
-  assert.equal(requests.length, 3);
-  for (const request of requests) assert.doesNotMatch(request, /Likes green tea/);
-  assert.deepEqual(asked, []);
+  await hidden("Sort the files.", async () =>
+    (await work.submit(message("Sort the files.", "owner"), ctx)).wait(ctx),
+  );
+});
+
+test("memory is read back from Markdown after a restart, and a forgotten fact stays away", {
+  timeout: 10_000,
+}, async (t) => {
+  const { app, answer, requests, home, remember, start } = await withMemory(t, "Owner plays the cello");
+  const [golf] = await remember("Owner plays golf on Sunday");
+  // The source keeps the owner's own words next to the fact.
+  const source = readFileSync(join(home, "memory", "2026-05-03.md"), "utf8");
+  assert.match(source, /In my words: Owner plays the cello/);
+  assert.match(source, /In my words: Owner plays golf on Sunday/);
+  await app.close();
+
+  const next = await start("cello");
+  answer("Both.", "The cello.", "Still the cello.");
+  const thread = await create(next);
+  const question = "What do I play?";
+  await say(next, question, { thread });
+  assert.match(recalled(requests[0]!).join(), /cello/);
+  assert.match(recalled(requests[0]!).join(), /golf/);
+
+  await ok(next, "/knowledge/forget", { ids: [golf!.id], confirm: true });
+  await say(next, question, { thread });
+  assert.match(recalled(requests[1]!).join(), /cello/);
+  assert.doesNotMatch(requests[1]!, /golf/);
+  await next.close();
+
+  const last = await start("cello");
+  await say(last, question, { thread });
+  assert.match(recalled(requests[2]!).join(), /cello/);
+  assert.doesNotMatch(requests[2]!, /golf/);
 });
 
 test("malformed requests are refused", async (t) => {

@@ -1,86 +1,22 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
-import importer from "../plugins/importer/index.ts";
+import importer, { importerWith } from "../plugins/importer/index.ts";
 import { PROMPT } from "../plugins/importer/page.ts";
 import { MAX_ITEMS, preview } from "../plugins/importer/parse.ts";
-import { Hindsight } from "../plugins/memory/hindsight.ts";
+import { Archive } from "../plugins/memory/archive.ts";
+import type { Ask } from "../plugins/memory/claims.ts";
 import memory from "../plugins/memory/index.ts";
 import { MAX_TEXT, statementKey } from "../plugins/memory/manage.ts";
 import { hasSecret } from "../plugins/memory/screen.ts";
 import type { Config } from "../src/config.ts";
 import { openZorro } from "../src/kernel.ts";
 import type { Plugin } from "../src/plugin.ts";
-
-type Fact = { id: string; text: string; type: string; document_id?: string };
-
-/** Hindsight's HTTP API as far as an import uses it. A retained document replaces the one with the same id. */
-async function fakeHindsight(t: TestContext) {
-  const state = {
-    up: true,
-    records: true,
-    /** Answers to hold back after the work is done, as when a connection breaks. */
-    lose: 0,
-    facts: [] as Fact[],
-    retained: [] as { content: string; document_id: string }[],
-    queries: [] as string[],
-  };
-  let next = 1;
-  const bank = "/v1/default/banks/zorro";
-  const server = createServer(async (request, response) => {
-    let text = "";
-    for await (const chunk of request) text += chunk;
-    const body = text ? JSON.parse(text) : {};
-    const reply = (value: unknown, status = 200) => {
-      response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify(value));
-    };
-    switch (`${request.method} ${request.url}`) {
-      case "GET /health":
-        return reply({}, state.up ? 200 : 503);
-      case `PUT ${bank}`:
-      case `PATCH ${bank}/config`:
-        return reply({});
-      case `POST ${bank}/memories`:
-        for (const { content, document_id } of body.items as { content: string; document_id: string }[]) {
-          state.retained.push({ content, document_id });
-          state.facts = state.facts.filter((fact) => fact.document_id !== document_id);
-          if (state.records)
-            state.facts.push({
-              id: `new-${next++}`,
-              text: content.replace(/^Owner: /, ""),
-              type: "world",
-              document_id,
-            });
-        }
-        if (state.lose > 0) {
-          state.lose--;
-          return reply({}, 500);
-        }
-        return reply({ success: true });
-      case `POST ${bank}/memories/recall`:
-        state.queries.push(body.query);
-        return reply({ results: state.facts });
-      default:
-        return reply({ error: "Unexpected request" }, 404);
-    }
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(() => {
-    server.close();
-    server.closeAllConnections();
-  });
-  return Object.assign(state, { port: (server.address() as AddressInfo).port });
-}
 
 type Answer = {
   error?: string;
@@ -89,9 +25,7 @@ type Answer = {
   items?: { text: string; status: string }[];
 };
 
-async function fixture(t: TestContext, plugins: Record<string, Plugin> = { importer, memory }) {
-  t.mock.method(Hindsight.prototype, "run", () => {});
-  const hindsight = await fakeHindsight(t);
+function fixture(t: TestContext, plugins: Record<string, Plugin> = { importer, memory }) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -104,48 +38,46 @@ async function fixture(t: TestContext, plugins: Record<string, Plugin> = { impor
     model: `${model.provider}/${model.id}`,
     thinking: "off",
     providers: {},
-    plugins: { memory: { port: hindsight.port } },
+    plugins: {},
   };
   let app: Awaited<ReturnType<typeof openZorro>> | undefined;
   t.after(async () => {
     await app?.close();
     rmSync(home, { recursive: true, force: true });
   });
-  const send = (path: string, body?: unknown) =>
-    app!.fetch(
-      new Request(
-        `http://localhost${path}`,
-        body === undefined
-          ? {}
-          : {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(body),
-            },
-      ),
+  const send = (path: string, init?: RequestInit) => app!.fetch(new Request(`http://localhost${path}`, init));
+  const call = async (path: string, body?: unknown) => {
+    const response = await send(
+      path,
+      body === undefined
+        ? undefined
+        : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
     );
+    return { code: response.status, ...((await response.json()) as Answer) };
+  };
+  const read = (wanted: (name: string) => boolean) =>
+    readdirSync(home, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && wanted(entry.name))
+      .map((entry) => readFileSync(join(entry.parentPath, entry.name), "latin1"))
+      .join("\n");
   return {
-    hindsight,
-    home,
+    model: config.model,
     send,
+    call,
+    read,
     async open() {
       app = await openZorro({ config, home, models, persona: "test", plugins });
       return app;
     },
-    async call(path: string, body?: unknown) {
-      const response = await send(path, body);
-      return { code: response.status, ...((await response.json()) as Answer) };
+    async ready() {
+      for (let i = 0; i < 300; i++) {
+        if ((await send("/knowledge/facts")).status === 200) return;
+        await setTimeout(10);
+      }
+      assert.fail("Timed out");
     },
-    ready: () => until(async () => (await send("/knowledge/facts")).status === 200),
+    known: async () => (await call("/knowledge/facts")).facts!.map(({ text }) => text).sort(),
   };
-}
-
-async function until(done: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 300; i++) {
-    if (await done()) return;
-    await setTimeout(10);
-  }
-  assert.fail("Timed out");
 }
 
 const texts = (pasted: string) => preview(pasted, "Owner").items.map(({ text }) => text);
@@ -239,7 +171,7 @@ test("statements are the same across wordings, but not when a word matters", () 
 });
 
 test("the page offers the prompt and runs nothing inline", async (t) => {
-  const f = await fixture(t);
+  const f = fixture(t);
   await f.open();
   const response = await f.send("/import-memory");
   assert.equal(response.status, 200);
@@ -252,37 +184,34 @@ test("the page offers the prompt and runs nothing inline", async (t) => {
   assert.ok(html.includes("I am moving to another assistant."));
   for (const [, path] of html.matchAll(/(?:src|href)="(\/import-memory\/[^"]+)"/g))
     assert.equal((await f.send(path!)).status, 200, path);
+  // Everything the script reaches for is there.
+  for (const [, id] of SCRIPT.matchAll(/\$\("(\w+)"\)/g)) assert.ok(html.includes(`id="${id}"`), id);
   assert.equal(hasSecret(PROMPT), false);
 });
 
-test("previewing sends nothing to memory and keeps nothing", { timeout: 15_000 }, async (t) => {
-  const f = await fixture(t);
+test("a preview keeps nothing, and an import goes to the Markdown files only", {
+  timeout: 15_000,
+}, async (t) => {
+  const f = fixture(t);
   const app = await f.open();
   await f.ready();
-  f.hindsight.queries.length = 0;
-  const result = await f.call("/import-memory/preview", { text: "- I always order the oolong blend." });
+  const text = "I always order the oolong blend.";
+  const result = await f.call("/import-memory/preview", { text: `- ${text}` });
   assert.equal(result.items?.[0]?.status, "new");
   assert.equal((await f.call("/import-memory/preview", { text: " " })).code, 400);
   assert.equal((await f.call("/import-memory/preview", { text: "- !" })).code, 422);
-  assert.deepEqual(f.hindsight.queries, []);
-  assert.deepEqual(f.hindsight.retained, []);
+  assert.ok(!f.read(() => true).includes("oolong"));
 
-  assert.equal(
-    (await f.call("/knowledge/import", { text: "I always order the oolong blend.", confirm: true })).status,
-    "stored",
-  );
+  assert.equal((await f.call("/knowledge/import", { text, confirm: true })).status, "stored");
   await app.close();
-  const kept = readdirSync(f.home, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => readFileSync(join(entry.parentPath, entry.name), "latin1"))
-    .join("\n");
-  assert.ok(!kept.includes("oolong"));
+  assert.ok(f.read((name) => name.endsWith(".md")).includes("oolong"));
+  assert.ok(!f.read((name) => !name.endsWith(".md")).includes("oolong"));
 });
 
 test("an import needs a confirmation, is screened again and skips what is known", {
   timeout: 15_000,
 }, async (t) => {
-  const f = await fixture(t);
+  const f = fixture(t);
   await f.open();
   await f.ready();
   const text = "My sister Ada lives in Lyon.";
@@ -298,59 +227,62 @@ test("an import needs a confirmation, is screened again and skips what is known"
     assert.equal((await f.call("/knowledge/check", { text: bad })).code, code);
     assert.equal((await f.call("/knowledge/import", { text: bad, confirm: true })).code, code);
   }
-  assert.equal(f.hindsight.retained.length, 0);
-  assert.ok(!f.hindsight.queries.some((query) => query.includes("hunter22")));
+  assert.deepEqual(await f.known(), []);
 
   const stored = await f.call("/knowledge/import", { text, confirm: true });
   assert.equal(stored.status, "stored");
-  assert.equal(stored.facts?.[0]?.source, "import");
-  assert.match(f.hindsight.retained[0]!.document_id, /^import-[0-9a-f]{32}$/);
-  assert.equal(f.hindsight.retained[0]!.content, `Owner: ${text}`);
+  assert.deepEqual([stored.facts?.[0]?.text, stored.facts?.[0]?.source], [text, "import"]);
 
   const again = "Owner's sister Ada lives in Lyon";
   assert.equal((await f.call("/knowledge/check", { text: again })).status, "known");
   assert.equal((await f.call("/knowledge/import", { text: again, confirm: true })).status, "known");
-  assert.equal(f.hindsight.retained.length, 1);
+  assert.deepEqual(await f.known(), [text]);
 
   // One word apart can be a correction, so the owner decides.
   const moved = "My younger sister Ada lives in Lyon.";
   const similar = await f.call("/knowledge/check", { text: moved });
   assert.deepEqual([similar.status, similar.facts?.[0]?.text], ["similar", text]);
   assert.equal((await f.call("/knowledge/import", { text: moved, confirm: true })).status, "stored");
-
-  f.hindsight.records = false;
-  const nothing = await f.call("/knowledge/import", { text: "Hello there.", confirm: true });
-  assert.deepEqual([nothing.status, nothing.facts], ["unrecorded", []]);
+  assert.deepEqual(await f.known(), [text, moved]);
 });
 
 test("importing again after a lost answer does not make a second copy", { timeout: 15_000 }, async (t) => {
-  const f = await fixture(t);
+  const append = Archive.prototype.append;
+  const documents: string[] = [];
+  t.mock.method(
+    Archive.prototype,
+    "append",
+    async function (this: Archive, ...args: Parameters<Archive["append"]>) {
+      documents.push(args[0]);
+      const stored = await append.apply(this, args);
+      if (documents.length === 1) throw new Error("The answer is lost");
+      return stored;
+    },
+  );
+  const f = fixture(t);
   await f.open();
   await f.ready();
   const request = { text: "I prefer trains.", confirm: true };
-  f.hindsight.lose = 1;
   assert.equal((await f.call("/knowledge/import", request)).code, 502);
   assert.equal((await f.call("/knowledge/import", request)).status, "known");
-  assert.equal(f.hindsight.facts.length, 1);
-  // Even when Hindsight worded the fact in its own way.
-  f.hindsight.facts[0]!.text = "Rail travel is what they like best.";
-  assert.equal((await f.call("/knowledge/import", request)).status, "known");
-  assert.equal(f.hindsight.retained.length, 1);
+  assert.deepEqual(await f.known(), ["I prefer trains."]);
+  assert.equal(documents.length, 1);
+  assert.match(documents[0]!, /^import-[0-9a-f]{32}$/);
 });
 
 test("offline memory refuses imports, and the preview still works", async (t) => {
-  const f = await fixture(t);
-  f.hindsight.up = false;
+  t.mock.method(Archive.prototype, "open", async () => {
+    throw new Error("The disk is away");
+  });
+  const f = fixture(t);
   await f.open();
   assert.equal((await f.call("/import-memory/preview", { text: "- I like tea." })).code, 200);
   assert.equal((await f.call("/knowledge/check", { text: "I like tea." })).code, 503);
   assert.equal((await f.call("/knowledge/import", { text: "I like tea.", confirm: true })).code, 503);
-  assert.deepEqual(f.hindsight.retained, []);
 });
 
 /** As much of an element as the page's script uses. */
 class Node {
-  id = "";
   value = "";
   textContent = "";
   className = "";
@@ -359,6 +291,7 @@ class Node {
   disabled = false;
   checked = false;
   open = false;
+  files: Blob[] = [];
   children: Node[] = [];
   onclick?: () => unknown;
   onchange?: () => unknown;
@@ -388,7 +321,7 @@ class Node {
 const SCRIPT = readFileSync(join(import.meta.dirname, "../plugins/importer/app.js"), "utf8");
 
 /** The page's script against the real routes. */
-function openPage(send: (path: string, body?: unknown) => Promise<Response> | Response) {
+function openPage(send: (path: string, init: RequestInit) => Promise<Response> | Response) {
   const nodes = new Map<string, Node>();
   const $ = (id: string) => {
     let node = nodes.get(id);
@@ -403,12 +336,14 @@ function openPage(send: (path: string, body?: unknown) => Promise<Response> | Re
   runInNewContext(SCRIPT, {
     document: { getElementById: $, createElement: () => new Node() },
     navigator: { clipboard: { writeText: async (text: string) => copied.push(text) } },
-    fetch: async (path: string, init: { body: string }) => send(path, JSON.parse(init.body)),
+    fetch: async (path: string, init: RequestInit) => send(path, init),
   });
+  const submit = (id: string) => $(id).onsubmit!({ preventDefault() {} });
   const rows = () =>
     $("items").children.map((row) => ({
       box: row.children[0]!.children[0]!,
       field: row.children[1]!,
+      notes: row.children.slice(2).map(({ textContent }) => textContent),
       about: row.children.at(-1)!,
     }));
   return {
@@ -421,13 +356,17 @@ function openPage(send: (path: string, body?: unknown) => Promise<Response> | Re
         .map(({ field }) => field.value),
     async paste(text: string) {
       $("pasted").value = text;
-      await $("pasteForm").onsubmit!({ preventDefault() {} });
+      await submit("pasteForm");
+    },
+    async choose(name: string, content: string) {
+      $("file").files = [Object.assign(new Blob([content]), { name })];
+      await submit("fileForm");
     },
     /** Presses Import and answers the question. */
     async import(yes: boolean) {
       const done = $("import").onclick!();
       assert.equal($("ask").open, true);
-      if (yes) $("askForm").onsubmit!({ preventDefault() {} });
+      if (yes) submit("askForm");
       else $("no").onclick!();
       await done;
     },
@@ -437,10 +376,10 @@ function openPage(send: (path: string, body?: unknown) => Promise<Response> | Re
 test("the page imports only what is ticked, in its edited wording, after a yes", {
   timeout: 15_000,
 }, async (t) => {
-  const f = await fixture(t);
+  const f = fixture(t);
   await f.open();
   await f.ready();
-  f.hindsight.facts.push({ id: "old", text: "Owner likes tea.", type: "world" });
+  await f.call("/knowledge/import", { text: "Owner likes tea.", confirm: true });
   const page = openPage(f.send);
   await page.$("copy").onclick!();
   assert.deepEqual(page.copied, [PROMPT]);
@@ -462,12 +401,9 @@ test("the page imports only what is ticked, in its edited wording, after a yes",
   assert.deepEqual(page.ticked(), ["I prefer night trains."]);
 
   await page.import(false);
-  assert.deepEqual(f.hindsight.retained, []);
+  assert.deepEqual(await f.known(), ["Owner likes tea."]);
   await page.import(true);
-  assert.deepEqual(
-    f.hindsight.retained.map(({ content }) => content),
-    ["Owner: I prefer night trains."],
-  );
+  assert.deepEqual(await f.known(), ["I prefer night trains.", "Owner likes tea."]);
   assert.match(page.$("note").textContent, /1 fact imported/);
   assert.equal(page.$("import").disabled, true);
 });
@@ -475,14 +411,14 @@ test("the page imports only what is ticked, in its edited wording, after a yes",
 test("the page keeps the list while memory is offline, and goes on after a failure", {
   timeout: 15_000,
 }, async (t) => {
-  const f = await fixture(t);
+  const f = fixture(t);
   await f.open();
   await f.ready();
   let away = true;
-  const page = openPage((path, body) => {
+  const page = openPage((path, init) => {
     if (away && path.startsWith("/knowledge"))
       return Response.json({ error: "Memory is away." }, { status: 503 });
-    return f.send(path, body);
+    return f.send(path, init);
   });
   await page.paste("- I like tea.\n- I prefer trains.");
   assert.equal(page.$("offline").hidden, false);
@@ -498,16 +434,58 @@ test("the page keeps the list while memory is offline, and goes on after a failu
   away = true;
   await page.import(true);
   assert.equal(page.$("note").className, "bad");
-  assert.deepEqual(f.hindsight.retained, []);
   assert.equal(page.ticked().length, 2);
 
   away = false;
+  assert.deepEqual(await f.known(), []);
   await page.import(true);
-  assert.equal(f.hindsight.retained.length, 2);
+  assert.deepEqual(await f.known(), ["I like tea.", "I prefer trains."]);
+});
+
+test("the page shows a file's messages, and asks the named model only when told to", {
+  timeout: 15_000,
+}, async (t) => {
+  let asked = 0;
+  const ask: Ask = async (_purpose, input) => {
+    asked++;
+    const { claims } = input as { claims?: { claim: number }[] };
+    if (claims) return { verdicts: claims.map(({ claim }) => ({ claim, verdict: "ok" })), missed: [] };
+    const fact = { kind: "fact", salience: "normal", confidence: 0.9, evidence: ["1"] };
+    return { claims: [{ ...fact, text: "The owner lives in Lyon.", quote: "I live in Lyon" }], more: false };
+  };
+  const f = fixture(t, { importer: importerWith(() => ask), memory });
+  await f.open();
+  await f.ready();
+  const page = openPage(f.send);
+  const message = { sender: "human", text: "I live in Lyon.", created_at: "2025-03-14T10:00:00Z" };
+  const secret = { sender: "human", text: "My password is hunter22" };
+  await page.choose("chats.json", JSON.stringify([{ name: "Moving", chat_messages: [message, secret] }]));
+
+  assert.match(page.$("source").textContent, /chats\.json: 1 chat from Claude\. 1 message left out/);
+  assert.equal(page.$("part").hidden, false);
+  assert.deepEqual(
+    page.$("messages").children.map(({ children }) => children.map(({ textContent }) => textContent)),
+    [["I live in Lyon.", "Moving, 2025-03-14"]],
+  );
+  assert.equal(page.$("summarize").textContent, `Find facts with ${f.model}`);
+  assert.equal(asked, 0);
+
+  await page.$("summarize").onclick!();
+  assert.ok(asked > 0);
+  assert.equal(page.$("part").hidden, true);
+  assert.deepEqual(page.ticked(), ["The owner lives in Lyon."]);
+  assert.equal(page.rows()[0]!.notes[0], "You wrote: “I live in Lyon” (Moving, 2025-03-14)");
+  assert.deepEqual(await f.known(), []);
+  await page.import(true);
+  assert.deepEqual(await f.known(), ["The owner lives in Lyon."]);
+
+  await page.choose("other.json", "{}");
+  assert.equal(page.$("note").className, "bad");
+  assert.match(page.$("note").textContent, /No chats of yours/);
 });
 
 test("without the memory plugin the page says that nothing can be imported", async (t) => {
-  const f = await fixture(t, { importer });
+  const f = fixture(t, { importer });
   await f.open();
   const page = openPage(f.send);
   await page.paste("- I like tea.");

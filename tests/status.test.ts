@@ -36,19 +36,17 @@ const text =
   };
 const silence: Answer = () => {};
 
-/** One local server that stands in for both the inference server and Hindsight, and records what it is asked. */
+/** A local server that stands in for the inference server, and records what it is asked. */
 async function upstream(t: TestContext) {
   const seen: { route: string; authorization?: string }[] = [];
-  const answers: Record<"model" | "memory", Answer> = {
+  const answers: Record<"model", Answer> = {
     model: json({ object: "list", data: [{ id: "other" }, { id: "org/brain" }] }),
-    memory: json({ status: "healthy" }),
   };
   const server = createServer((request, response) => {
     const route = `${request.method} ${request.url}`;
     const { authorization } = request.headers;
     seen.push({ route, ...(authorization === undefined ? {} : { authorization }) });
     if (route === "GET /v1/models") answers.model(response);
-    else if (route === "GET /health") answers.memory(response);
     else json({ error: "Unexpected request" }, 404)(response);
   });
   server.listen(0, "127.0.0.1");
@@ -64,10 +62,16 @@ async function upstream(t: TestContext) {
   return { seen, answers, close, port: (server.address() as AddressInfo).port };
 }
 
-const memory: Plugin = (zorro) => {
-  zorro.services.recall = async () => "";
-  return {};
-};
+/** What the memory plugin answers at GET /memory/status. */
+const MEMORY = { ready: true, enabled: true, claims: 3, mode: "local" };
+
+/** A memory plugin that tells this state, and fails the test when it is asked to recall anything. */
+const remembering =
+  (status: () => Response | Promise<Response>): Plugin =>
+  (zorro) => {
+    zorro.services.recall = () => assert.fail("The status must not look into the memory");
+    return { routes: { "GET /memory/status": status } };
+  };
 
 const ROOMY = async () => ({ bavail: 50 * 1024 ** 2, blocks: 100 * 1024 ** 2, bsize: 1024 });
 
@@ -121,7 +125,7 @@ async function fixture(
         models: [{ id: "org/brain", context: 65_536 }],
       },
     },
-    plugins: { memory: { port: servers.port } },
+    plugins: { memory: {} },
     ...changes,
   };
   const home = mkdtempSync(join(tmpdir(), "zorro-status-"));
@@ -130,7 +134,11 @@ async function fixture(
     home,
     models: buildModels(config),
     persona: "test",
-    plugins: { memory, ...plugins, status: createStatus({ space: ROOMY, ...options }) },
+    plugins: {
+      memory: remembering(() => Response.json(MEMORY)),
+      ...plugins,
+      status: createStatus({ space: ROOMY, ...options }),
+    },
   });
   t.after(async () => {
     await app.close();
@@ -163,17 +171,22 @@ const part = (report: Report, id: Component["id"]) => {
   return found;
 };
 
-test("looking tells what is set up without asking any server", async (t) => {
+test("looking tells what is set up, and how memory is, without asking any server", async (t) => {
   const f = await fixture(t, { plugins: { chat } });
   for (const method of ["GET", "HEAD"])
     assert.equal((await f.app.fetch(new Request("http://localhost/status", { method }))).status, 200);
   const report = await f.data();
 
   assert.equal(report.state, "unchecked");
-  for (const id of ["model", "memory"] as const) {
-    assert.deepEqual([part(report, id).configured, part(report, id).state], [true, "unchecked"], id);
-    assert.equal(part(report, id).checkedAt, undefined);
-  }
+  assert.deepEqual([part(report, "model").configured, part(report, "model").state], [true, "unchecked"]);
+  assert.equal(part(report, "model").checkedAt, undefined);
+  assert.deepEqual(part(report, "memory"), {
+    id: "memory",
+    name: "Memory",
+    configured: true,
+    state: "healthy",
+    detail: "Memory is ready.",
+  });
   assert.equal(part(report, "model").name, "Model local/org/brain");
   assert.equal(part(report, "storage").state, "healthy");
   assert.deepEqual(report.disk, { freeBytes: 50 * 1024 ** 3, totalBytes: 100 * 1024 ** 3 });
@@ -185,28 +198,23 @@ test("looking tells what is set up without asking any server", async (t) => {
   assert.deepEqual(f.outside, []);
 });
 
-test("a check asks the two configured servers once, and only the model server gets the key", async (t) => {
+test("a check asks the model server once, with its key", async (t) => {
   let clock = Date.parse("2030-01-01T00:00:00Z");
   const f = await fixture(t, { now: () => clock });
   const [report, same] = await Promise.all([f.check(), f.check()]);
   assert.deepEqual(same.components, report.components);
-  assert.deepEqual(
-    f.servers.seen.toSorted((a, b) => a.route.localeCompare(b.route)),
-    [{ route: "GET /health" }, { route: "GET /v1/models", authorization: `Bearer ${SECRET}` }],
-  );
+  assert.deepEqual(f.servers.seen, [{ route: "GET /v1/models", authorization: `Bearer ${SECRET}` }]);
   assert.equal(report.state, "healthy");
-  for (const id of ["model", "memory"] as const) {
-    assert.equal(part(report, id).state, "healthy", id);
-    assert.equal(part(report, id).checkedAt, "2030-01-01T00:00:00.000Z");
-    assert.ok(part(report, id).latencyMs! >= 0);
-  }
+  assert.equal(part(report, "model").state, "healthy");
+  assert.equal(part(report, "model").checkedAt, "2030-01-01T00:00:00.000Z");
+  assert.ok(part(report, "model").latencyMs! >= 0);
 
-  // The answers stay for a while, and are not taken for news later.
+  // The answer stays for a while, and is not taken for news later.
   clock += 9 * 60_000;
   assert.equal((await f.data()).state, "healthy");
   clock += 60_000;
   assert.equal((await f.data()).state, "unchecked");
-  assert.equal(f.servers.seen.length, 2);
+  assert.equal(f.servers.seen.length, 1);
   assert.deepEqual(f.outside, []);
   assert.equal(f.logs.join("\n").includes(SECRET), false);
 });
@@ -237,22 +245,61 @@ test("a broken inference server is told apart from a working one", async (t) => 
   assert.doesNotMatch(f.logs.join("\n"), new RegExp(`${SECRET}|${PRIVATE}`));
 });
 
-test("a broken Hindsight is told apart from a working one", async (t) => {
-  const f = await fixture(t);
-  const cases: [string, Answer, Component["state"]][] = [
-    ["not ready", json({ status: PRIVATE }, 503), "unhealthy"],
-    ["says so itself", json({ status: "unhealthy", reason: PRIVATE }), "unhealthy"],
-    ["another program", text(PRIVATE, "text/html"), "unhealthy"],
-    ["broken JSON", text("{", "application/json"), "unhealthy"],
-    ["well again", json({}), "healthy"],
+test("memory counts as ready only when it says so, and its words are not passed on", async (t) => {
+  let status: () => Response | Promise<Response> = () => Response.json(MEMORY);
+  const f = await fixture(t, { plugins: { memory: remembering(() => status()) } });
+  await f.check();
+  const type = { "content-type": "application/json" };
+  const cases: [string, typeof status, Component["state"], RegExp][] = [
+    ["not ready", () => Response.json({ ...MEMORY, ready: false }), "unhealthy", /not ready/],
+    ["an error", () => Response.json({ ...MEMORY, lastError: PRIVATE }), "degraded", /reports an error/],
+    ["HTTP error", () => Response.json({ error: PRIVATE }, { status: 503 }), "unhealthy", /HTTP 503/],
+    ["a web page", () => new Response(PRIVATE), "unhealthy", /expected form/],
+    ["broken JSON", () => new Response("{", { headers: type }), "unhealthy", /expected form/],
+    ["another form", () => Response.json({ status: PRIVATE }), "unhealthy", /expected form/],
+    ["words for flags", () => Response.json({ ...MEMORY, ready: PRIVATE }), "unhealthy", /expected form/],
+    ["throws", () => Promise.reject(new Error(PRIVATE)), "unhealthy", /could not tell/],
+    ["well again", () => Response.json({ ...MEMORY, lastCaptureAt: 1 }), "healthy", /is ready/],
   ];
-  for (const [name, answer, state] of cases) {
-    f.servers.answers.memory = answer;
-    const report = await f.check();
+  for (const [name, answer, state, detail] of cases) {
+    status = answer;
+    // Without another check: a look is enough.
+    const report = await f.data();
     assert.equal(part(report, "memory").state, state, name);
+    assert.match(part(report, "memory").detail, detail, name);
+    assert.equal(part(report, "memory").configured, true, name);
     assert.equal(part(report, "model").state, "healthy", name);
     assert.equal(report.state, state, name);
   }
+  assert.equal(f.servers.seen.length, 1);
+  assert.deepEqual(f.outside, []);
+  assert.equal(f.logs.join("\n").includes(PRIVATE), false);
+});
+
+test("silent memory is reported within the time limit", { timeout: 20_000 }, async (t) => {
+  const never = new Promise<Response>(() => {});
+  const f = await fixture(t, { timeout: 300, plugins: { memory: remembering(() => never) } });
+  const slow = part(await f.data(), "memory");
+  assert.equal(slow.state, "unhealthy");
+  assert.match(slow.detail, /in time/);
+});
+
+test("a memory plugin without a state is not taken for a working one", async (t) => {
+  const recallOnly: Plugin = (zorro) => {
+    zorro.services.recall = async () => "";
+    return {};
+  };
+  const f = await fixture(t, { plugins: { memory: recallOnly } });
+  const found = part(await f.data(), "memory");
+  assert.equal(found.state, "unhealthy");
+  assert.match(found.detail, /does not tell its state/);
+});
+
+test("a port from the earlier memory server is not asked", async (t) => {
+  const earlier = await upstream(t);
+  const f = await fixture(t, { config: { plugins: { memory: { port: earlier.port } } } });
+  assert.equal(part(await f.check(), "memory").state, "healthy");
+  assert.deepEqual(earlier.seen, []);
 });
 
 test("a redirect is not followed, so the key stays with its server", async (t) => {
@@ -263,29 +310,31 @@ test("a redirect is not followed, so the key stays with its server", async (t) =
   const report = await f.check();
   assert.equal(part(report, "model").state, "unhealthy");
   assert.match(part(report, "model").detail, /redirects/);
-  assert.deepEqual(f.servers.seen.map(({ route }) => route).sort(), ["GET /health", "GET /v1/models"]);
+  assert.deepEqual(
+    f.servers.seen.map(({ route }) => route),
+    ["GET /v1/models"],
+  );
 });
 
-test("servers that are away or silent are reported within the time limit", { timeout: 20_000 }, async (t) => {
+test("a server that is away or silent is reported within the time limit", { timeout: 20_000 }, async (t) => {
   const f = await fixture(t, { timeout: 300 });
-  f.servers.answers.model = silence;
   // The start of an answer that never ends.
-  f.servers.answers.memory = (response) => {
+  const unfinished: Answer = (response) => {
     response.writeHead(200, { "content-type": "application/json" });
-    response.write('{"status":');
+    response.write('{"data":');
   };
-  const slow = await f.check();
-  for (const id of ["model", "memory"] as const) {
-    assert.equal(part(slow, id).state, "unhealthy", id);
-    assert.match(part(slow, id).detail, /in time/, id);
+  for (const answer of [silence, unfinished]) {
+    f.servers.answers.model = answer;
+    const slow = part(await f.check(), "model");
+    assert.equal(slow.state, "unhealthy");
+    assert.match(slow.detail, /in time/);
   }
 
   await f.servers.close();
   const away = await f.check();
-  for (const id of ["model", "memory"] as const) {
-    assert.equal(part(away, id).state, "unhealthy", id);
-    assert.match(part(away, id).detail, /could not be reached/, id);
-  }
+  assert.equal(part(away, "model").state, "unhealthy");
+  assert.match(part(away, "model").detail, /could not be reached/);
+  assert.equal(part(away, "memory").state, "healthy");
   assert.equal(away.state, "unhealthy");
 });
 
@@ -303,13 +352,22 @@ test("what is off or not set up is not asked", async (t) => {
   assert.deepEqual([enabled.status, enabled.chat, enabled.memory, enabled.web], [true, true, false, false]);
 });
 
-test("Hindsight being off does not count against the rest", async (t) => {
-  const f = await fixture(t, { config: { plugins: { memory: false } } });
-  assert.equal((await f.check()).state, "healthy");
-  assert.deepEqual(
-    f.servers.seen.map(({ route }) => route),
-    ["GET /v1/models"],
-  );
+test("the memory plugin being off does not count against the rest, and it is not asked", async (t) => {
+  const memory = remembering(() => assert.fail("Memory is off"));
+  const f = await fixture(t, { config: { plugins: { memory: false } }, plugins: { memory } });
+  const report = await f.check();
+  assert.equal(report.state, "healthy");
+  assert.equal(part(report, "memory").state, "disabled");
+  assert.match(part(report, "memory").detail, /plugin is off/);
+});
+
+test("memory that is switched off by itself does not count against the rest either", async (t) => {
+  const off = () => Response.json({ ...MEMORY, ready: false, enabled: false });
+  const f = await fixture(t, { plugins: { memory: remembering(off) } });
+  const report = await f.check();
+  assert.equal(report.state, "healthy");
+  assert.deepEqual([part(report, "memory").configured, part(report, "memory").state], [false, "disabled"]);
+  assert.match(part(report, "memory").detail, /switched off/);
 });
 
 test("a key or address that is not safe to send is refused without quoting it", async (t) => {

@@ -1,7 +1,7 @@
 /** Checks that run in code on what the owner wrote, before any memory store or background model sees it. */
 
 /** Look-alike characters and invisible ones must not hide a secret from the patterns below. */
-const plain = (text: string) =>
+export const plain = (text: string) =>
   text
     .normalize("NFKC")
     .replace(/\p{Cf}/gu, "")

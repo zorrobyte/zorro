@@ -1,5 +1,6 @@
 /** The /knowledge page: one self-contained document. */
 import { createHash } from "node:crypto";
+import { CONTROLS_HTML, CONTROLS_SCRIPT, CONTROLS_STYLE } from "./memory-ui.ts";
 
 const STYLE = `
   :root { color-scheme: light dark; --bg: light-dark(#fbfaf8, #161514); --fg: light-dark(#1d1b19, #ece8e3);
@@ -28,10 +29,10 @@ const STYLE = `
   dialog { width: min(440px, calc(100vw - 32px)); color: var(--fg); background: var(--bg); border: 1px solid var(--line);
     border-radius: 16px; padding: 20px; overflow-wrap: anywhere; } dialog::backdrop { background: rgb(0 0 0 / .4); }
   dialog form { margin: 0; } dialog p { margin: 0; } dialog .row { justify-content: flex-end; }
-`;
+${CONTROLS_STYLE}`;
 
 // The script must not contain backslashes, backticks or a dollar sign before a brace.
-const SCRIPT = `
+const FACTS_SCRIPT = `
   const $ = (id) => document.getElementById(id);
   const el = (tag, props, ...kids) => {
     const node = Object.assign(document.createElement(tag), props);
@@ -41,7 +42,8 @@ const SCRIPT = `
   const SOURCES = { chat: "from your chat", owner: "written by you here" };
   let ticket = 0, draftId = crypto.randomUUID();
 
-  const note = (text, bad) => { $("note").textContent = text; $("note").className = bad ? "bad" : ""; };
+  const teller = (node) => (text, bad) => { node.textContent = text; node.className = bad ? "bad" : ""; };
+  const note = teller($("note"));
   const saved = (stored) => "Saved as: " + stored.map((fact) => "“" + fact.text + "”").join(" ");
 
   async function call(path, body) {
@@ -54,21 +56,25 @@ const SCRIPT = `
       throw new Error("Couldn’t reach Zorro. Try again.");
     }
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(data.error || "Something went wrong.");
+    if (!response.ok) throw Object.assign(new Error(data.error || "Something went wrong."), { data });
     return data;
   }
   // One action at a time per button, which is off while it runs.
-  const run = (task) => async (event) => {
+  const run = (task, say = note) => async (event) => {
     event?.preventDefault?.();
     const button = event?.submitter ?? event?.currentTarget;
     const lock = button instanceof HTMLButtonElement ? button : undefined;
     if (lock) lock.disabled = true;
-    try { await task(event); } catch (error) { note(error.message, true); }
+    try { await task(event); } catch (error) { say(error.message, true); }
     if (lock) lock.disabled = false;
   };
 
-  function confirmForget(fact) {
-    $("target").textContent = "“" + fact.text + "”";
+  function ask({ title, text, limits = "", ok, no = "Cancel" }) {
+    $("askTitle").textContent = title;
+    $("target").textContent = text;
+    $("limits").textContent = limits;
+    $("yes").textContent = ok;
+    $("no").textContent = no;
     $("ask").returnValue = "";
     return new Promise((done) => {
       $("ask").onclose = () => done($("ask").returnValue === "ok");
@@ -79,13 +85,32 @@ const SCRIPT = `
   $("askForm").onsubmit = (event) => { event.preventDefault(); $("ask").close("ok"); };
   $("no").onclick = () => $("ask").close("");
 
+  // Nothing is forgotten without a confirmation. The answer says what forgetting would not reach.
+  async function limitsOf(id) {
+    try {
+      return (await call("/knowledge/forget", { ids: [id] })).remains;
+    } catch (error) {
+      if (error.data?.remains) return error.data.remains;
+      throw error;
+    }
+  }
+  const local = (href) => new URL(href, location.origin).origin === location.origin;
+
   function row(fact) {
     const said = fact.at ? new Date(fact.at).toLocaleDateString([], { dateStyle: "medium" }) : "";
-    const meta = [said && "Said " + said, SOURCES[fact.source]].filter(Boolean).join(", ");
+    const meta = [said && "Said " + said, !fact.origin && SOURCES[fact.source]].filter(Boolean).join(", ");
     const edit = el("button", { type: "button", textContent: "Correct" });
     const forget = el("button", { type: "button", textContent: "Forget", className: "bad" });
     const item = el("li", {}, el("p", { textContent: fact.text }));
     if (meta) item.append(el("p", { textContent: meta, className: "dim" }));
+    if (fact.origin) {
+      const { label, href } = fact.origin;
+      item.append(el("p", { textContent: label, className: "dim" }));
+      if (href && local(href)) item.append(el("a", { href, textContent: href.includes("/message/") ? "Open the first message" : "Open the chat" }));
+    }
+    if (fact.path) item.append(el("p", {
+      textContent: "In the log: " + fact.path + (fact.line ? ", line " + fact.line : ""), className: "dim",
+    }));
     if (fact.secret) item.append(el("p", {
       textContent: "This looks like a password, code or account number. Zorro does not use it. You can forget it here.", className: "bad",
     }));
@@ -101,8 +126,14 @@ const SCRIPT = `
       const kept = [...item.childNodes];
       cancel.onclick = () => { item.replaceChildren(...kept); edit.focus(); };
       form.onsubmit = run(async () => {
+        const text = field.value;
+        if (!(await ask({
+          title: "Correct this fact?", text: "“" + fact.text + "” will be replaced by “" + text + "”.", ok: "Correct",
+          limits: "The original chat messages stay as they are.",
+        }))) return;
         note("Saving…");
-        const { stored } = await call("/knowledge/correct", { id: fact.id, text: field.value, requestId });
+        const { stored } = await call("/knowledge/correct", { id: fact.id, text, requestId });
+        refreshMemory();
         await load();
         note(saved(stored));
       });
@@ -110,8 +141,10 @@ const SCRIPT = `
       field.focus();
     };
     forget.onclick = run(async () => {
-      if (!(await confirmForget(fact))) return;
+      const limits = await limitsOf(fact.id);
+      if (!(await ask({ title: "Forget this fact?", text: "“" + fact.text + "”", limits, ok: "Forget", no: "Keep it" }))) return;
       const { remains } = await call("/knowledge/forget", { ids: [fact.id], confirm: true });
+      refreshMemory();
       await load();
       note("Forgotten. " + remains);
     });
@@ -138,11 +171,13 @@ const SCRIPT = `
     const { stored } = await call("/knowledge/add", { text: $("text").value, requestId: draftId });
     draftId = crypto.randomUUID();
     if (stored.length) $("text").value = "";
+    refreshMemory();
     await load();
     note(stored.length ? saved(stored) : "Nothing new was recorded. Zorro may already know this, or a full sentence may help.");
   });
   run(load)();
 `;
+const SCRIPT = FACTS_SCRIPT + CONTROLS_SCRIPT;
 
 export const PAGE = `<!doctype html>
 <html lang="en">
@@ -154,7 +189,7 @@ export const PAGE = `<!doctype html>
   <a href="/">← Chat</a>
   <h1>What Zorro knows about you</h1>
 </header>
-<main>
+<main>${CONTROLS_HTML}
   <form id="add">
     <h2><label for="text">Tell Zorro something</label></h2>
     <textarea id="text" maxlength="1000" required placeholder="My sister Ada lives in Lyon."></textarea>
@@ -171,10 +206,10 @@ export const PAGE = `<!doctype html>
 </main>
 <dialog id="ask" aria-labelledby="askTitle">
   <form id="askForm">
-    <h2 id="askTitle">Forget this fact?</h2>
+    <h2 id="askTitle"></h2>
     <p id="target"></p>
-    <p class="dim">The original chat messages, notes from background reviews and backups stay as they are.</p>
-    <div class="row"><button id="no" type="button">Keep it</button><button class="main">Forget</button></div>
+    <p id="limits" class="dim"></p>
+    <div class="row"><button id="no" type="button"></button><button id="yes" class="main"></button></div>
   </form>
 </dialog>
 <script>${SCRIPT}</script>

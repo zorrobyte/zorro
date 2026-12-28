@@ -5,25 +5,28 @@ import { hasSecret, optsOut } from "../memory/screen.ts";
 /** More than anyone wants to look through at once. The rest can follow in a second round. */
 export const MAX_ITEMS = 300;
 
-export interface Item {
+export interface Found {
   text: string;
   /** The heading it stood under. Only shown, never imported. */
   category?: string;
+  /** What the owner wrote in an exported chat, and where. Only shown too. */
+  source?: { quote: string; chat: string; at?: number };
+}
+
+export interface Item extends Found {
   /** `repeat` says the same as an earlier item. The last three cannot be imported as they are. */
   status: "new" | "repeat" | "secret" | "private" | "long";
 }
 
-export interface Preview {
+export interface Reviewed {
   items: Item[];
-  /** Lines around the list, such as an introduction, that were not taken as statements. */
-  skipped: number;
   /** Statements past the limit. */
   left: number;
 }
 
-interface Found {
-  text: string;
-  category?: string;
+export interface Preview extends Reviewed {
+  /** Lines around the list, such as an introduction, that were not taken as statements. */
+  skipped: number;
 }
 
 const BULLET = /^(\s*)(?:[-*•–+]|\d{1,3}[.)])\s+(.*)$/;
@@ -37,7 +40,7 @@ const plain = (text: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** Without Markdown, and with its date behind it, because Hindsight dates the statement itself by the import. */
+/** Without Markdown, and with its date behind it, because memory dates the statement itself by the import. */
 function tidy(raw: string): string {
   const text = plain(raw);
   const [, date, rest] = DATED.exec(text) ?? [];
@@ -143,8 +146,8 @@ function read(pasted: string): { found: Found[]; skipped: number } {
   return fromLines(text);
 }
 
-export function preview(pasted: string, owner: string): Preview {
-  const { found, skipped } = read(pasted);
+/** Marks what can be imported as it is. */
+export function review(found: readonly Found[], owner: string): Reviewed {
   const stated = found
     .map((item) => ({ item, key: statementKey(item.text, owner) }))
     .filter(({ key }) => key !== "");
@@ -163,5 +166,10 @@ export function preview(pasted: string, owner: string): Preview {
             : "new";
     return { ...item, status };
   });
-  return { items, skipped, left: stated.length - items.length };
+  return { items, left: stated.length - items.length };
+}
+
+export function preview(pasted: string, owner: string): Preview {
+  const { found, skipped } = read(pasted);
+  return { ...review(found, owner), skipped };
 }

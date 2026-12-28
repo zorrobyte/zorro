@@ -1,4 +1,4 @@
-/** The page at /import-memory. The pasted text lives in this page only; a reload drops it. */
+/** The page at /import-memory. What is pasted or found in a file lives in this page only; a reload drops it. */
 (() => {
   const $ = (id) => document.getElementById(id);
   const el = (tag, props, ...kids) => {
@@ -7,8 +7,9 @@
     return node;
   };
 
-  /** Checks running at once. Each one is a search in Hindsight. */
+  /** Checks running at once. Each one compares a statement with everything in memory. */
   const CHECKS = 4;
+  const MAX_FILE = 100 * 1024 * 1024;
   const BLOCKED = "It cannot be imported. Change it to import it.";
   const LABELS = {
     new: "",
@@ -24,60 +25,83 @@
     empty: "Nothing to import.",
     saving: "Importing…",
     stored: "Imported.",
-    unrecorded: "Nothing new was recorded. Zorro may know it already, or a fuller sentence may help.",
+    unrecorded: "Nothing new was recorded. A fuller sentence may help.",
     failed: "Not confirmed. Importing it again is safe.",
   };
   const CHOOSABLE = new Set(["new", "similar", "repeat", "unrecorded", "failed"]);
   const BAD = new Set(["secret", "private", "long", "blocked", "failed"]);
 
   let items = [];
-  /** Counts previews, so answers for an earlier one are dropped. */
+  /** Counts lists, so checks for an earlier one stop. */
   let round = 0;
   let busy = false;
+  let importing = false;
   let stopping = false;
   let online = false;
+  /** The parts of the owner's messages from a file that no model was asked about yet. */
+  let parts = [];
+  let model;
 
   const note = (text, bad) => {
     $("note").textContent = text;
     $("note").className = bad ? "bad" : "";
   };
-  const facts = (count) => `${count} ${count === 1 ? "fact" : "facts"}`;
+  const counted = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+  const facts = (count) => counted(count, "fact");
+  const sentences = (list) => list.filter(Boolean).join(" ");
   /** The server refused this statement itself, so others can still go through. */
   const refused = (error) => [400, 413, 422].includes(error.status);
 
-  async function call(path, body) {
+  const FALLBACKS = {
+    401: "You are signed out. Sign in again in another tab.",
+    404: "Long-term memory is switched off, so nothing can be imported.",
+    413: "This is too large.",
+  };
+
+  async function send(path, type, body) {
     let response;
     try {
-      response = await fetch(path, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      response = await fetch(path, { method: "POST", headers: { "content-type": type }, body });
     } catch {
       throw new Error("Couldn’t reach Zorro.");
     }
     const data = await response.json().catch(() => ({}));
     if (response.ok) return data;
-    const fallback =
-      response.status === 404
-        ? "Long-term memory is switched off, so nothing can be imported."
-        : response.status === 401
-          ? "You are signed out. Sign in again in another tab."
-          : "Something went wrong.";
-    throw Object.assign(new Error(data.error || fallback), { status: response.status });
+    const message = data.error || FALLBACKS[response.status] || "Something went wrong.";
+    throw Object.assign(new Error(message), { status: response.status, data });
   }
+  const call = (path, body) => send(path, "application/json", JSON.stringify(body));
 
   function refresh() {
     const chosen = items.filter((item) => item.chosen).length;
     const checking = items.some((item) => item.status === "checking");
     $("import").textContent = chosen ? `Import ${facts(chosen)}` : "Import";
     $("import").disabled = busy || checking || !online || !chosen;
-    $("stop").hidden = !busy;
-    for (const id of ["all", "none", "preview", "retry"]) $(id).disabled = busy;
+    $("stop").hidden = !importing;
+    for (const id of ["all", "none", "preview", "retry", "read"]) $(id).disabled = busy;
+    $("summarize").disabled = busy || !model;
     for (const item of items) {
       item.box.checked = item.chosen;
       item.box.disabled = busy || !CHOOSABLE.has(item.status);
       item.field.disabled = busy || item.status === "stored";
+    }
+  }
+
+  /** Runs one request with the page held still. Undefined when it failed, which the page then says. */
+  async function working(text, action) {
+    busy = true;
+    refresh();
+    note(text);
+    try {
+      const result = await action();
+      note("");
+      return result;
+    } catch (error) {
+      note(error.message, true);
+      return undefined;
+    } finally {
+      busy = false;
+      refresh();
     }
   }
 
@@ -89,6 +113,7 @@
   }
 
   const quoted = (found) => found.map((fact) => `“${fact.text}”`).join(" ");
+  const place = ({ chat, at }) => (at ? `${chat}, ${new Date(at).toISOString().slice(0, 10)}` : chat);
 
   function offline(error) {
     online = false;
@@ -177,38 +202,125 @@
     mark(item, found.status === "new" ? "unchecked" : found.status);
     const node = el("li", {}, el("label", {}, item.box), item.field);
     if (found.category) node.append(el("p", { textContent: found.category }));
+    if (found.source)
+      node.append(el("p", { textContent: `You wrote: “${found.source.quote}” (${place(found.source)})` }));
     node.append(item.about);
     return { item, node };
   }
 
+  /** Puts facts on the list, in place of what is there or after it. */
+  async function show(found, more, add) {
+    if (!add) {
+      round++;
+      items = [];
+      $("items").replaceChildren();
+    }
+    const rows = found.map((fact, index) => row(fact, items.length + index));
+    items = [...items, ...rows.map(({ item }) => item)];
+    $("items").append(...rows.map(({ node }) => node));
+    $("about").textContent = sentences([
+      `Found ${facts(items.length)}. Edit the wording or untick what Zorro should not keep.`,
+      ...more,
+    ]);
+    $("review").hidden = false;
+    $("done").hidden = true;
+    $("reviewTitle").focus();
+    await checkAll();
+  }
+  const showStatements = ({ items: found, skipped, left }) =>
+    show(found, [
+      skipped && `${counted(skipped, "other line was", "other lines were")} not read as facts.`,
+      left && `${facts(left)} more did not fit. Paste only the end of the list after this round.`,
+    ]);
+
   $("pasteForm").onsubmit = async (event) => {
     event.preventDefault();
     if (busy) return;
-    const mine = ++round;
-    note("Reading…");
-    let result;
-    try {
-      result = await call("/import-memory/preview", { text: $("pasted").value });
-    } catch (error) {
-      if (mine === round) note(error.message, true);
+    const result = await working("Reading…", () =>
+      call("/import-memory/preview", { text: $("pasted").value }),
+    );
+    if (result) await showStatements(result);
+  };
+
+  /** Shows what the next request would send, before the owner asks for it. */
+  function offer() {
+    const [next] = parts;
+    $("part").hidden = !next;
+    if (!next) return;
+    const size = next.reduce((sum, { text }) => sum + text.length, 0);
+    $("partAbout").textContent = sentences([
+      model
+        ? `This sends ${counted(next.length, "message")} of yours (${size} characters) to ${model}, the model of your main chat. It takes a few requests to find facts and check them against your words.`
+        : "No model is configured, so Zorro cannot look for facts.",
+      "Nothing is sent until you press the button, and nothing is saved until you confirm.",
+      parts.length > 1 && `${counted(parts.length - 1, "more part follows", "more parts follow")} after this one.`,
+    ]);
+    $("messages").replaceChildren(
+      ...next.map((message) =>
+        el("li", {}, el("p", { textContent: message.text }), el("p", { className: "dim", textContent: place(message) })),
+      ),
+    );
+    $("summarize").textContent = model ? `Find facts with ${model}` : "Find facts";
+    refresh();
+  }
+
+  $("fileForm").onsubmit = async (event) => {
+    event.preventDefault();
+    const [file] = $("file").files;
+    if (busy || !file) return;
+    if (file.size > MAX_FILE) {
+      note("This file is larger than 100 MB.", true);
       return;
     }
-    if (mine !== round) return;
-    const rows = result.items.map(row);
-    items = rows.map(({ item }) => item);
-    $("items").replaceChildren(...rows.map(({ node }) => node));
-    $("about").textContent = [
-      `Found ${facts(items.length)}. Edit the wording or untick what Zorro should not keep.`,
-      result.skipped && `${result.skipped} other ${result.skipped === 1 ? "line was" : "lines were"} not read as facts.`,
-      result.left && `${facts(result.left)} more did not fit. Paste only the end of the list after this round.`,
-    ]
-      .filter(Boolean)
-      .join(" ");
-    $("review").hidden = false;
-    $("done").hidden = true;
-    note("");
-    $("reviewTitle").focus();
-    await checkAll();
+    const result = await working("Reading the file…", () =>
+      send("/import-memory/upload", "application/octet-stream", file),
+    );
+    if (!result) return;
+    parts = result.parts ?? [];
+    model = result.model;
+    offer();
+    $("source").textContent = "";
+    if (result.kind === "facts") {
+      await showStatements(result);
+      return;
+    }
+    const { source, skipped, left } = result;
+    const messages = (count) => counted(count, "message");
+    $("source").textContent = sentences([
+      `${file.name}: ${counted(source.chats, "chat")} from ${source.formats.join(" and ")}.`,
+      !parts.length && "None of your messages in it can be used.",
+      skipped.secret && `${messages(skipped.secret)} left out because of a possible password, code or number.`,
+      skipped.private && `${messages(skipped.private)} left out because you asked not to keep them.`,
+      skipped.long && `${messages(skipped.long)} left out because of their length.`,
+      skipped.quoted && `${messages(skipped.quoted)} left out without words of your own.`,
+      source.unread && `${counted(source.unread, "entry", "entries")} could not be read as a chat.`,
+      left && `${messages(left)} past the limit. The newest chats come first.`,
+    ]);
+    if (parts.length) $("partTitle").focus();
+  };
+
+  $("summarize").onclick = async () => {
+    const [messages] = parts;
+    if (busy || !messages || !model) return;
+    const result = await working(`Asking ${model}…`, async () => {
+      try {
+        return await call("/import-memory/summarize", { messages, model });
+      } catch (error) {
+        // The owner sees the new name first, and then decides again.
+        if (error.data?.model) {
+          model = error.data.model;
+          offer();
+        }
+        throw error;
+      }
+    });
+    if (!result) return;
+    parts = parts.slice(1);
+    offer();
+    const dropped =
+      result.dropped && `${facts(result.dropped)} left out as outdated or with a date you did not write.`;
+    if (result.items.length) await show(result.items, [dropped], true);
+    else note(sentences(["No lasting facts found in these messages.", dropped]));
   };
 
   $("retry").onclick = () => checkAll();
@@ -257,12 +369,12 @@
     busy = true;
     stopping = false;
     refresh();
-    $("stop").hidden = true;
     if (!(await confirmed(chosen.length))) {
       busy = false;
       refresh();
       return;
     }
+    importing = true;
     refresh();
     const count = { stored: 0, known: 0, unrecorded: 0, blocked: 0 };
     let failure;
@@ -289,18 +401,17 @@
       }
     }
     busy = false;
+    importing = false;
     const open = chosen.filter((item) => item.chosen).length;
     note(
-      [
+      sentences([
         failure && `${failure.message} The import stopped.`,
         `${facts(count.stored)} imported.`,
         count.known && `${facts(count.known)} already known.`,
         count.unrecorded && `${facts(count.unrecorded)} not recorded.`,
         count.blocked && `${facts(count.blocked)} refused.`,
         open && `${facts(open)} still selected. Import again to go on.`,
-      ]
-        .filter(Boolean)
-        .join(" "),
+      ]),
       Boolean(failure),
     );
     $("done").hidden = !count.stored;

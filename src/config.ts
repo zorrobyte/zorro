@@ -74,8 +74,7 @@ providers:
 
 # Options per plugin. "name: false" switches one off.
 plugins:
-  memory:
-    port: 7801
+  memory: {}
   proactive:
     settings: { reviewTimes: ["08:30", "13:00", "17:30"] }
   # web:

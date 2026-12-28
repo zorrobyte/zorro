@@ -158,7 +158,7 @@ test("the reflections tab lists reflections and skills only, also under its old 
   assert.deepEqual((await open("#ideas", { "/intelligence": { items } })).headings, ["One idea"]);
 });
 
-test("links to pages the server does not have are hidden, such as Knowledge without Hindsight", async () => {
+test("links to pages the server does not have are hidden, such as Knowledge with memory turned off", async () => {
   const served = Object.fromEntries(
     ["/tasks", "/workspace", "/computer", "/connections", "/channels", "/feedback", "/preferences"].map(
       (path) => [path, {}],

@@ -54,6 +54,19 @@ export const PAGE = `<!doctype html>
     <textarea id="pasted" rows="8" maxlength="${MAX_PASTE}" required placeholder="- My sister Ada lives in Lyon."></textarea>
     <div class="row"><button id="preview" class="main">Preview</button></div>
   </form>
+  <form id="fileForm">
+    <h2><label for="file">Or choose an export of your chats</label></h2>
+    <p class="dim">From ChatGPT, Claude, Gemini or Meta AI, as ZIP, JSON or text, up to 100 MB. Zorro reads it once and does not keep it. Only messages you wrote are used, and the chats themselves are not brought over.</p>
+    <input id="file" type="file" accept=".zip,.json,.txt,.md" required>
+    <div class="row"><button id="read" class="main">Read file</button></div>
+    <p id="source" class="dim"></p>
+  </form>
+  <section id="part" aria-labelledby="partTitle" hidden>
+    <h2 id="partTitle" tabindex="-1">Find facts in your messages</h2>
+    <p id="partAbout" class="dim"></p>
+    <details><summary>Show these messages</summary><ul id="messages"></ul></details>
+    <div class="row"><button id="summarize" type="button" class="main">Find facts</button></div>
+  </section>
   <section id="review" aria-labelledby="reviewTitle" hidden>
     <h2 id="reviewTitle" tabindex="-1">3. Choose what to keep</h2>
     <p id="about" class="dim"></p>
@@ -68,7 +81,7 @@ export const PAGE = `<!doctype html>
 <dialog id="ask" aria-labelledby="askTitle">
   <form id="askForm">
     <h2 id="askTitle"></h2>
-    <p class="dim">Zorro’s memory reads each fact and may reword it. You can correct or forget facts later under Knowledge.</p>
+    <p class="dim">Each fact is saved in the words you see here. You can correct or forget facts later under Knowledge.</p>
     <div class="row end"><button id="no" type="button">Cancel</button><button class="main">Import</button></div>
   </form>
 </dialog>

@@ -1,11 +1,22 @@
-/** What the /knowledge API sends to pages. */
+/** What the /knowledge and /memory APIs send to pages. */
+import type { Memory, Page } from "./claims.ts";
 
-export interface ShownFact {
+/** The messages a fact was learned from. A fact can be traced to the group sent together, not to one of them. */
+export interface ChatOrigin {
+  label: string;
+  /** Opens the first of those messages, or only its chat when that message was deleted. */
+  href?: string;
+}
+
+/** `path` and `line` are where the fact stands in the dated log, when that is known. */
+export interface ShownFact extends Partial<Pick<Memory, "path" | "line">> {
   id: string;
   text: string;
   /** When the owner said it. */
   at?: string;
   source?: "chat" | "owner" | "import";
+  /** Only for facts from a chat, and only when it is known which. */
+  origin?: ChatOrigin;
   /** It looks like a secret. Zorro does not use it. */
   secret?: true;
 }
@@ -16,8 +27,36 @@ export interface ImportCheck {
   facts: ShownFact[];
 }
 
-/** What became of a confirmed statement. Hindsight can decide that there is nothing in it to record. */
+/** What became of a confirmed statement. There can be nothing in it to record. */
 export interface ImportResult {
   status: "stored" | "known" | "unrecorded";
   facts: ShownFact[];
+}
+
+/** GET /memory/status */
+export interface MemoryStatus {
+  ready: boolean;
+  enabled: boolean;
+  claims: number;
+  mode: string;
+  lastCaptureAt?: number;
+  lastError?: string;
+}
+
+/** GET /memory/pages. A change is sent back as a Page with the digest of the version it was made from. */
+export interface StandingPages {
+  pages: Page[];
+}
+
+/** GET /memory/capture */
+export interface Capture {
+  /** Off pauses every chat, whatever is set for each. */
+  enabled: boolean;
+  threads: { id: string; title: string; enabled: boolean; dueAt?: number; reason?: string }[];
+}
+
+/** POST /memory/capture. Without an id it is for all chats. */
+export interface CaptureChange {
+  enabled: boolean;
+  id?: string;
 }

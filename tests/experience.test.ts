@@ -184,7 +184,8 @@ test("every page opens from the chat, shows its content and leads back", options
     ["Tasks", "Tasks", "Nothing is scheduled."],
     ["Files", "Files", "Nothing here yet."],
     ["Goals", "Goals", "New goal"],
-    ["Knowledge", "What Zorro knows about you", "Long-term memory is offline."],
+    // Only when memory is open and really holds no facts. memory-browser.test.ts has the rest of this page.
+    ["Knowledge", "What Zorro knows about you", "Zorro doesn’t know anything yet."],
     ["Workspace", "Workspace", "Nothing here yet."],
     ["Computer", "Computer", "The browser is switched off."],
     ["Connections", "Connections", "restart Zorro."],

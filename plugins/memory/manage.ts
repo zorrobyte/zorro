@@ -1,92 +1,56 @@
-/** The owner's /knowledge page and its API. Every read and change goes to Hindsight; nothing is kept here. */
+/** The owner's /knowledge page, and its API. What they write here is stored as it is, without asking the model. */
 import { createHash } from "node:crypto";
 import type { PluginParts } from "../../src/plugin.ts";
-import type { Hindsight, Memory } from "./hindsight.ts";
+import type { Memory } from "./claims.ts";
+import type { NativeMemory } from "./native.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
+import { similar, statementKey } from "./runtime-statements.ts";
 import { hasSecret, optsOut } from "./screen.ts";
-import type { ImportCheck, ImportResult, ShownFact } from "./types.ts";
+import type { ChatOrigin, ImportCheck, ImportResult, ShownFact } from "./types.ts";
 
-/** Facts the owner can change or forget. Hindsight's summaries follow from these. */
-export const FACTS = ["world", "experience"];
+export { statementKey } from "./runtime-statements.ts";
 
 /** What forgetting a fact does not reach. */
 export const REMAINS =
-  "The original chat messages, notes from background reviews, backups and anything already sent to other services stay as they are. Hindsight stops using the fact, but may keep a record of it in its own database.";
+  "The original chat messages, notes from background reviews, backups and anything already sent to other services stay as they are.";
 
 export const MAX_TEXT = 1_000;
 const MAX_QUERY = 500;
 const MAX_BODY = 16 * 1024;
+const LISTED = { tokens: 4_000, limit: 100 };
 const ID = /^[\w:.-]{1,200}$/;
 const REQUEST_ID = /^[\w-]{8,64}$/;
 
 const PRIVATE = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
-const json = (value: unknown, status = 200) => Response.json(value, { status, headers: PRIVATE });
-const refuse = (error: string, status = 400) => json({ error }, status);
+export const json = (value: unknown, status = 200) => Response.json(value, { status, headers: PRIVATE });
+export const refuse = (error: string, status = 400) => json({ error }, status);
 
 /** Where a fact came from. Each kind of document starts its id with its own name. */
 const SOURCES = ["chat", "owner", "import"] as const;
 
-const shown = ({ id, text, mentioned_at, document_id }: Memory): ShownFact => {
-  const source = SOURCES.find((name) => document_id?.startsWith(`${name}-`));
+const shown = (
+  { id, text, mentioned_at, document_id }: Memory,
+  origins?: ReadonlyMap<string, ChatOrigin>,
+): ShownFact => {
+  const source = SOURCES.find((name) => document_id.startsWith(`${name}-`));
+  const origin = origins?.get(document_id);
   return {
     id,
     text,
     ...(mentioned_at ? { at: mentioned_at } : {}),
     ...(source ? { source } : {}),
+    ...(origin ? { origin } : {}),
     ...(hasSecret(text) ? { secret: true as const } : {}),
   };
 };
 
-const SELF = new Set(["i", "me", "my", "mine", "myself", "user", "owner"]);
-const ARTICLES = new Set(["the", "a", "an"]);
-const VARIANTS = new Map([
-  ["am", "be"],
-  ["is", "be"],
-  ["are", "be"],
-  ["has", "have"],
-  ["does", "do"],
-  ["doesn't", "don't"],
-]);
-/** Share of words two statements have in common before the owner is asked whether they are the same. */
-const SIMILAR = 0.7;
-
-const tokens = (text: string) =>
-  text
-    .normalize("NFKC")
-    .replace(/[\u2018\u2019]/g, "'")
-    .toLowerCase()
-    .replace(/\(noted [\d-]+\)/g, " ")
-    .replace(/\bi'm\b/g, "i am")
-    // "C++" and "C#" are not the same thing.
-    .match(/[\p{L}\p{M}\p{N}+#]+(?:'\p{L}+)?/gu)
-    ?.map((word) => word.replace(/'s$/, "")) ?? [];
-
-/**
- * A statement's words in order, alike whether the owner says it ("I live in Lyon") or Hindsight words it about them
- * ("Owner lives in Lyon"). Empty when there are no words.
- */
-export function statementKey(text: string, owner: string): string {
-  const names = new Set(tokens(owner));
-  return tokens(text)
-    .filter((word) => !ARTICLES.has(word))
-    .map((word) => {
-      if (SELF.has(word) || names.has(word)) return "me";
-      return VARIANTS.get(word) ?? (/[^s]s$/.test(word) && word.length > 3 ? word.slice(0, -1) : word);
-    })
-    .filter((word, i, all) => word !== "me" || all[i - 1] !== "me")
-    .join(" ");
-}
-
-function similar(a: string, b: string): boolean {
-  const [left, right] = [new Set(a.split(" ")), new Set(b.split(" "))];
-  const common = left.intersection(right).size;
-  return common / (left.size + right.size - common) >= SIMILAR;
-}
-
-async function readBody(request: Request): Promise<Record<string, unknown> | undefined> {
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY) return undefined;
+export async function readBody(
+  request: Request,
+  limit = MAX_BODY,
+): Promise<Record<string, unknown> | undefined> {
+  if (Number(request.headers.get("content-length") ?? 0) > limit) return undefined;
   const text = await request.text();
-  if (text.length > MAX_BODY) return undefined;
+  if (text.length > limit) return undefined;
   try {
     const body: unknown = JSON.parse(text);
     if (body !== null && typeof body === "object" && !Array.isArray(body))
@@ -97,25 +61,38 @@ async function readBody(request: Request): Promise<Record<string, unknown> | und
   return undefined;
 }
 
-export function knowledgeRoutes(options: {
-  hindsight: Hindsight;
-  owner: string;
-  ready: () => boolean;
-  /** Facts have changed, so an earlier recall is out of date. */
-  changed: () => void;
-  log: (message: string) => void;
-}): NonNullable<PluginParts["routes"]> {
-  const { hindsight, owner, ready, changed, log } = options;
-
-  /** Runs an action while Hindsight is reachable. Its errors can quote facts, so they stay out of the log. */
-  const online = (action: (request: Request) => Promise<Response>) => async (request: Request) => {
-    if (!ready()) return refuse("Long-term memory is offline. Nothing was changed.", 503);
+/** Runs an action while the memory files are open. Its errors can quote facts, so they stay out of the log. */
+export const whileOpen =
+  (memory: NativeMemory, log: (message: string) => void, action: (request: Request) => Promise<Response>) =>
+  async (request: Request): Promise<Response> => {
+    if (!memory.ready()) return refuse("Long-term memory is offline. Nothing was changed.", 503);
     try {
       return await action(request);
     } catch {
-      log("Hindsight did not complete a /knowledge request");
+      log(`could not complete ${request.method} ${new URL(request.url).pathname}`);
       return refuse("Long-term memory did not answer. Check the list before trying again.", 502);
     }
+  };
+
+export function knowledgeRoutes(options: {
+  memory: NativeMemory;
+  owner: string;
+  /** Facts have changed, so an earlier recall is out of date. */
+  changed: () => void;
+  /** Where in the chats these documents come from, as far as that is known. */
+  origins: (documentIds: string[]) => Promise<ReadonlyMap<string, ChatOrigin>>;
+  log: (message: string) => void;
+}): NonNullable<PluginParts["routes"]> {
+  const { memory, owner, changed, origins, log } = options;
+  const online = (action: (request: Request) => Promise<Response>) => whileOpen(memory, log, action);
+
+  const present = async (facts: Memory[]): Promise<ShownFact[]> => {
+    // The facts are worth showing without their origins too.
+    const known = await origins(facts.map(({ document_id }) => document_id)).catch(() => {
+      log("could not trace facts to their chats");
+      return undefined;
+    });
+    return facts.map((fact) => shown(fact, known));
   };
 
   const wording = (body: Record<string, unknown> | undefined) => {
@@ -132,7 +109,7 @@ export function knowledgeRoutes(options: {
     if (typeof requestId !== "string" || !REQUEST_ID.test(requestId))
       return refuse("Write what Zorro should know.");
     const text = wording(body);
-    return text instanceof Response ? text : { text, requestId };
+    return text instanceof Response ? text : { text, documentId: `owner-${requestId}` };
   };
 
   /** A statement from another assistant. Unlike one typed here, it can be a note about what not to keep. */
@@ -143,34 +120,28 @@ export function knowledgeRoutes(options: {
     return text;
   };
 
-  const related = (text: string) => hindsight.recall(text, 2_000, 30_000, FACTS);
-
-  /** Hands a statement to Hindsight and returns the facts it made of it, which can be none. */
-  const record = async (text: string, documentId: string, earlier?: Memory[]) => {
-    const before = new Set((earlier ?? (await related(text))).map(({ id }) => id));
+  const tell = async (documentId: string, text: string, prior?: Memory) => {
     try {
-      await hindsight.retain(documentId, `${owner}: ${text}`, Date.now(), owner);
+      return await memory.tell(documentId, text, prior);
     } finally {
       changed();
     }
-    return (await related(text)).filter(({ id }) => !before.has(id));
   };
 
   /**
    * What memory already has on a statement. Its document is named after its words, so importing it again after a lost
-   * answer replaces that document instead of adding a second one.
+   * answer finds that document instead of adding a second one.
    */
   const lookUp = async (text: string) => {
     const key = statementKey(text, owner);
     const named = key || text;
     const documentId = `import-${createHash("sha256").update(named).digest("hex").slice(0, 32)}`;
-    const found = await related(text);
-    const keyed = found.map((fact) => ({ fact, key: statementKey(fact.text, owner) }));
+    const keyed = (await memory.active()).map((fact) => ({ fact, key: statementKey(fact.text, owner) }));
     const same = keyed.find(
       (other) => other.fact.document_id === documentId || (key !== "" && other.key === key),
     )?.fact;
     const near = same ? undefined : keyed.find((other) => key !== "" && similar(other.key, key))?.fact;
-    return { documentId, found, same, near };
+    return { documentId, same, near };
   };
 
   return {
@@ -186,19 +157,13 @@ export function knowledgeRoutes(options: {
     "GET /knowledge/facts": online(async (request) => {
       const query = (new URL(request.url).searchParams.get("q") ?? "").trim().slice(0, MAX_QUERY);
       if (hasSecret(query)) return refuse("Search for the topic instead of the secret itself.", 422);
-      const found = await hindsight.recall(
-        query || `${owner}: people, preferences, plans, work, home and health`,
-        4_000,
-        30_000,
-        FACTS,
-      );
-      return json({ facts: found.map(shown) });
+      return json({ facts: await present(await memory.list(query, LISTED)) });
     }),
 
     "POST /knowledge/add": online(async (request) => {
       const input = statement(await readBody(request));
       if (input instanceof Response) return input;
-      return json({ stored: (await record(input.text, `owner-${input.requestId}`)).map(shown) });
+      return json({ stored: await present(await tell(input.documentId, input.text)) });
     }),
 
     // For /import-memory, one statement at a time. Checking changes nothing.
@@ -209,7 +174,7 @@ export function knowledgeRoutes(options: {
       const match = same ?? near;
       return json({
         status: same ? "known" : near ? "similar" : "new",
-        facts: match ? [shown(match)] : [],
+        facts: await present(match ? [match] : []),
       } satisfies ImportCheck);
     }),
 
@@ -218,12 +183,12 @@ export function knowledgeRoutes(options: {
       const text = imported(body);
       if (text instanceof Response) return text;
       if (body?.confirm !== true) return refuse("Confirm that Zorro should remember this.", 409);
-      const { documentId, found, same } = await lookUp(text);
-      if (same) return json({ status: "known", facts: [shown(same)] } satisfies ImportResult);
-      const stored = await record(text, documentId, found);
+      const { documentId, same } = await lookUp(text);
+      if (same) return json({ status: "known", facts: await present([same]) } satisfies ImportResult);
+      const stored = await tell(documentId, text);
       return json({
         status: stored.length ? "stored" : "unrecorded",
-        facts: stored.map(shown),
+        facts: await present(stored),
       } satisfies ImportResult);
     }),
 
@@ -233,21 +198,23 @@ export function knowledgeRoutes(options: {
       if (typeof id !== "string" || !ID.test(id)) return refuse("Choose the fact to correct.");
       const input = statement(body);
       if (input instanceof Response) return input;
-      const stored = (await record(input.text, `owner-${input.requestId}`)).filter((fact) => fact.id !== id);
-      // The old fact goes only once something stands in its place.
+      const records = await memory.all();
+      const prior = records.find((fact) => fact.id === id);
+      // The answer to this very correction was lost, and it is sent again.
+      const done = records.filter(
+        (fact) => fact.document_id === input.documentId && fact.supersedes === id && fact.status === "active",
+      );
+      if (prior && done.length) return json({ stored: await present(done) });
+      if (prior?.status !== "active")
+        return refuse("That fact is not on the list any more. Search for it again, then correct it.", 409);
+      if (prior.text === input.text) return json({ stored: await present([prior]) });
+      const stored = await tell(input.documentId, input.text, prior);
       if (!stored.length)
         return refuse(
           "Nothing was recorded from that wording, so the old fact is kept. Try a full sentence.",
           409,
         );
-      try {
-        await hindsight.forget([id]);
-      } catch {
-        return refuse("The correction is saved, but the old fact is still there. Forget it here.", 502);
-      } finally {
-        changed();
-      }
-      return json({ stored: stored.map(shown) });
+      return json({ stored: await present(stored) });
     }),
 
     "POST /knowledge/forget": online(async (request) => {
@@ -264,7 +231,7 @@ export function knowledgeRoutes(options: {
       if (body?.confirm !== true)
         return json({ error: "Confirm that these facts should be forgotten.", ids, remains: REMAINS }, 409);
       try {
-        await hindsight.forget(ids);
+        await memory.forget(ids);
       } finally {
         changed();
       }
