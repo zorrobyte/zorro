@@ -65,6 +65,9 @@ export function readDraft(input: Record<string, unknown> | undefined): Draft | s
   return { key, kind, messageId, account, to, cc, bcc, body };
 }
 
+/** The argument of each call that says what it answers or passes on. An edit must leave it as it was. */
+export const TARGET: Record<Draft["kind"], string> = { reply: "thread_id", forward: "message_id" };
+
 /**
  * The exact Gmail call. `threadId` comes from Gmail and never from the page. No text of the original message is in it:
  * Gmail adds that to a forward itself. So neither the request nor its record holds mail others wrote.
