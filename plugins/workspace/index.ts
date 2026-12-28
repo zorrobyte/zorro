@@ -3,11 +3,12 @@ import type { FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { defineDoc, defineTool, section } from "@earendil-works/pi-durable";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
-import { type Plugin, say } from "../../src/plugin.ts";
+import { type PluginParts, say, type Zorro } from "../../src/plugin.ts";
 import { readJson } from "../actions/json.ts";
 import { commandTimeout, createCommands } from "./commands.ts";
 import { type Entry, type Files, MAX_FILE, openFiles, problem, type State, WorkspaceError } from "./files.ts";
 import { PAGE, PAGE_POLICY } from "./page.ts";
+import { BWRAP, commandIsolation } from "./sandbox.ts";
 
 const Records = defineDoc<State>({
   kind: "zorro.workspace",
@@ -142,15 +143,21 @@ const line = ({ kind, path, size }: Entry) =>
       ? `${JSON.stringify(path)} (${size} bytes)`
       : `${JSON.stringify(path)} (not supported)`;
 
-const plugin: Plugin = async (zorro, options) => {
+/** `bwrap` is the program that isolates commands. Only tests pass another one. */
+export default async function workspace(
+  zorro: Zorro,
+  options: Record<string, unknown>,
+  bwrap = BWRAP,
+): Promise<PluginParts> {
   const { ctx } = zorro;
   const { owner } = zorro.config;
   const seconds = commandTimeout(options.commands);
+  const isolation = seconds === undefined ? "none" : commandIsolation(options.commands);
   const files = await openFiles(zorro.home, {
     read: async () => (await zorro.harness.snapshot(Records, ctx)) ?? { trash: [], versions: [], events: [] },
     change: (update) => zorro.harness.commit(async (tx) => update(await tx.doc(Records)), ctx),
   });
-  const commands = createCommands(zorro, seconds, files.workplace);
+  const commands = createCommands(zorro, seconds, isolation, files, bwrap);
 
   /** For tools: a refusal is an answer the model can act on. */
   const answer = async (work: () => Promise<string>) => {
@@ -342,5 +349,4 @@ const plugin: Plugin = async (zorro, options) => {
     },
     stop: () => commands.stop(),
   };
-};
-export default plugin;
+}

@@ -12,7 +12,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { Job } from "./index.ts";
 
 /** The job as that database has it, without the ids that only mean something there. */
-export type LegacyJob = Omit<Job, "taskId" | "conversationId" | "restart">;
+export type LegacyJob = Omit<Job, "taskId" | "conversationId" | "starts" | "restart">;
 
 export const LegacyJobs = defineDoc<{ jobs: Record<string, LegacyJob> }>({
   kind: "zorro.specialists",
@@ -28,6 +28,7 @@ export const hasLegacyJobs = (home: string) => existsSync(fileIn(home));
 
 /** What to keep of each old job. One that was unfinished is marked so that its request, if still open, starts it over. */
 export async function readLegacyJobs(home: string, ctx: Context): Promise<Job[]> {
+  // Only this new folder is removed below. Anything else with such a name may be the owner's.
   const folder = mkdtempSync(join(home, "specialists-import-"));
   try {
     const copy = join(folder, "copy.sqlite");

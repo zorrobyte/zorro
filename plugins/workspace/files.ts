@@ -230,12 +230,17 @@ export async function openFiles(home: string, ledger: Ledger) {
     await checked(path);
   }
 
-  /** Changes run one at a time. */
   let queue: Promise<unknown> = Promise.resolve();
-  const locked = <T>(work: () => Promise<T>): Promise<T> => {
+  const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
     const result = queue.then(work);
     queue = result.catch(() => {});
     return result;
+  };
+  let held = false;
+  /** Whatever walks the workspace runs one at a time, and not while a sandboxed command has it. */
+  const locked = async <T>(work: () => Promise<T>): Promise<T> => {
+    if (held) throw new WorkspaceError("A command is using the workspace. Try again when it ends.", 409);
+    return enqueue(work);
   };
 
   async function folderAt(parts: string[], create = false): Promise<string> {
@@ -368,39 +373,54 @@ export async function openFiles(home: string, ledger: Ledger) {
       return { tmp: await store("tmp"), cwd: root };
     },
 
-    async list(path: string): Promise<{ entries: Entry[]; truncated: boolean }> {
-      const parts = parsePath(path);
-      const folder = await folderAt(parts);
-      const names = (await readdir(folder)).filter((name) => !reserved(name)).sort();
-      const entries: Entry[] = [];
-      for (const name of names.slice(0, MAX_ENTRIES)) {
-        const stats = await statOf(join(folder, name));
-        if (!stats) continue;
-        const entry = describe([...parts, name].join("/"), stats);
-        entries.push(usable(name) ? entry : { ...entry, kind: "other" });
+    /**
+     * Runs a sandboxed command while nothing here walks the workspace. Otherwise the command could swap a folder for
+     * a link between a check and its use, and have Zorro read or write outside for it.
+     */
+    async exclusive<T>(work: () => Promise<T>): Promise<T> {
+      held = true;
+      try {
+        return await enqueue(work);
+      } finally {
+        held = false;
       }
-      const rank = { folder: 0, file: 1, other: 2 };
-      entries.sort(
-        (a, b) => rank[a.kind] - rank[b.kind] || a.name.localeCompare(b.name, undefined, { numeric: true }),
-      );
-      return { entries, truncated: names.length > MAX_ENTRIES };
     },
 
+    list: (path: string) =>
+      locked(async (): Promise<{ entries: Entry[]; truncated: boolean }> => {
+        const parts = parsePath(path);
+        const folder = await folderAt(parts);
+        const names = (await readdir(folder)).filter((name) => !reserved(name)).sort();
+        const entries: Entry[] = [];
+        for (const name of names.slice(0, MAX_ENTRIES)) {
+          const stats = await statOf(join(folder, name));
+          if (!stats) continue;
+          const entry = describe([...parts, name].join("/"), stats);
+          entries.push(usable(name) ? entry : { ...entry, kind: "other" });
+        }
+        const rank = { folder: 0, file: 1, other: 2 };
+        entries.sort(
+          (a, b) => rank[a.kind] - rank[b.kind] || a.name.localeCompare(b.name, undefined, { numeric: true }),
+        );
+        return { entries, truncated: names.length > MAX_ENTRIES };
+      }),
+
     /** Opens a file for reading. The caller closes the handle. */
-    async read(path: string) {
-      const { full, stats: before } = await existing(path);
-      if (!before.isFile()) throw new WorkspaceError("That is a folder.");
-      const opened = await openRegular(full);
-      try {
-        // Walked again, so a folder that was swapped for a link in between is noticed.
-        if (!sameFile((await locate(path)).stats, opened.stats))
-          throw new WorkspaceError("That changed while it was in use. Try again.", 409);
-        return { ...opened, entry: describe(path, opened.stats) };
-      } catch (error) {
-        await opened.handle.close();
-        throw error;
-      }
-    },
+    read: (path: string) =>
+      locked(async () => {
+        const { full, stats: before } = await existing(path);
+        if (!before.isFile()) throw new WorkspaceError("That is a folder.");
+        const opened = await openRegular(full);
+        try {
+          // Walked again, so a folder that was swapped for a link in between is noticed.
+          if (!sameFile((await locate(path)).stats, opened.stats))
+            throw new WorkspaceError("That changed while it was in use. Try again.", 409);
+          return { ...opened, entry: describe(path, opened.stats) };
+        } catch (error) {
+          await opened.handle.close();
+          throw error;
+        }
+      }),
 
     createFolder: (path: string, by: Author) =>
       locked(async () => {

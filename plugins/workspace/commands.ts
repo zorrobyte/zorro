@@ -1,13 +1,14 @@
 /**
- * Shell commands the owner approves one at a time. THIS IS NOT A SANDBOX: a command runs as the same system
- * user as Zorro and can read and change everything that user can, including files outside the workspace.
+ * Shell commands the owner approves one at a time. UNLESS ISOLATION IS CHOSEN THIS IS NOT A SANDBOX: a command runs
+ * as the same system user as Zorro and can read and change everything that user can, also outside the workspace.
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { defineDoc, defineTool } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { say, type Zorro } from "../../src/plugin.ts";
-import { WorkspaceError } from "./files.ts";
+import { type Files, WorkspaceError } from "./files.ts";
+import { type Isolation, type Launch, sandboxed } from "./sandbox.ts";
 
 type Status =
   | "pending"
@@ -24,6 +25,8 @@ type Run = {
   command: string;
   reason: string;
   status: Status;
+  /** What it was proposed and shown with. Older records have none, which means "none". */
+  isolation?: Isolation;
   createdAt: number;
   updatedAt: number;
   exitCode?: number;
@@ -41,6 +44,8 @@ const EXPIRES = 24 * 60 * 60 * 1000;
 /** Largest file a command may write, in the shell's 512-byte blocks. */
 const FILE_BLOCKS = 2 * 1024 * 1024;
 const OPEN: Status[] = ["pending", "approved", "running"];
+const UNAVAILABLE =
+  "The sandbox for commands does not work on this computer, so nothing runs. Zorro's log says why.";
 
 const Commands = defineDoc<{ runs: Run[] }>({
   kind: "zorro.workspace-commands",
@@ -82,18 +87,25 @@ export interface CommandResult {
   truncated: boolean;
 }
 
-/** Runs one command in its own process group, which is killed when the command ends for any reason. */
-export function runCommand(
+/**
+ * Runs one command in its own session and process group, which is killed when the command ends for any reason. With
+ * `bwrap` it runs in the sandbox or not at all.
+ */
+export async function runCommand(
   command: string,
-  options: { cwd: string; tmp: string; seconds: number; signal: AbortSignal },
+  options: { cwd: string; tmp: string; seconds: number; signal: AbortSignal; bwrap?: string },
 ): Promise<CommandResult> {
-  const { cwd, tmp, seconds, signal } = options;
+  const { cwd, tmp, seconds, signal, bwrap } = options;
+  const script = `{ ulimit -c 0; ulimit -t ${seconds}; ulimit -f ${FILE_BLOCKS}; } 2>/dev/null\n${command}`;
+  const launch: Launch =
+    bwrap === undefined
+      ? { file: "/bin/sh", args: ["-c", script], cwd, env: environment(cwd, tmp) }
+      : await sandboxed(bwrap, cwd, script);
   return new Promise((resolve, reject) => {
     if (signal.aborted) return resolve({ ended: "aborted", exitCode: null, output: "", truncated: false });
-    const limits = `ulimit -c 0; ulimit -t ${seconds}; ulimit -f ${FILE_BLOCKS}`;
-    const child = spawn("/bin/sh", ["-c", `{ ${limits}; } 2>/dev/null\n${command}`], {
-      cwd,
-      env: environment(cwd, tmp),
+    const child = spawn(launch.file, launch.args, {
+      cwd: launch.cwd,
+      env: launch.env,
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -177,10 +189,15 @@ function tidy(runs: Run[]) {
 export function createCommands(
   zorro: Zorro,
   seconds: number | undefined,
-  workplace: () => Promise<{ cwd: string; tmp: string }>,
+  isolation: Isolation,
+  files: Pick<Files, "workplace" | "exclusive">,
+  bwrap: string,
 ) {
   const { ctx } = zorro;
+  const boxed = isolation === "bubblewrap";
   const shutdown = new AbortController();
+  /** Why nothing can run, as of the last check. */
+  let unavailable: string | undefined;
   let queue: Promise<void> = Promise.resolve();
   let current: { id: string; controller: AbortController } | undefined;
 
@@ -190,6 +207,29 @@ export function createCommands(
       tidy(runs);
       return update(runs);
     }, ctx);
+
+  const launch = async (command: string, limit: number, signal: AbortSignal) =>
+    runCommand(command, {
+      ...(await files.workplace()),
+      seconds: limit,
+      signal,
+      ...(boxed ? { bwrap } : {}),
+    });
+
+  /** Tries the sandbox with an empty command, so that a broken one is noticed before an approval is used up. */
+  async function check(): Promise<string | undefined> {
+    if (!boxed) return undefined;
+    let trouble: string | undefined;
+    try {
+      const { ended, exitCode, output } = await launch(":", 10, shutdown.signal);
+      if (ended !== "exit" || exitCode !== 0) trouble = output.trim() || `${ended}, exit code ${exitCode}`;
+    } catch (error) {
+      trouble = String(error);
+    }
+    if (trouble !== undefined) zorro.log("workspace", `the sandbox does not work: ${trouble}`);
+    unavailable = trouble === undefined ? undefined : UNAVAILABLE;
+    return unavailable;
+  }
 
   async function execute(id: string, limit: number) {
     const command = await change((runs) => {
@@ -205,8 +245,8 @@ export function createCommands(
     let outcome: Partial<Run>;
     try {
       const signal = AbortSignal.any([shutdown.signal, controller.signal]);
-      const result = await runCommand(command, { ...(await workplace()), seconds: limit, signal });
-      const { ended, exitCode, output, truncated } = result;
+      const work = () => launch(command, limit, signal);
+      const { ended, exitCode, output, truncated } = await (boxed ? files.exclusive(work) : work());
       outcome = {
         status:
           ended === "aborted"
@@ -236,8 +276,11 @@ export function createCommands(
   const tools = [
     defineTool({
       name: "workspace_run",
-      description:
-        "Ask the owner to approve one shell command that starts in the workspace folder. It runs only after they approve it, without input, and with limits on time and output. Never put passwords or keys in it.",
+      description: `Ask the owner to approve one shell command that starts in the workspace folder. It runs only after they approve it, without input, and with limits on time and output. Never put passwords or keys in it.${
+        boxed
+          ? " It runs in a sandbox: it has no network and sees only the workspace and the installed programs, so use relative paths. Until it ends, the workspace tools for files refuse to work."
+          : ""
+      }`,
       parameters: obj({
         command: str({ description: "The exact command for /bin/sh" }),
         reason: str({ description: "In plain words, what it does and why" }),
@@ -246,16 +289,31 @@ export function createCommands(
         try {
           const command = checkText(input.command, MAX_COMMAND, "command");
           const reason = checkText(input.reason, MAX_REASON, "reason");
-          const id = randomUUID();
-          const added = await api.commit(async (tx) => {
+          const trouble = await check();
+          if (trouble !== undefined) throw new WorkspaceError(trouble, 503);
+          const fresh = randomUUID();
+          const id = await api.commit(async (tx) => {
             const { runs } = await tx.doc(Commands);
             tidy(runs);
-            if (runs.filter((run) => run.status === "pending").length >= MAX_PENDING) return false;
+            const pending = runs.filter((run) => run.status === "pending");
+            // Asking again, such as after an interrupted turn, does not put the same request there twice.
+            const same = pending.find((run) => run.command === command && run.reason === reason);
+            if (same) return same.id;
+            if (pending.length >= MAX_PENDING) return undefined;
             const now = Date.now();
-            runs.push({ id, command, reason, status: "pending", createdAt: now, updatedAt: now });
-            return true;
+            runs.push({
+              id: fresh,
+              command,
+              reason,
+              status: "pending",
+              isolation,
+              createdAt: now,
+              updatedAt: now,
+            });
+            return fresh;
           }, context);
-          if (!added) throw new WorkspaceError("Too many commands are already waiting for the owner.");
+          if (id === undefined)
+            throw new WorkspaceError("Too many commands are already waiting for the owner.");
           return say(`Command ${id} is waiting for approval under Commands at /workspace. It has not run.`);
         } catch (error) {
           if (!(error instanceof WorkspaceError)) throw error;
@@ -276,6 +334,7 @@ export function createCommands(
         const lines = [
           run.command,
           `Status: ${run.status}`,
+          `Isolation: ${run.isolation ?? "none"}`,
           run.exitCode === undefined ? "" : `Exit code: ${run.exitCode}`,
           run.error ?? "",
           run.output ? `${run.truncated ? "Output (end only)" : "Output"}:\n${run.output}` : "",
@@ -293,6 +352,8 @@ export function createCommands(
       const old = Date.now() - EXPIRES;
       return {
         enabled: seconds !== undefined,
+        isolation,
+        unavailable: unavailable ?? null,
         timeoutSeconds: seconds ?? null,
         runs: runs
           .map((run) =>
@@ -305,6 +366,9 @@ export function createCommands(
     async decide(id: unknown, decision: unknown) {
       if (seconds === undefined) throw new WorkspaceError("Commands are switched off.", 403);
       if (decision !== "approve" && decision !== "deny") throw new WorkspaceError("Approve or deny it.");
+      // The request keeps waiting, so it can be approved once the sandbox works.
+      const trouble = decision === "approve" ? await check() : undefined;
+      if (trouble !== undefined) throw new WorkspaceError(trouble, 503);
       const before = await change((runs) => {
         const run = runs.find((entry) => entry.id === id);
         const status = run?.status;
@@ -327,19 +391,29 @@ export function createCommands(
       current.controller.abort();
     },
 
-    /** Approval does not outlive a restart: what had not finished has to be proposed again. */
-    start: () =>
-      change((runs) => {
+    /**
+     * Approval does not outlive a restart: what had not finished has to be proposed again. Neither does a request
+     * outlive a change of isolation, since a page from before could still show the old one.
+     */
+    async start() {
+      await change((runs) => {
         for (const run of runs) {
-          if (run.status !== "running" && run.status !== "approved") continue;
-          run.error =
-            run.status === "running"
-              ? "Zorro stopped while this ran. Check what it did before trying again."
-              : "Zorro restarted before this ran.";
+          const changed = seconds !== undefined && (run.isolation ?? "none") !== isolation;
+          if (run.status === "running")
+            run.error = "Zorro stopped while this ran. Check what it did before trying again.";
+          else if (run.status === "approved") run.error = "Zorro restarted before this ran.";
+          else if (run.status === "pending" && changed)
+            run.error = "The isolation of commands was changed before this ran.";
+          else continue;
           run.status = "interrupted";
           run.updatedAt = Date.now();
         }
-      }),
+      });
+      if (seconds === undefined) return;
+      if (!boxed)
+        zorro.log("workspace", "commands have NO isolation: an approved one can do anything this user can");
+      await check();
+    },
 
     async stop() {
       shutdown.abort();

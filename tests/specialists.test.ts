@@ -24,7 +24,16 @@ import { openZorro } from "../src/kernel.ts";
 import type { Plugin } from "../src/plugin.ts";
 
 type App = Awaited<ReturnType<typeof openZorro>>;
-type Item = { id: string; role: string; task: string; status: string; result?: string; at: number };
+type Item = {
+  id: string;
+  role: string;
+  task: string;
+  status: string;
+  result?: string;
+  at: number;
+  starts: number;
+  webCalls: number;
+};
 type Step = Parameters<ReturnType<typeof fauxProvider>["setResponses"]>[0][number];
 type Factory = Extract<Step, (...args: never[]) => unknown>;
 
@@ -293,6 +302,115 @@ test("no more specialists work at once than allowed", { timeout: 10_000 }, async
     (await items(app)).map(({ status }) => status),
     ["done", "done", "done"],
   );
+});
+
+/** An answer that never comes, until the request is stopped. */
+const hanging =
+  (asked?: () => void): Factory =>
+  async (_context, options) => {
+    const signal = options?.signal;
+    assert.ok(signal, "the model request can be stopped");
+    asked?.();
+    if (!signal.aborted)
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    return fauxAssistantMessage("Too late.");
+  };
+
+test("a specialist that ignores its web budget is refused, then stopped", { timeout: 10_000 }, async (t) => {
+  const { main, worker, config, open } = fixture(t);
+  config.plugins.specialists = { maxWebCalls: 1 };
+  const app = await open();
+  const fetched = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response("Tide tables", { headers: { "content-type": "text/plain" } }),
+  );
+  const requests: string[] = [];
+  main.setResponses([
+    calls({ role: "research", task: "Read everything", access: "web" }),
+    recorded(requests, () => fauxAssistantMessage("It failed.")),
+  ]);
+  const workerRequests: string[] = [];
+  // One call within the budget, three refused, and the one that ends it. A sixth request would have no reply.
+  worker.setResponses(
+    Array.from({ length: 5 }, () =>
+      recorded(workerRequests, () =>
+        fauxAssistantMessage(fauxToolCall("web_read", { url: "https://example.com/tides" }), {
+          stopReason: "toolUse",
+        }),
+      ),
+    ),
+  );
+  assert.equal(await ask(app, "Research"), "done");
+  assert.equal(fetched.mock.callCount(), 1);
+  assert.equal(worker.calls, 5);
+  assert.match(workerRequests[2]!, /web budget is used up/);
+  assert.match(requests[0]!, /did not finish \(failed\)/);
+  assert.deepEqual(
+    (await items(app)).map(({ status, webCalls }) => [status, webCalls]),
+    [["failed", 5]],
+  );
+});
+
+test("a specialist that runs out of time fails and makes room for the next", {
+  timeout: 10_000,
+}, async (t) => {
+  const { main, worker, config, open } = fixture(t);
+  config.plugins.specialists = { maxParallel: 1 };
+  const app = await open();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  let limits = 0;
+  t.mock.method(AbortSignal, "timeout", (ms: number) => {
+    if (++limits > 1) return timeout(ms);
+    // Unlike the timer of a real one, this keeps the test process alive.
+    const soon = new AbortController();
+    void setTimeout(300).then(() => soon.abort());
+    return soon.signal;
+  });
+  main.setResponses([
+    calls({ role: "writing", task: "One" }, { role: "writing", task: "Two" }),
+    fauxAssistantMessage("One of them is in."),
+  ]);
+  worker.setResponses([hanging(), fauxAssistantMessage("Written.")]);
+  assert.equal(await ask(app, "Two things"), "done");
+  const listed = await items(app);
+  assert.deepEqual(listed.map(({ status }) => status).sort(), ["done", "failed"]);
+  assert.match(listed.find(({ status }) => status === "failed")!.result!, /limit of 10 minutes/);
+});
+
+test("stopping the main agent also ends waiting specialists and frees their places", {
+  timeout: 10_000,
+}, async (t) => {
+  const { main, worker, config, open } = fixture(t);
+  config.plugins.specialists = { maxParallel: 1 };
+  const app = await open();
+  const { ctx, message } = app.zorro;
+  const started = Promise.withResolvers<void>();
+  main.setResponses([
+    calls({ role: "writing", task: "One" }, { role: "writing", task: "Two" }),
+    calls({ role: "writing", task: "Three" }),
+    fauxAssistantMessage("Third time lucky."),
+  ]);
+  worker.setResponses([hanging(started.resolve), fauxAssistantMessage("Written.")]);
+  await app.zorro.main.submit(message("Two things", "owner"), ctx);
+  await started.promise;
+  while ((await items(app)).length < 2) await setTimeout(10);
+  // One is at work and the other waits, which the list tells apart.
+  assert.deepEqual((await items(app)).map(({ status, starts }) => [status, starts]).sort(), [
+    ["running", 0],
+    ["running", 1],
+  ]);
+  await app.zorro.main.abort(ctx);
+
+  assert.equal(await ask(app, "Something else"), "done");
+  assert.deepEqual((await items(app)).map(({ task, status }) => [task, status]).sort(), [
+    ["One", "cancelled"],
+    ["Three", "done"],
+    ["Two", "cancelled"],
+  ]);
+  assert.equal(worker.calls, 2);
 });
 
 test("work interrupted by a shutdown finishes after reopening, as the same job", {

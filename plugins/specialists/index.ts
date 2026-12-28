@@ -5,6 +5,7 @@
  * So no other plugin's tools, prompt sections or hooks run there, and it sees nothing but its brief. The `delegate`
  * call owns that conversation: stopping the call stops the specialist, and after a restart the call picks it up again.
  */
+import { setTimeout as delay } from "node:timers/promises";
 import { awaitWithContext, type Context, withAbortSignal } from "@earendil-works/chord/context";
 import {
   type ConversationId,
@@ -39,6 +40,8 @@ export type Job = {
   /** The `delegate` call that owns the work, and the conversation it is done in. Absent on jobs from the old database. */
   taskId?: TaskId;
   conversationId?: ConversationId;
+  /** Times the work was begun: absent while it waits for its turn, more than one after restarts. */
+  starts?: number;
   webCalls: number;
   /** Pages it really opened, as recorded by the tool rather than claimed by the model. */
   sources: string[];
@@ -47,7 +50,8 @@ export type Job = {
 };
 type JobMap = Record<string, Job>;
 
-const Jobs = defineDoc<{ jobs: JobMap; imported?: true }>({
+/** Exported to be read. Only this plugin writes it. */
+export const Jobs = defineDoc<{ jobs: JobMap; imported?: true }>({
   kind: "zorro.specialists.jobs",
   version: 1,
   scope: "session",
@@ -55,8 +59,11 @@ const Jobs = defineDoc<{ jobs: JobMap; imported?: true }>({
   checkpointWhen: () => true,
 });
 
-/** A replayed call finds the id it chose before, and so the same job, also one from the old database. */
-export const DelegateReceipt = defineDoc<{ id?: string }>({
+/**
+ * A replayed call finds the id it chose before, and so the same job, also one from the old database. `worked` is how
+ * many milliseconds of the time limit are used. It is saved often, so it is here and not in the large list of jobs.
+ */
+export const DelegateReceipt = defineDoc<{ id?: string; worked?: number }>({
   kind: "zorro.specialists.delegate",
   version: 1,
   scope: "task",
@@ -70,6 +77,13 @@ const MAX_CONTEXT = 40_000;
 const MAX_RESULT = 16_000;
 /** Web calls refused before a specialist that ignores its budget is stopped. */
 const WEB_GRACE = 3;
+/**
+ * How often the time worked is saved, so the most a restart forgets. Also the least time a start gets, to collect an
+ * answer that is already there.
+ */
+const BEAT = 5_000;
+/** How soon a waiting job looks again if nothing wakes it, as when a call was stopped before it was replayed. */
+const RECHECK = 1_000;
 /** Finished jobs kept for the list. */
 const KEEP = 100;
 
@@ -109,29 +123,6 @@ async function closeStopped(tx: Tx, jobs: JobMap) {
   }
 }
 
-/** Lets `size` run at once. The rest wait, until their context is cancelled. */
-function slots(size: number) {
-  let busy = 0;
-  const waiting: (() => void)[] = [];
-  return async <T>(ctx: Context, work: () => Promise<T>): Promise<T> => {
-    while (busy >= size)
-      await awaitWithContext(
-        new Promise<void>((resolve) => {
-          waiting.push(resolve);
-        }),
-        ctx,
-      );
-    busy++;
-    try {
-      return await work();
-    } finally {
-      busy--;
-      // Wake all: the first in line may have been cancelled, and the rest just wait again.
-      for (const wake of waiting.splice(0)) wake();
-    }
-  };
-}
-
 const specialists: Plugin = async (zorro, options) => {
   const limit = (name: string, fallback: number) => {
     const value = Number(options[name] ?? fallback);
@@ -140,7 +131,7 @@ const specialists: Plugin = async (zorro, options) => {
     return value;
   };
   const maxMinutes = limit("maxMinutes", 10);
-  const inSlot = slots(limit("maxParallel", 3));
+  const maxParallel = limit("maxParallel", 3);
   const maxPerHour = limit("maxPerHour", 20);
   const maxWebCalls = limit("maxWebCalls", 12);
 
@@ -233,8 +224,37 @@ const specialists: Plugin = async (zorro, options) => {
       return job;
     }, ctx);
 
+  /** Runs `act` with the time that is left of the limit. Time worked before a restart counts, time spent off does not. */
+  const metered = async <T>(
+    api: ToolExecutionApi,
+    ctx: Context,
+    act: (left: number) => Promise<T>,
+  ): Promise<T> => {
+    const before = await api.commit(
+      async (tx) => (await tx.doc(DelegateReceipt, api.taskId)).worked ?? 0,
+      ctx,
+    );
+    const began = performance.now();
+    let saving: Promise<void> = Promise.resolve();
+    const save = () =>
+      api.commit(async (tx) => {
+        const receipt = await tx.doc(DelegateReceipt, api.taskId);
+        receipt.worked = before + Math.round(performance.now() - began);
+      }, ctx);
+    const timer = setInterval(() => {
+      // It fails when the call is stopped or the storage closes, and then the work itself fails too.
+      saving = saving.then(save).catch(() => {});
+    }, BEAT);
+    try {
+      return await act(Math.max(BEAT, maxMinutes * 60_000 - before));
+    } finally {
+      clearInterval(timer);
+      await saving;
+    }
+  };
+
   /** Has the specialist do the job. When the call is stopped or Zorro shuts down this throws, and Pi does the rest. */
-  const work = async (job: Job, api: ToolExecutionApi, ctx: Context): Promise<Job> => {
+  const work = async (job: Job, left: number, api: ToolExecutionApi, ctx: Context): Promise<Job> => {
     const finish = (status: Status, result: string) =>
       api.commit(async (tx) => {
         const saved = (await tx.doc(Jobs)).jobs[job.id];
@@ -250,7 +270,7 @@ const specialists: Plugin = async (zorro, options) => {
     const conversation =
       job.conversationId === undefined ? undefined : await api.conversation(job.conversationId, ctx);
     if (!conversation) return finish("failed", "Its conversation is missing.");
-    const timeout = AbortSignal.timeout(maxMinutes * 60_000);
+    const timeout = AbortSignal.timeout(left);
     const bounded = withAbortSignal(timeout, ctx);
     try {
       // After a restart this finds the submission made before it.
@@ -274,6 +294,40 @@ const specialists: Plugin = async (zorro, options) => {
         "failed",
         timeout.aborted ? `Stopped at the limit of ${maxMinutes} minutes.` : String(error),
       );
+    }
+  };
+
+  /**
+   * Begins the job if a place is free. The places are counted in the saved jobs: after a restart Pi goes on with the
+   * conversations that were at work, so their jobs keep their places even if a waiting call is replayed first.
+   */
+  const claim = (id: string, api: ToolExecutionApi, ctx: Context): Promise<Job | undefined> =>
+    api.commit(async (tx) => {
+      const { jobs } = await tx.doc(Jobs);
+      await closeStopped(tx, jobs);
+      const job = jobs[id];
+      if (!job) throw new Error(`Missing specialist job ${id}.`);
+      const begun = Object.values(jobs).filter((other) => other.status === "running" && other.starts);
+      if (!job.starts && begun.length >= maxParallel) return undefined;
+      job.starts = (job.starts ?? 0) + 1;
+      return copy(job);
+    }, ctx);
+
+  let freed = Promise.withResolvers<void>();
+  /** Works on the job when its turn comes. */
+  const run = async (id: string, api: ToolExecutionApi, ctx: Context): Promise<Job> => {
+    while (true) {
+      // Taken before looking, so that a place freed in between is not missed.
+      const next = freed.promise;
+      const job = await claim(id, api, ctx);
+      if (job)
+        try {
+          return await metered(api, ctx, (left) => work(job, left, api, ctx));
+        } finally {
+          freed.resolve();
+          freed = Promise.withResolvers<void>();
+        }
+      await awaitWithContext(Promise.race([next, delay(RECHECK, undefined, { ref: false })]), ctx);
     }
   };
 
@@ -312,7 +366,7 @@ const specialists: Plugin = async (zorro, options) => {
               ? `${task.trim()}\n\n<background>\n${context.trim()}\n</background>`
               : task.trim();
             let job = await admit({ role, task: task.trim(), brief, access }, api, ctx);
-            if (job.status === "running") job = await inSlot(ctx, () => work(job, api, ctx));
+            if (job.status === "running") job = await run(job.id, api, ctx);
             return job.status === "done" ? say(describe(job)) : refuse(describe(job));
           },
         }),
@@ -326,7 +380,16 @@ const specialists: Plugin = async (zorro, options) => {
           await closeStopped(tx, jobs);
           return Object.values(jobs)
             .sort((a, b) => b.at - a.at)
-            .map(({ id, role, task, status, result, at }) => ({ id, role, task, status, result, at }));
+            .map(({ id, role, task, status, result, at, starts = 0, webCalls }) => ({
+              id,
+              role,
+              task,
+              status,
+              result,
+              at,
+              starts,
+              webCalls,
+            }));
         }, zorro.ctx);
         return Response.json({ items });
       },
