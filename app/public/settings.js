@@ -24,6 +24,10 @@
   };
   const when = (at) => new Date(at).toLocaleString();
   const PLUGIN_OFF = "The plugin for this is off.";
+  // The app in front of Zorro keeps the sign-ins, not a plugin. The combined service has no such list.
+  const NO_SIGN_INS = "What serves this page keeps no sign-ins. The separate app does (npm run app).";
+  /** Where the owner answers for the microphone and notifications. The desktop app has no site settings. */
+  const ASK_AT = /Electron\//.test(navigator.userAgent ?? "") ? "the desktop app’s Options menu" : "this site’s browser settings";
 
   // ---- What this browser remembers ----
 
@@ -48,7 +52,8 @@
   const LOOK = { theme: "zorro.look.theme", size: "zorro.look.size", motion: "zorro.look.motion" };
   const SHORTCUT = "zorro.settings.shortcut";
   // Shared with voice.js, which reads them each time it needs them.
-  const VOICE = { voice: "zorro.voice.voice", rate: "zorro.voice.rate", notify: "zorro.voice.notify", consent: "zorro.voice.consent" };
+  const VOICE = { voice: "zorro.voice.voice", rate: "zorro.voice.rate", notify: "zorro.voice.notify",
+    consent: "zorro.voice.consent", localConsent: "zorro.voice.localConsent" };
 
   const THEMES = { "": "Page default", system: "Match this device", dark: "Dark", light: "Light" };
   const SCHEMES = { system: "light dark", dark: "dark", light: "light" };
@@ -121,7 +126,9 @@
   let stack = [];
   let turn = 0;
   let cleanups = [];
-  let rows = new Map(); // label to row, for search
+  let rows = new Map(); // label to row, for search and for the way back
+  let settling = []; // what the page still loads after it was drawn
+  let picked; // the search result that was opened last
   const never = () => false;
   let unsaved = never;
 
@@ -139,10 +146,28 @@
     for (const cleanup of cleanups.splice(0)) cleanup();
   }
 
+  /** Puts the owner back where they left a page: the same place, and the row they had opened. */
+  function comeBack(content, { label, top, height }) {
+    const mine = turn;
+    const refocus = () => {
+      if (document.activeElement === title) rows.get(label)?.focus({ preventScroll: true });
+    };
+    // Parts that still load are short, so without this height the page could not be scrolled that far yet.
+    content.style.minHeight = `${height}px`;
+    body.scrollTop = top;
+    refocus();
+    void Promise.all(settling).then(() => {
+      if (mine !== turn) return;
+      content.style.minHeight = "";
+      refocus();
+    });
+  }
+
   /** Draws the page on top of the stack. With `keep` it is drawn again in place, after a change. */
   async function show(keep = false) {
     const mine = ++turn, page = stack.at(-1);
     clean();
+    settling = [];
     rows = new Map();
     unsaved = never;
     const parent = stack.at(-2)?.title ?? "Categories";
@@ -173,10 +198,16 @@
     // The control that was used is gone, so keyboard and screen reader users continue from the heading.
     if (held) title.focus();
     if (keep) body.scrollTop = top;
+    else if (page.left) {
+      comeBack(content, page.left);
+      delete page.left;
+    }
   }
-  function push(page) {
+  /** Opens a page from the row with this label. The stack has copies, because the same page can be opened from several. */
+  function push(page, label) {
     if (!leave()) return;
-    stack.push(page);
+    stack.at(-1).left = { label, top: body.scrollTop, height: body.scrollHeight };
+    stack.push({ ...page });
     title.focus();
     return show();
   }
@@ -184,7 +215,7 @@
   async function go(category, name, setting) {
     if (!leave()) return;
     const page = name && Object.hasOwn(category.pages ?? {}, name) && category.pages[name];
-    stack = [{ id: category.id, title: category.label, render: category.render }, ...(page ? [page] : [])];
+    stack = [{ id: category.id, title: category.label, render: category.render }, ...(page ? [{ ...page }] : [])];
     dialog.dataset.view = "page";
     title.focus();
     await show();
@@ -201,17 +232,21 @@
       return show();
     }
     dialog.dataset.view = "list";
-    [...list.children].find((button) => button.category === stack[0].id)?.focus();
+    // During a search the results are there instead of the categories.
+    const from = search.value ? picked ?? search : [...list.children].find((button) => button.category === stack[0].id);
+    from?.focus();
   }
   function close() {
     if (leave()) dialog.close();
   }
   function escape() {
-    if (search.value) {
+    // On a phone the page covers the search, so there it goes back first.
+    const covered = narrow() && dialog.dataset.view === "page";
+    if (search.value && !covered) {
       search.value = "";
       filter();
       search.focus();
-    } else if (stack.length > 1 || (narrow() && dialog.dataset.view === "page")) goBack();
+    } else if (stack.length > 1 || covered) goBack();
     else close();
   }
 
@@ -269,13 +304,13 @@
     return node;
   }
   function open(box, label, about, page) {
-    const node = el("button", { type: "button", className: "zs-row zs-open", onclick: () => push(page) },
+    const node = el("button", { type: "button", className: "zs-row zs-open", onclick: () => push(page, label) },
       words(label, about), el("span", { className: "zs-chevron", "aria-hidden": "true", textContent: "›" }));
     rows.set(label, node);
     box.append(node);
   }
   /** A link to one of Zorro's pages. A page that nothing serves is shown as unavailable instead. */
-  function link(box, label, about, href) {
+  function link(box, label, about, href, absent = PLUGIN_OFF) {
     const node = el("a", { className: "zs-row zs-open", href, onclick: (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey) return; // opens elsewhere, this window stays
       if (!leave()) return event.preventDefault();
@@ -288,7 +323,7 @@
     fetch(path, { method: "HEAD" }).then((response) => {
       if (response.status !== 404) return;
       const box = el("div");
-      node.replaceWith(unavailable(box, label, PLUGIN_OFF));
+      node.replaceWith(unavailable(box, label, absent));
     }, () => {}); // offline says nothing about the page, so the link stays
   }
   const action = (label, work, { kind = "", ...result } = {}) => {
@@ -401,7 +436,7 @@
     if (on) {
       let permission = Notification.permission;
       if (permission === "default") permission = await Notification.requestPermission();
-      if (permission !== "granted") throw new Error("Notifications are blocked. Allow them in this site’s browser settings.");
+      if (permission !== "granted") throw new Error(`Notifications are blocked. Allow them in ${ASK_AT}.`);
       try {
         new Notification("Zorro", { body: "Notifications are on.", tag: "zorro-message" });
       } catch {
@@ -452,7 +487,7 @@
     keys(here, "Go back, then close", "Esc");
     toggle(here, "Shortcut for settings", "Turn it off if you need these keys for something else.",
       local.get(SHORTCUT) !== "off", (on) => local.set(SHORTCUT, on ? "" : "off"));
-    unavailable(group(page, "Everywhere on your computer"), "Global shortcuts", "A web page only sees keys while it is in front. The desktop app has one in its own menu, to show or hide its window.");
+    unavailable(group(page, "Everywhere on your computer"), "Global shortcuts", "A web page only sees keys while it is in front. The optional desktop app has one to show or hide its window. It is off until you turn it on in the app’s Options menu.");
   } };
 
   async function general(page) {
@@ -486,6 +521,30 @@
     open(more, "Notifications", "In this browser and on your phone", notifications);
     open(more, "Keyboard shortcuts", "What the keys do", shortcuts);
   }
+
+  // ---- Server status ----
+
+  /** HEAD does not run the plugin. Offline says nothing about it. */
+  const served = (path) => fetch(path, { method: "HEAD" }).then(({ status }) => status !== 404, () => true);
+  /** Tells later whether the page that is drawn now is still there. */
+  const visit = () => {
+    const mine = turn;
+    return () => mine === turn;
+  };
+  /** Takes note of a part that loads after its page is drawn. It must not fail. */
+  const track = (loading) => { settling.push(loading); };
+  let servicePages;
+  /** These pages are in a file of their own, which is only loaded when one is opened. */
+  const service = (name) => async (page) => {
+    const here = visit();
+    try {
+      servicePages ??= (await import("./service-settings.js")).createServicePages(
+        { call, optional, served, el, when, group, note, row, open, link, action, visit, track, PLUGIN_OFF, NO_SIGN_INS });
+    } catch {
+      throw new Error("Couldn’t load this page. Check the connection and try again.");
+    }
+    if (here()) servicePages[name](page);
+  };
 
   // ---- Browser and computer ----
 
@@ -530,15 +589,21 @@
     const box = group(page, "What Zorro can reach");
     link(box, "Workspace", "Working files that you and Zorro share, with earlier versions and a trash", "/workspace");
     link(box, "Files", "Finished documents. Deleted ones can be restored for 30 days", "/files");
-    unavailable(box, "Other folders on your computer", "Zorro only works in its own workspace. Upload what it needs there.");
+    link(box, "Gallery", "Images that Zorro made and kept", "/gallery");
+    unavailable(box, "Other folders on your computer", "Zorro only works in its own workspace. Upload what it needs there, or attach it to a message.");
   }
 
   // ---- Connectors and channels ----
 
   async function connectors(page) {
     const state = await optional("/connections/state");
+    const people = () => link(group(page, "Other people"), "Network",
+      "Share single items with someone else who runs Zorro. You carry the packages yourself: Zorro sends nothing", "/network");
     const box = group(page, "Apps", "Reading happens at once. Anything that changes something in an app asks you first.");
-    if (!state) return unavailable(box, "Connected apps", PLUGIN_OFF);
+    if (!state) {
+      unavailable(box, "Connected apps", PLUGIN_OFF);
+      return people();
+    }
     if (state.warning) note(box, state.warning, true);
     if (!state.apps.length) note(box, "No apps are listed in config.yaml.");
     for (const { toolkit, name, connected, managed, status: condition } of state.apps) {
@@ -559,6 +624,7 @@
         ...(connected ? (managed ? [disconnect] : []) : usable ? [connect] : []));
     }
     link(group(page, "Requests"), "Requests to connected apps", "Review what Zorro wants to change", "/connections");
+    people();
   }
 
   async function channels(page) {
@@ -656,23 +722,37 @@
   // ---- Dictation, voice and avatar ----
 
   const MIC_PROBLEMS = {
-    NotAllowedError: "Microphone blocked. Allow it in this site’s browser settings.",
+    NotAllowedError: `Microphone blocked. Allow it in ${ASK_AT}.`,
     NotFoundError: "No microphone found.",
     OverconstrainedError: "That microphone is no longer connected.",
     NotReadableError: "Another program is using the microphone.",
   };
-  /** Shows how loud the chosen microphone is. Nothing is recorded or sent. */
+  /**
+   * What listens and speaks now, as window.zorroSpeech in call.js tells it: the owner's own service or the browser. With
+   * a `problem` nothing starts. A page without that script only has the browser's speech.
+   */
+  const speechNow = async () => (await window.zorroSpeech?.engine()) ?? { kind: "browser", offered: false, problem: "" };
+  function speechChoice(box, { offered }) {
+    const client = window.zorroSpeech;
+    if (offered) row(box, "Speech", "What listens and speaks. Changing it stops a dictation or call.",
+      select(client.choices, client.choice(), (kind) => client.choose(kind), { again: true }));
+  }
+  /** Shows how loud the chosen microphone is. The test records and sends nothing. */
   function microphone(box) {
-    const media = navigator.mediaDevices;
+    const media = navigator.mediaDevices, client = window.zorroSpeech;
     if (!media?.getUserMedia)
       return unavailable(box, "Microphone test", window.isSecureContext === false ? "The microphone needs an HTTPS address." : "This browser gives pages no microphone.");
     const devices = el("select"), meter = el("meter", { min: 0, max: 1, value: 0 });
     let stop, starting = false, gone = false;
     const fill = async () => {
       const found = (await media.enumerateDevices()).filter(({ kind, deviceId }) => kind === "audioinput" && deviceId && deviceId !== "default");
-      const chosen = devices.value;
-      devices.replaceChildren(...[["", "Browser default"], ...found.map(({ deviceId, label }, index) => [deviceId, label || `Microphone ${index + 1}`])].map(option));
-      devices.value = found.some(({ deviceId }) => deviceId === chosen) ? chosen : "";
+      const chosen = client ? client.microphone() : devices.value;
+      const listed = found.some(({ deviceId }) => deviceId === chosen);
+      const choices = [["", "Browser default"], ...found.map(({ deviceId, label }, index) => [deviceId, label || `Microphone ${index + 1}`])];
+      // A saved choice stays, also while it is unplugged or the browser does not name microphones yet.
+      if (client && chosen && !listed) choices.push([chosen, "Your chosen microphone, not found now"]);
+      devices.replaceChildren(...choices.map(option));
+      devices.value = client || listed ? chosen : "";
     };
     const end = () => {
       stop?.();
@@ -718,11 +798,14 @@
     const button = el("button", { type: "button", className: "zs-button", textContent: "Test" });
     button.onclick = () => (stop ? (end(), say("")) : run(button, start, { done: "Speak: the bar should move." }));
     devices.onchange = () => {
-      if (!stop) return;
+      client?.setMicrophone(devices.value);
+      if (!stop) return client && say("Saved.");
       end();
       return run(devices, start, { done: "Speak: the bar should move." });
     };
-    row(box, "Microphone", "Which one to test here. Dictation uses the one your browser picked for this site, so change it in the browser’s site settings.", devices);
+    row(box, "Microphone", client
+      ? "For calls, and for dictation with your own speech service. The browser’s speech recognition uses the one the browser picked for this site."
+      : "Which one to test here. Dictation uses the one your browser picked for this site, so change it in the browser’s site settings.", devices);
     row(box, "Microphone test", "Shows how loud it is. Nothing is recorded or sent.", meter, button);
     cleanups.push(() => {
       gone = true;
@@ -733,16 +816,22 @@
     media.addEventListener?.("devicechange", changed);
     cleanups.push(() => media.removeEventListener?.("devicechange", changed));
   }
-  function dictation(page) {
-    const box = group(page, "Speech to text");
-    if (window.SpeechRecognition ?? window.webkitSpeechRecognition) {
+  async function dictation(page) {
+    const here = visit(), speech = await speechNow();
+    if (!here()) return;
+    const box = group(page, "Speech to text"), own = speech.kind === "local";
+    speechChoice(box, speech);
+    if (speech.problem) unavailable(box, "Dictation", speech.problem);
+    else if (own) row(box, "Dictation", "Tap the microphone next to the message box. The recording goes to Zorro, which passes it to your own speech service. The words appear when you stop speaking.");
+    else if (window.SpeechRecognition ?? window.webkitSpeechRecognition)
       row(box, "Dictation", `Tap the microphone next to the message box. Your browser turns speech in ${navigator.language || "en-US"} into text, and may send the audio to its maker.`);
-      if (local.get(VOICE.consent))
-        row(box, "Microphone question", "You agreed to speech recognition in this browser.",
-          action("Ask me again", () => local.set(VOICE.consent, ""), { again: true, done: "Zorro asks before the next dictation." }));
-    } else unavailable(box, "Dictation", "This browser has no speech recognition. Your keyboard’s dictation key may work.");
+    else unavailable(box, "Dictation", "This browser has no speech recognition, and Zorro has no speech service of its own in use. Your keyboard’s dictation key may work.");
+    const consent = own ? VOICE.localConsent : VOICE.consent;
+    if (local.get(consent))
+      row(box, "Microphone question", own ? "You agreed to dictation with your own speech service." : "You agreed to speech recognition in this browser.",
+        action("Ask me again", () => local.set(consent, ""), { again: true, done: "Zorro asks before the next dictation." }));
     microphone(group(page, "Microphone"));
-    unavailable(group(page, "Everywhere on your computer"), "Push to talk", "Neither the web page nor the desktop app can listen while you use another program.");
+    unavailable(group(page, "Everywhere on your computer"), "Push to talk", "Dictation only starts while Zorro is in front, in the browser and in the desktop app.");
   }
 
   const language = (tag) => tag.toLowerCase().split(/[-_]/)[0];
@@ -761,12 +850,52 @@
     tellVoice("voice-rate", rate || "1", "input");
     local.set(VOICE.rate, rate);
   }
-  function voice(page) {
-    const box = group(page, "Voice", "Reads replies aloud in a live voice conversation. Kept in this browser.");
+  /** The speed, which both ways of speaking share. */
+  function speed(box) {
+    const rate = el("input", { type: "range", min: "0.7", max: "1.6", step: "0.1" }), output = el("output");
+    rate.value = local.get(VOICE.rate) || "1";
+    const showRate = () => { output.textContent = `${Number(rate.value).toFixed(1)}×`; };
+    showRate();
+    rate.oninput = () => {
+      setRate(rate.value);
+      showRate();
+    };
+    row(box, "Speed", "", rate, output);
+    return rate;
+  }
+  const SAMPLE = "Hi, this is how I sound.";
+  async function ownVoice(box, here) {
+    const client = window.zorroSpeech, { voices, problem } = await client.voices();
+    if (!here()) return;
+    const chosen = client.voice();
+    const choices = [["", "The service’s usual voice"], ...voices.map(({ id, name, lang }) => [id, lang ? `${name} (${lang})` : name])];
+    if (chosen && !voices.some(({ id }) => id === chosen)) choices.push([chosen, "Your chosen voice, not listed now"]);
+    if (problem) note(box, problem, true);
+    row(box, "Voice", "Of your own speech service.", select(choices, chosen, (id) => client.setVoice(id)));
+    speed(box);
+    let sound;
+    row(box, "Preview", "Says one sentence.", action("Preview", () => {
+      client.unlock(); // browsers only allow sound from within the tap
+      sound?.stop();
+      sound = client.speak(SAMPLE, (trouble) => { if (trouble && here()) say(trouble, true); });
+    }, { done: "" }));
+    cleanups.push(() => sound?.stop());
+  }
+  async function voice(page) {
+    const here = visit(), speech = await speechNow();
+    if (!here()) return;
+    const box = group(page, "Voice", "Reads replies aloud in live voice and calls. Kept in this browser.");
+    speechChoice(box, speech);
+    if (speech.problem) unavailable(box, "Voice", speech.problem);
+    else if (speech.kind === "local") await ownVoice(box, here);
+    else browserVoice(box);
+    unavailable(group(page, "Avatar"), "Picture or talking face", "Zorro only has its built-in mark.");
+  }
+  function browserVoice(box) {
     const synth = "SpeechSynthesisUtterance" in window ? window.speechSynthesis : undefined;
     if (synth) {
       const mine = new Set([navigator.language || "en-US", ...(navigator.languages ?? [])].map(language));
-      const voices = el("select"), output = el("output");
+      const voices = el("select");
       const fill = () => {
         const groups = { "On this device": [], "On this device, other languages": [], "Online: replies are sent to the voice’s provider": [] };
         const [near, far, online] = Object.values(groups), found = synth.getVoices();
@@ -783,32 +912,23 @@
       };
       synth.addEventListener?.("voiceschanged", fill);
       cleanups.push(() => synth.removeEventListener?.("voiceschanged", fill));
-      const rate = el("input", { type: "range", min: "0.7", max: "1.6", step: "0.1" });
-      rate.value = local.get(VOICE.rate) || "1";
-      const showRate = () => { output.textContent = `${Number(rate.value).toFixed(1)}×`; };
-      showRate();
-      rate.oninput = () => {
-        setRate(rate.value);
-        showRate();
-      };
+      row(box, "Voice", "", voices);
+      const rate = speed(box);
       const preview = action("Preview", () => {
         const found = synth.getVoices();
         const chosen = found.find((entry) => entry.voiceURI === voices.value)
           ?? found.find((entry) => entry.localService && mine.has(language(entry.lang)));
         // An online voice is only ever used when it was chosen.
         if (found.length && !chosen) throw new Error("No voice for your language on this device. Pick one from the list.");
-        const utterance = new SpeechSynthesisUtterance("Hi, this is how I sound.");
+        const utterance = new SpeechSynthesisUtterance(SAMPLE);
         if (chosen) Object.assign(utterance, { voice: chosen, lang: chosen.lang });
         utterance.rate = Number(rate.value);
         synth.cancel();
         synth.speak(utterance);
         cleanups.push(() => synth.cancel());
       }, { done: "" });
-      row(box, "Voice", "", voices);
-      row(box, "Speed", "", rate, output);
       row(box, "Preview", "Says one sentence.", preview);
     } else unavailable(box, "Voice", "This browser cannot speak.");
-    unavailable(group(page, "Avatar"), "Picture or talking face", "Zorro only has its built-in mark.");
   }
 
   // ---- What Zorro cannot do ----
@@ -829,10 +949,53 @@
 
   function reset() {
     if (!confirm("Forget the appearance, voice, notification and shortcut choices in this browser?")) return false;
-    for (const key of [...Object.values(LOOK), VOICE.notify, VOICE.consent, SHORTCUT]) local.set(key, "");
+    for (const key of [...Object.values(LOOK), VOICE.notify, VOICE.consent, VOICE.localConsent, SHORTCUT]) local.set(key, "");
+    const client = window.zorroSpeech;
+    client?.choose("");
+    client?.setVoice("");
+    client?.setMicrophone("");
     setVoice("");
     setRate("");
     applyLook();
+  }
+  /** Ends sign-ins, after asking. The app wants the confirmation in the request too. */
+  async function signOut(question, target) {
+    if (!confirm(`${question} Open streams, uploads and downloads there stop at once.`)) return false;
+    try {
+      const { signedOut } = await call("/devices/revoke", { ...target, confirm: true });
+      if (!signedOut) return;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      if (error.message === PLUGIN_OFF) throw new Error(NO_SIGN_INS); // the route itself is missing
+      return; // it was signed out meanwhile, so only the list is old
+    }
+    dialog.close();
+    location.assign("/"); // this device was signed out, so the sign-in page comes
+    return false;
+  }
+  /** Who is signed in. The app keeps the list; a failure here leaves the rest of the page alone. */
+  async function signIns(box) {
+    const label = "Signed-in devices";
+    const refresh = (name) => action(name, () => {}, { again: true, done: "" });
+    let found;
+    try {
+      found = await optional("/devices/data");
+      if (found && !Array.isArray(found.devices)) throw new Error("Zorro answered in a form that this page does not know.");
+    } catch (error) {
+      row(box, label, "The list could not be read.", refresh("Read again"));
+      return note(box, error.message, true);
+    }
+    if (!found) return unavailable(box, label, NO_SIGN_INS);
+    if (!found.remote) return row(box, label, "None. Zorro runs in local mode: only this computer can open it, and nobody signs in.");
+    row(box, label, `${found.devices.length} signed in. Whoever has the access key can sign in again, so change the key if it is no longer secret.`, refresh("Refresh"));
+    for (const { id, label: name, current, signedIn, lastRequest, expires } of found.devices)
+      row(box, current ? `${name} (this device)` : name, `Signed in ${when(signedIn)} · last request ${when(lastRequest)} · ends ${when(expires)}`,
+        action("Sign out", () => signOut(current ? "Sign out this device?" : `Sign out ${name}, signed in ${when(signedIn)}?`, { id }),
+          { kind: "zs-danger", again: true, done: `${name} is signed out.` }));
+    if (found.devices.some(({ current }) => !current))
+      row(box, "All other devices", "This one stays signed in.", action("Sign out others", () => signOut("Sign out every device but this one?", { scope: "others" }),
+        { kind: "zs-danger", again: true, done: "The other devices are signed out." }));
+    link(box, "Devices page", "The same list on a page of its own, where you can also sign out everywhere", "/devices");
   }
   async function devices(page) {
     const here = group(page, "This device");
@@ -842,10 +1005,9 @@
     ].join(" · "));
     row(here, "Choices kept in this browser", "Appearance, voice, notifications and shortcuts.",
       action("Reset", reset, { kind: "zs-danger", again: true, done: "Back to the defaults." }));
-    await phoneAlerts(group(page, "Phone"));
-    const other = group(page, "Other devices");
-    unavailable(other, "Signed-in devices", "Zorro keeps no list. A sign-in ends after seven days, or when you log out there.");
-    row(other, "Desktop and phone apps", "Optional, and they show this same interface. You build them from the desktop and mobile folders of the project. Their READMEs have the steps.");
+    const signed = group(page, "Sign-ins"), phone = group(page, "Phone");
+    row(group(page, "Apps"), "Desktop and phone apps", "Both are optional and show this same interface. The desktop app opens Zorro on this computer or at its HTTPS address. The phone app needs remote mode, with an HTTPS address. You build them from the desktop and mobile folders of the project. Their READMEs have the steps.");
+    await Promise.all([signIns(signed), phoneAlerts(phone).catch((error) => note(phone, error.message, true))]);
   }
 
   /** Everything the chat pages show, as one file made in this browser. */
@@ -875,9 +1037,9 @@
     const own = group(page, "Your data");
     row(own, "Download chats", "All messages as one JSON file, without attachments.",
       action("Download", () => downloadChats(say), { done: "Your chats are downloaded." }));
-    link(own, "Knowledge", "Facts Zorro remembers about you. Correct or forget them", "/knowledge");
+    link(own, "Knowledge", "What Zorro learned from your messages, in files on the computer that runs it. Correct or forget facts, pause learning, or edit the files", "/knowledge");
     link(own, "Import from another assistant", "Paste what it knows about you, then choose which facts to keep", "/import-memory");
-    link(own, "Reflections and skills", "What Zorro concluded from your conversations", "/desk#reflections");
+    link(own, "Reflections and skills", "What Zorro concluded from your conversations, and workflows it can use again", "/desk#reflections");
     link(own, "Files and trash", "Restore a document, or delete it for good", "/files");
     const browsing = group(page, "Browsing");
     open(browsing, "Zorro’s browser", "Clear its logins and browsing data", { title: "Browser", render: browser });
@@ -915,6 +1077,7 @@
     const button = el("button", { type: "submit", className: "zs-button zs-danger", textContent: "Log out" });
     row(box, "This browser", "Work that is running goes on. Other devices stay signed in.",
       el("form", { action: "/logout", method: "post" }, button));
+    open(box, "Other devices", "See who is signed in, and sign them out", { title: "Devices", render: devices });
   }
 
   // ---- Categories and search ----
@@ -929,16 +1092,24 @@
         ["Interface language", "translation english"], ["Notifications", "alerts push", "notifications"],
         ["Proactive messages", "quiet pause interrupt initiative", "notifications"],
         ["Keyboard shortcuts", "keys hotkeys", "shortcuts"]] },
+    { id: "status", label: "Server status", render: service("overview"),
+      pages: { usage: { title: "Usage and limits", render: service("usage") }, diagnostics: { title: "Diagnostics", render: service("diagnostics") } },
+      finds: [["Server health", "online model database disk uptime check"], ["Long-term memory", "facts markdown files learning ready"],
+        ["Diagnostics", "debug troubleshoot fault report plugins process version", "diagnostics"], ["Usage and limits", "tokens cost price context maximum", "usage"],
+        ["Waiting for your approval", "approvals requests count"], ["Page watches", "stale fresh failing"], ["Voice service", "speech ready"],
+        ["Image service", "render pictures ready"], ["Triggers from Composio", "webhook delivery gmail calendar"],
+        ["Phone alert delivery", "ntfy sent"]] },
     { id: "browser", label: "Browser", render: browser, pages: { sites },
       finds: [["Allowed websites", "permissions sites revoke", "sites"], ["Logins and browsing data", "cookies clear history privacy"],
         ["Watch or take control", "live takeover import cookies"]] },
     { id: "connectors", label: "Connectors", render: connectors,
-      finds: [["Requests to connected apps", "gmail google calendar composio integrations connections approve"]] },
+      finds: [["Requests to connected apps", "gmail google calendar composio integrations connections approve"],
+        ["Network", "people share contacts invite package"]] },
     { id: "computer", label: "Computer use", render: computer,
       finds: [["App actions", "calendar reminders email open apps"], ["Workspace commands", "shell terminal"],
         ["Control of your screen", "desktop mouse keyboard"]] },
     { id: "files", label: "File system", render: files,
-      finds: [["Workspace", "folder upload trash versions"], ["Files", "documents library"], ["Other folders on your computer", "access disk"]] },
+      finds: [["Workspace", "folder upload trash versions"], ["Files", "documents library"], ["Gallery", "images pictures media"], ["Other folders on your computer", "access disk"]] },
     { id: "dictation", label: "Dictation", render: dictation,
       finds: [["Dictation", "speech to text transcription"], ["Microphone", "input device audio"], ["Microphone test", "level mic"],
         ["Push to talk", "global shortcut"]] },
@@ -949,10 +1120,10 @@
         ["Waiting for you", "approve deny actions"], ["History of changes", "audit log"]] },
     { id: "channels", label: "Messaging channels", render: channels, finds: [["Channels page", "telegram gmail calendar messages"]] },
     { id: "devices", label: "Devices", render: devices,
-      finds: [["Choices kept in this browser", "reset defaults"], ["Phone alerts", "ntfy push mobile"], ["Signed-in devices", "sessions"],
+      finds: [["Choices kept in this browser", "reset defaults"], ["Phone alerts", "ntfy push mobile"], ["Signed-in devices", "sessions sign out revoke"],
         ["Desktop and phone apps", "install electron ios android client"]] },
     { id: "data", label: "Data controls", render: data,
-      finds: [["Download chats", "export history json"], ["Knowledge", "memory facts forget"], ["Files and trash", "delete restore"],
+      finds: [["Download chats", "export history json"], ["Knowledge", "memory facts forget learning pause markdown user.md memory.md"], ["Files and trash", "delete restore"],
         ["Backup and restore from here", "archive move host"], ["Import from another assistant", "migrate memory facts paste"]] },
     { id: "voice", label: "Voice and avatar", render: voice,
       finds: [["Voice", "speak read aloud sound"], ["Speed", "rate faster slower"], ["Preview", "listen"], ["Picture or talking face", "avatar image"]] },
@@ -962,7 +1133,8 @@
   /** Other names that links may use, and settings that are part of a larger page. */
   const ALIASES = { profile: "general", appearance: "general", language: "general", settings: "general", preferences: "general",
     persona: "general/personality", personality: "general/personality", model: "general/model", notifications: "general/notifications",
-    shortcuts: "general/shortcuts", keyboard: "general/shortcuts", connections: "connectors", "computer-use": "computer",
+    shortcuts: "general/shortcuts", keyboard: "general/shortcuts", health: "status", server: "status", operations: "status",
+    usage: "status/usage", limits: "status/usage", diagnostics: "status/diagnostics", memory: "data", knowledge: "data", connections: "connectors", "computer-use": "computer",
     "file-system": "files", filesystem: "files", workspace: "files", microphone: "dictation", payments: "wallet", billing: "wallet",
     "messaging-channels": "channels", messaging: "channels", "data-controls": "data", privacy: "data", avatar: "voice",
     "voice-avatar": "voice", signout: "logout", "log-out": "logout" };
@@ -977,11 +1149,16 @@
     const query = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     list.hidden = query.length > 0;
     results.hidden = !query.length;
+    picked = undefined;
     if (!query.length) return results.replaceChildren();
     const hit = (text) => query.every((word) => text.toLowerCase().includes(word));
-    const pick = (category, label, page) =>
-      el("button", { type: "button", onclick: () => go(category, page, label) },
-        label ?? category.label, label ? el("small", { textContent: category.label }) : undefined);
+    const pick = (category, label, page) => {
+      const node = el("button", { type: "button", onclick: () => {
+        picked = node;
+        return go(category, page, label);
+      } }, label ?? category.label, label ? el("small", { textContent: category.label }) : undefined);
+      return node;
+    };
     const found = CATEGORIES.flatMap((category) => [
       ...(hit(category.label) ? [pick(category)] : []),
       ...category.finds.filter(([label, more]) => hit(`${label} ${more} ${category.label}`)).map(([label, , page]) => pick(category, label, page)),
@@ -1072,7 +1249,10 @@
       #zorro-settings[data-view=list] .zs-main, #zorro-settings[data-view=page] .zs-side { display: none; }
       #zorro-settings .zs-side { border: 0; padding-top: env(safe-area-inset-top); }
       #zorro-settings .zs-list button { min-height: 46px; } #zorro-settings .zs-root { display: block; }
-      #zorro-settings .zs-head { padding-left: 16px; } #zorro-settings .zs-status, #zorro-settings .zs-body { padding-left: 16px; padding-right: 16px; }
+      #zorro-settings .zs-head { padding: calc(10px + env(safe-area-inset-top)) 64px 10px 16px; }
+      #zorro-settings .zs-icon { width: 44px; height: 44px; } #zorro-settings .zs-close { top: calc(10px + env(safe-area-inset-top)); }
+      #zorro-settings .zs-switch::after { content: ""; position: absolute; inset: -8px 0; } /* a larger place to tap */
+      #zorro-settings .zs-status, #zorro-settings .zs-body { padding-left: 16px; padding-right: 16px; }
       #zorro-settings :is(input, select, textarea) { font-size: 16px; }
       #zorro-settings .zs-button { min-height: 44px; }
     }

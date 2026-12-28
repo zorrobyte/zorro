@@ -29,6 +29,7 @@ const FEATURES = [
   "finder.js",
   "agent.js",
   "settings.js",
+  "service-settings.js", // settings.js imports it, so no page has a tag for it
   "outcomes.js",
   "stream.js",
   "call.js",
