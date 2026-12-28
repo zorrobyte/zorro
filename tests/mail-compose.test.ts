@@ -743,11 +743,11 @@ test("a forward names the message and holds none of its text", async (t) => {
   assert.doesNotMatch(JSON.stringify([world.submitted, page.drafts()]), /evil\.example/);
 });
 
-test("the panel can change things only through the two mail routes", () => {
+test("the panel posts only to the identity pages and the two mail routes, and writes no HTML", () => {
   assert.equal(script.match(/method:/g)?.length, 1);
   assert.deepEqual(
     Array.from(script.matchAll(/\bapi\((["`])([^"`]+)\1, /g), ([, , path]) => path),
-    ["/mail/review", "/mail/submit"],
+    ["/identity/pages", "/mail/review", "/mail/submit"],
   );
   assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML/);
 });
