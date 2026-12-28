@@ -37,6 +37,8 @@ Records are in Zorro's database, and files are in the `library` folder of Zorro'
 
 `zorro.services.artifacts` reads an image and keeps a new one, for trusted plugins such as `render`; no route or tool reaches it. The contract is in `plugins/render/artifacts.ts`. Only whole PNG images of up to 50 MB and 60 megapixels are kept. Saving again with the same request id returns the image made the first time and changes nothing, also when it is in the trash. Once it is deleted forever, its request id is forgotten too.
 
+`zorro.services.clips` reads uploaded narration (`wav`, `mp3` or `m4a`) and keeps finished MP4 videos of up to 50 MB, with the same rules for repeated requests. The contract is in `plugins/clips/service.ts`, and `readMp4` in `plugins/clips/mp4.ts` decides which videos are accepted: whole files with H.264 pictures and the index in front. Videos are ordinary files here: the gallery plays them under Videos, and the library page offers them as a download.
+
 ## Tools
 
 `library_save`, `library_create`, `library_read`, `library_list`, `library_search`, `library_delete` and `library_restore`.
