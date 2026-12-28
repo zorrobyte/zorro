@@ -7,7 +7,7 @@ import { type TestContext, test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels, fauxProvider } from "@earendil-works/pi-ai";
+import { createModels, fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import {
   createRegistry,
   defineTask,
@@ -58,10 +58,11 @@ async function fixture(t: TestContext) {
 
   const request = async (path: string, body?: unknown) => {
     const method = body === undefined ? "GET" : "POST";
-    const handle = routes![`${method} ${path}`];
+    const url = new URL(path, "http://localhost");
+    const handle = routes![`${method} ${url.pathname}`];
     if (!handle) return new Response("Not found", { status: 404 });
     const init = body === undefined ? {} : { method, body: JSON.stringify(body) };
-    return handle(new Request(`http://localhost${path}`, init));
+    return handle(new Request(url, init));
   };
   const list = async () => ((await (await request("/goals")).json()) as { goals: GoalView[] }).goals;
   /** Saves as the owner does and gives the goal back. */
@@ -288,9 +289,8 @@ test("a tool call that runs again changes nothing, and tells when it was refused
   assert.equal((await f.list()).length, 1);
 });
 
-test("a goal starts no job, and survives a restart", { timeout: 30_000 }, async (t) => {
+async function withSchedule(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "zorro-outcomes-"));
-  t.after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5 }));
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -307,21 +307,37 @@ test("a goal starts no job, and survives a restart", { timeout: 30_000 }, async 
   const open = () =>
     openZorro({ config, home, models, persona: "test", plugins: { goals: goalsPlugin, schedule } });
   let app = await open();
-  t.after(() => app.close());
-  const read = async (path: string) => (await app.fetch(new Request(`http://localhost${path}`))).json();
-  const response = await app.fetch(
-    new Request("http://localhost/goals", {
-      method: "POST",
-      body: JSON.stringify({ title: "Swim every week", next: "Remind me on Monday" }),
-    }),
-  );
+  t.after(async () => {
+    await app.close();
+    rmSync(home, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const request = async (path: string, body?: unknown) =>
+    app.fetch(
+      new Request(
+        `http://localhost${path}`,
+        body === undefined ? {} : { method: "POST", body: JSON.stringify(body) },
+      ),
+    );
+  return {
+    faux,
+    request,
+    read: async (path: string) => (await request(path)).json(),
+    async reopen() {
+      await app.close();
+      app = await open();
+    },
+  };
+}
+
+test("a goal starts no job, and survives a restart", { timeout: 30_000 }, async (t) => {
+  const { read, request, faux, reopen } = await withSchedule(t);
+  const response = await request("/goals", { title: "Swim every week", next: "Remind me on Monday" });
   assert.equal(response.status, 200);
   const before = await read("/goals");
   assert.deepEqual(((await read("/tasks/data")) as { tasks: unknown[] }).tasks, []);
   assert.equal(faux.state.callCount, 0);
 
-  await app.close();
-  app = await open();
+  await reopen();
   assert.deepEqual(await read("/goals"), before);
 });
 
@@ -414,7 +430,7 @@ class Element {
 
 /** The goals part of the desk at an address, answered by the real routes and by `others`. */
 async function desk(
-  f: Awaited<ReturnType<typeof fixture>>,
+  f: Pick<Awaited<ReturnType<typeof fixture>>, "request">,
   { hash = "#goals", others = {}, draft = true }: DeskOptions = {},
 ) {
   const page: Page = {};
@@ -777,6 +793,51 @@ test("in an open goal, saving one thing keeps what is typed elsewhere", async (t
   assert.equal((await f.list())[0]!.status, "dropped");
 });
 
+test("the goal dialog can enable, run and pause real execution and shows the recorded outcome", {
+  timeout: 30_000,
+}, async (t) => {
+  const f = await withSchedule(t);
+  const made = await f.request("/goals", {
+    title: "Read more history",
+    next: "Find a book about the canal.",
+  });
+  const { goal } = (await made.json()) as { goal: GoalView };
+  const d = await desk(f, { hash: `#goals?goal=${goal.id}` });
+  assert.equal(d.dialog().field("What should Zorro do?").value, "Find a book about the canal.");
+  assert.equal(d.dialog().field("Schedule").value, "0 9 * * 1");
+  assert.match(d.dialog().textContent, /Times use UTC/);
+  assert.deepEqual(((await f.read("/tasks/data")) as { tasks: unknown[] }).tasks, []);
+
+  const form = d.dialog();
+  form.field("What should Zorro do?").value = "Save one library title and its call number.";
+  const cadence = form.field("Schedule");
+  cadence.value = "custom";
+  (cadence.onchange as () => void)();
+  form.field("Cron expression").value = "30 10 * * 1";
+  await d.submit(form, "Enable goal execution");
+  assert.match(d.dialog().textContent, /Scheduled.*Next run/);
+  assert.equal(d.page.activeElement?.textContent, "Goal execution");
+  const { tasks } = (await f.read("/tasks/data")) as { tasks: { task: string; cron: string }[] };
+  assert.deepEqual(
+    tasks.map(({ task, cron }) => [task, cron]),
+    [["Save one library title and its call number.", "30 10 * * 1"]],
+  );
+
+  f.faux.setResponses([fauxAssistantMessage("Saved a title and call number.")]);
+  await d.press(d.dialog().get("button", "Run now"));
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const { runs } = (await f.read(`/goals/execution?id=${goal.id}`)) as { runs: { outcome: string }[] };
+    if (runs[0]?.outcome === "done") break;
+    await setTimeout(5);
+  }
+  await d.press(d.dialog().get("button", "Refresh runs"));
+  assert.match(d.dialog().textContent, /Finished.*Saved a title and call number/);
+  assert.equal(((await f.read("/goals")) as { goals: GoalView[] }).goals[0]?.status, "active");
+  await d.press(d.dialog().get("button", "Pause execution"));
+  assert.match(d.dialog().textContent, /Paused./);
+  assert.ok(d.dialog().get("button", "Resume execution"));
+});
+
 test("setting up in the chat writes a draft and saves nothing", async (t) => {
   const f = await fixture(t);
   const d = await desk(f);
@@ -818,7 +879,7 @@ test("the goals only ask for addresses that a plugin serves", () => {
   // The spaces plugin is made elsewhere. Without it there are no spaces to choose.
   served.add("/spaces/list");
   const calls = script.matchAll(/(?:call\(|path: |path = |undefined, )"(\/[^"]+)"/g);
-  const asked = Array.from(calls, ([, path]) => path!);
+  const asked = Array.from(calls, ([, path]) => new URL(path!, "http://localhost").pathname);
   assert.ok(asked.length >= 6);
   assert.deepEqual(
     asked.filter((path) => !served.has(path)),

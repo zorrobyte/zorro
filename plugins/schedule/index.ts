@@ -51,7 +51,7 @@ const plugin: Plugin = (zorro, options) => {
   const controls = createControls(zorro, delivery);
   const views = createViews(zorro, { ...limits, dailyTokens, warnPercent });
   const show = (at: number) => showTime(at, timezone);
-  zorro.services.goalJobs = createGoalJobs(controls);
+  zorro.services.goalJobs = createGoalJobs(zorro, delivery, controls);
 
   return {
     routes: {

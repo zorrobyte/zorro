@@ -99,6 +99,24 @@
     unlinked: (text) => "Removed the link to “" + text + "”",
   };
   const AUTHORS = { owner: "You", zorro: "Zorro", unknown: "Earlier note" };
+  const CADENCES = {
+    "0 9 * * 1": "Weekly on Monday at 9:00 am",
+    "0 9 * * 1-5": "Weekdays at 9:00 am",
+    "0 9 * * *": "Daily at 9:00 am",
+    custom: "Custom cron schedule",
+  };
+  const RUN_OUTCOMES = {
+    running: "Running",
+    retrying: "Waiting to retry",
+    done: "Finished",
+    submitted: "Action submitted",
+    blocked: "Action blocked",
+    failed: "Failed",
+    uncertain: "Outcome uncertain",
+    exhausted: "Retries exhausted",
+    stopped: "Stopped",
+    cancelled: "Cancelled",
+  };
 
   /** Names with a dash and `role` are attributes, all others are properties. */
   function el(tag, props = {}, ...children) {
@@ -281,7 +299,7 @@
     const refresh = async (saved) => {
       await load();
       drawList();
-      opened?.draw(saved);
+      await opened?.draw(saved);
     };
 
     /** Completes or reopens. It is apart from the title, which opens the goal. */
@@ -528,8 +546,11 @@
       let taskNotes = new Map();
       // These two are filled on their own, and stay when the rest is drawn again.
       const briefings = el("div");
+      const execution = el("div");
       const removal = el("div");
       let asked = 0;
+      let askedExecution = 0;
+      const executionMemory = memory();
 
       const after = (key) => keep.focus(key, title);
       /** Changes this goal. `key` is the control that has the focus afterwards, `saved` the form that was sent. */
@@ -550,7 +571,7 @@
         const { links = [] } = byId(id) ?? {};
         const isLinked = (kind, ref) => links.some((link) => link.kind === kind && link.ref === ref);
         const groups = Object.entries(LINKS).flatMap(([kind, { group }]) => {
-          const free = (choices[kind] ?? []).filter((item) => !isLinked(kind, item.id));
+          const free = (choices[kind] ?? []).filter((item) => !item.goalId && !isLinked(kind, item.id));
           return free.length
             ? [
                 el(
@@ -584,6 +605,146 @@
         const run = task.runs?.[0];
         if (!run) return ["No run on record."];
         return ["Last run on record: " + run.outcome + " · ", date(run.endedAt ?? run.startedAt)];
+      }
+
+      const saveExecution = async (action, values = {}) => {
+        await call("/goals/execution", { id, action, ...values });
+        await refresh(action === "save" ? "execution-form" : undefined);
+        executionMemory.focus("execution-heading", title);
+      };
+
+      function executionEditor(goal, state) {
+        const { task } = state;
+        const cron = task?.cron ?? state.defaultCron;
+        const schedule = Object.hasOwn(CADENCES, cron) ? cron : "custom";
+        const cadence = el("select", { name: "cadence" }, Object.entries(CADENCES).map(([value, textContent]) =>
+          el("option", { value, textContent }),
+        ));
+        cadence.value = schedule;
+        executionMemory.add("execution-form:cadence", cadence);
+        const rule = executionMemory.add("execution-form:cron", el("input", {
+          name: "cron",
+          value: schedule === "custom" ? cron : "",
+          maxLength: 200,
+          placeholder: "0 9 * * 1",
+          "aria-describedby": "goal-cron-help",
+        }));
+        const custom = el("div", {},
+          el("label", {}, "Cron expression", rule),
+          el("small", { id: "goal-cron-help", textContent: "Five fields for minute, hour, day, month and weekday." }),
+        );
+        const showRule = () => {
+          custom.hidden = cadence.value !== "custom";
+          rule.required = !custom.hidden;
+        };
+        cadence.onchange = showRule;
+        showRule();
+        const instruction = executionMemory.add("execution-form:task", el("textarea", {
+          name: "task",
+          value: task?.task ?? goal.next ?? "",
+          required: true,
+          maxLength: 20000,
+          placeholder: "Describe the specific work Zorro should do each time.",
+        }));
+        const submit = el("button", {
+          type: "submit",
+          className: "primary",
+          textContent: task ? "Save execution settings" : "Enable goal execution",
+        });
+        const editor = el("form", {},
+          el("label", {}, "What should Zorro do?", instruction),
+          el("label", {}, "Schedule", cadence),
+          el("small", { textContent: "Times use " + state.timezone + "." }),
+          custom,
+          submit,
+        );
+        editor.onsubmit = (event) => {
+          event.preventDefault();
+          return run(submit, problem, () => saveExecution("save", {
+            task: instruction.value.trim(),
+            cron: cadence.value === "custom" ? rule.value.trim() : cadence.value,
+          }));
+        };
+        return executionMemory.add("execution-form:open", el("details", {},
+          el("summary", { textContent: task ? "Edit execution settings" : "Schedule goal execution" }),
+          editor,
+        ));
+      }
+
+      async function loadExecution(saved) {
+        const turn = ++askedExecution;
+        const state = await call("/goals/execution?id=" + encodeURIComponent(id)).catch((error) => ({ error }));
+        const goal = byId(id);
+        if (turn !== askedExecution || !goal || opened?.draw !== draw) return;
+        if (!state.available && !goal.execution && !state.error) {
+          execution.replaceChildren();
+          return;
+        }
+        executionMemory.redraw(() => {
+          const heading = executionMemory.add("execution-heading", el("h3", {
+            textContent: "Goal execution",
+            tabIndex: -1,
+          }));
+          if (state.error || !state.available) {
+            execution.replaceChildren(heading, el("p", {
+              textContent: state.error ? "Could not load goal execution. " + state.error.message : "Goal execution needs the schedule plugin.",
+            }));
+            return;
+          }
+          const { task, runs = [], blocked, suspended } = state;
+          const act = (key, label, work, disabled = false) => {
+            const control = el("button", { type: "button", textContent: label, disabled });
+            control.onclick = () => run(control, problem, work ?? (() => saveExecution(key)));
+            return executionMemory.add("execution:" + key, control);
+          };
+          const paused = suspended || task?.paused || task?.held;
+          const status = task && (
+            task.busy ? (paused ? "Finishing current run. Future runs are paused." : "Running now.") :
+            suspended || task.paused ? "Paused." :
+            task.held ? "Waiting for you to resume after a run problem." :
+            task.waiting ? "Run requested." :
+            task.retryAt ? "Waiting to retry." :
+            "Scheduled."
+          );
+          const next = task && !paused && !blocked && !task.busy && !task.waiting &&
+            (task.retryAt || task.nextAt);
+          const items = runs.map((entry) => el("li", {},
+            el("strong", { textContent: RUN_OUTCOMES[entry.outcome] ?? entry.outcome }),
+            " · ", date(entry.endedAt ?? entry.startedAt),
+            (entry.reply || entry.error) && el("p", { textContent: entry.error || entry.reply }),
+            ...(entry.requests ?? [])
+              .map(({ href, id: requestId }) => {
+                const url = href === "/desk#actions" && requestId
+                  ? href + "/" + encodeURIComponent(requestId)
+                  : href;
+                const safe = typeof url === "string" && /^\/(?:desk#actions|connections)(?:$|[/?#])/.test(url);
+                return safe && el("p", {}, el("a", { href: url, textContent: "View action request" }));
+              }),
+          ));
+          execution.replaceChildren(...[
+            heading,
+            !task && !blocked && el("p", { textContent: "Choose a concrete step for Zorro to take on a schedule. Normal action approvals apply." }),
+            !task && goal.execution && el("p", { textContent: "The prior execution task was deleted." }),
+            blocked && el("p", { textContent: blocked }),
+            status && el("p", { textContent: status, role: "status" }),
+            next && el("p", {}, task.retryAt ? "Retry · " : "Next run · ", el("time", {
+              dateTime: new Date(next).toISOString(),
+              textContent: new Date(next).toLocaleString(undefined, { timeZone: state.timezone, timeZoneName: "short" }),
+            })),
+            !blocked && executionEditor(goal, state),
+            task && !blocked && (paused ? act("resume", "Resume execution") : act("pause", "Pause execution")),
+            task && !blocked && !paused && act("run", "Run now", undefined, task.busy || task.waiting),
+            task && el("p", {}, el("a", { href: "/tasks", textContent: "Manage runs in Tasks" })),
+            (task || items.length > 0) && executionMemory.add("execution-history", el("details", {},
+              el("summary", { textContent: "Recent execution runs" }),
+              act("refresh", "Refresh runs", async () => {
+                await loadExecution();
+                executionMemory.focus("execution:refresh", title);
+              }),
+              items.length ? el("ol", { className: "activity" }, items) : el("p", { textContent: "No execution runs yet." }),
+            )),
+          ].filter(Boolean));
+        }, saved);
       }
       const linkRow = ({ kind, ref, title: saved, owned }) => {
         const { name, href } = LINKS[kind];
@@ -712,7 +873,7 @@
           names("Tasks that are deleted too", plan.jobs),
           names("Kept, only the links go", plan.kept),
           names("Its own tasks that are gone already", plan.gone),
-          names("Its own tasks that cannot be deleted from here. Remove their links first", plan.blocked),
+          names("Tasks preventing deletion", plan.blocked),
           !plan.blocked.length && erase,
           cancel,
         ];
@@ -767,7 +928,8 @@
       ];
       const linksPart = (goal) => [
         el("h3", { textContent: "Linked items" }),
-        goal.links.length > 0 && el("ul", {}, goal.links.map(linkRow)),
+        goal.links.length > 0 &&
+          el("ul", {}, goal.links.filter(({ kind, ref }) => kind !== "task" || ref !== goal.execution?.id).map(linkRow)),
         el("label", {}, "Link a task, document or space", picker),
         button("link", "Add link", link),
       ];
@@ -853,6 +1015,7 @@
               button("mute", goal.muted ? "Unmute" : "Mute", () =>
                 change({ muted: !goal.muted }, "mute", undefined, "/goals/mute"),
               ),
+              execution,
               detailsPart(goal, parts),
               ...summaryPart(goal),
               ...(goal.parent ? [] : partsPart(goal, parts)),
@@ -864,6 +1027,7 @@
             ].filter(Boolean),
           );
         }, saved);
+        return loadExecution(saved);
       }
 
       const follow = () => {

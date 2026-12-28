@@ -15,10 +15,14 @@ import {
 } from "@earendil-works/pi-ai";
 import { defineTool } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
+import { createActionsPlugin } from "../plugins/actions/index.ts";
+import type { ActionRecord } from "../plugins/actions/state.ts";
+import type { Action } from "../plugins/actions/types.ts";
 import type { Plan } from "../plugins/goals/deletion.ts";
+import { DEFAULT_CRON } from "../plugins/goals/execution.ts";
 import goals from "../plugins/goals/index.ts";
 import schedule from "../plugins/schedule/index.ts";
-import { History, Schedule } from "../plugins/schedule/state.ts";
+import { History, type Run, Schedule } from "../plugins/schedule/state.ts";
 import type { Config } from "../src/config.ts";
 import { openZorro } from "../src/kernel.ts";
 import { type Plugin, say } from "../src/plugin.ts";
@@ -29,6 +33,17 @@ const daily = { title: "Briefing", task: "Write the briefing", cron: "0 8 * * *"
 const movers = { title: "Call movers", task: "Remind me to call the movers", at: "2027-01-02T12:30" };
 const plants = { title: "Water plants", task: "Water the plants", at: "2027-01-05T09:00" };
 const backup = { title: "Backup", task: "Check the backup", at: "2027-01-06T09:00" };
+const execution = {
+  action: "save",
+  task: "Find a quiet meeting room and draft a booking request.",
+  cron: DEFAULT_CRON,
+};
+
+type Execution = {
+  task?: { id: string; task: string; cron: string; nextAt: number; paused?: true; busy: boolean };
+  runs: Run[];
+  suspended: boolean;
+};
 
 type Task = { id: string; title: string; state: string; runs: { outcome: string }[] };
 
@@ -78,8 +93,16 @@ async function fixture(t: TestContext) {
       ],
     },
   });
+  const acted: Action[] = [];
+  const actions = createActionsPlugin({
+    available: () => true,
+    execute: async (action) => {
+      acted.push(action);
+      return { status: "succeeded", result: "Simulated action." };
+    },
+  });
   const home = mkdtempSync(join(tmpdir(), "zorro-goal-jobs-"));
-  const everything: Record<string, Plugin> = { goals, effects, schedule };
+  const everything: Record<string, Plugin> = { goals, effects, schedule, actions };
   const open = (plugins: Record<string, Plugin>) =>
     openZorro({ config, home, models, persona: "test", plugins });
   let app: Awaited<ReturnType<typeof openZorro>> | undefined;
@@ -90,7 +113,13 @@ async function fixture(t: TestContext) {
   app = await open(everything);
 
   const send = async (path: string, body: object) =>
-    app!.fetch(new Request(`http://localhost${path}`, { method: "POST", body: JSON.stringify(body) }));
+    app!.fetch(
+      new Request(`http://localhost${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
   const ok = async (path: string, body: object) => {
     const response = await send(path, body);
     assert.equal(response.status, 200, await response.clone().text());
@@ -110,8 +139,11 @@ async function fixture(t: TestContext) {
     assert.fail("Timed out");
   };
   return {
+    acted,
     outbox,
     ok,
+    read,
+    send,
     tasks,
     until,
     zorro: () => app!.zorro,
@@ -119,6 +151,7 @@ async function fixture(t: TestContext) {
       ((await read("/goals")) as { goals: { title: string }[] }).goals.map(({ title }) => title),
     taskIds: async () => (await tasks()).map(({ id }) => id).sort(),
     task: async (id: string) => (await tasks()).find((task) => task.id === id),
+    execution: async (id: string) => (await read(`/goals/execution?id=${id}`)) as Execution,
     history: async () => {
       const log = await app!.zorro.harness.snapshot(History, app!.zorro.ctx);
       return { runs: log?.runs ?? [], changes: log?.changes ?? [] };
@@ -137,6 +170,7 @@ async function fixture(t: TestContext) {
       faux.setResponses(steps);
       await ok("/tasks/run", { id });
     },
+    responses: (steps: FauxResponseStep[]) => faux.setResponses(steps),
     goal: async (title: string, parent?: string) =>
       ((await ok("/goals", { title, parent })) as { goal: { id: string } }).goal.id,
     link: (id: string, ref: string, owned?: boolean) =>
@@ -368,3 +402,143 @@ test("without the schedule a goal keeps its own tasks until they are unlinked", 
   assert.deepEqual(await f.taskIds(), [kept]);
   await f.alarmAt(Date.parse("2027-01-06T09:00Z"));
 });
+
+test(
+  "explicit opt-in creates one owned schedule that wakes after restart and keeps approval and run evidence",
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const id = await f.goal("Organize a workshop");
+    assert.deepEqual(await f.taskIds(), []);
+    for (const invalid of [
+      { ...execution, task: " " },
+      { ...execution, cron: "invalid" },
+    ])
+      assert.equal((await f.send("/goals/execution", { id, ...invalid })).status, 400);
+    assert.deepEqual(await f.taskIds(), []);
+    await Promise.all([
+      f.ok("/goals/execution", { id, ...execution }),
+      f.ok("/goals/execution", { id, ...execution }),
+    ]);
+    const { task } = await f.execution(id);
+    assert.ok(task);
+    assert.deepEqual(await f.taskIds(), [task.id]);
+    assert.deepEqual(
+      (await f.preview(id)).jobs.map((job) => job.id),
+      [task.id],
+    );
+    assert.equal(task.task, execution.task);
+    assert.equal(task.nextAt, Date.parse("2027-01-04T09:00Z"));
+    assert.deepEqual(
+      (await f.history()).changes.map(({ what }) => what),
+      ["created"],
+    );
+    await f.alarmAt(task.nextAt);
+
+    f.responses([
+      (context) => {
+        assert.match(JSON.stringify(context), /Find a quiet meeting room and draft a booking request/);
+        return uses("browser_open", { url: "https://example.test/meeting", why: "Check the room listing." });
+      },
+      fauxAssistantMessage("The room listing is awaiting approval."),
+    ]);
+    await f.reopenAfter(task.nextAt - START + 1);
+    await f.until(async () => (await f.execution(id)).runs[0]?.outcome === "submitted");
+    const [run] = (await f.execution(id)).runs;
+    const [proposal] = ((await f.read("/actions")) as { actions: ActionRecord[] }).actions;
+    assert.ok(proposal);
+    assert.equal(proposal.status, "pending");
+    assert.deepEqual([proposal.origin?.source, proposal.origin?.attended], ["schedule", false]);
+    assert.deepEqual(f.acted, []);
+    assert.deepEqual(
+      [run?.trigger, run?.requests],
+      ["schedule", [{ href: "/desk#actions", id: proposal.id }]],
+    );
+    const { goals: saved } = (await f.read("/goals")) as {
+      goals: { status: string; links: { owned?: true }[] }[];
+    };
+    assert.equal(saved[0]?.status, "active");
+    assert.equal(saved[0]?.links[0]?.owned, true);
+
+    f.responses([fauxAssistantMessage("The approved listing was opened.")]);
+    await f.ok("/actions/decide", { id: proposal.id, decision: "approve" });
+    await f.until(() => f.acted.length === 1);
+    assert.equal((await f.execution(id)).runs[0]?.outcome, "submitted");
+  },
+);
+
+test(
+  "an inactive goal stops scheduling work, preserves its live run and requires explicit resumption",
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const id = await f.goal("Build a portfolio");
+    await f.ok("/goals/execution", { id, ...execution });
+    const { task } = await f.execution(id);
+    assert.ok(task);
+    f.responses([hanging]);
+    await f.ok("/goals/execution", { id, action: "run" });
+    await f.until(async () => (await f.execution(id)).task?.busy === true);
+    assert.equal((await f.send("/tasks/delete", { id: task.id })).status, 409);
+    await f.ok("/goals", { id, status: "done" });
+    assert.equal((await f.execution(id)).suspended, true);
+    assert.equal((await f.execution(id)).task?.paused, true);
+    assert.equal((await f.execution(id)).runs[0]?.outcome, "running");
+    await f.ok("/tasks/stop", { id: task.id });
+    await f.until(async () => (await f.execution(id)).runs[0]?.outcome === "stopped");
+    await f.alarmAt(undefined);
+    for (const action of ["run", "resume"])
+      assert.equal((await f.send(`/tasks/${action}`, { id: task.id })).status, 409);
+    assert.equal((await f.send("/goals/execution", { id, ...execution })).status, 409);
+    await f.reopenAfter(14 * 86_400_000);
+    await f.alarmAt(undefined);
+    await f.ok("/goals", { id, status: "active" });
+    assert.equal((await f.send("/goals/execution", { id, action: "run" })).status, 409);
+    await f.ok("/goals/execution", { id, action: "resume" });
+    const resumed = await f.execution(id);
+    assert.deepEqual(
+      [resumed.task?.id, resumed.task?.nextAt, resumed.suspended],
+      [task.id, Date.parse("2027-01-18T09:00Z"), false],
+    );
+    await f.alarmAt(resumed.task!.nextAt);
+    await f.erase(id, (await f.preview(id)).token);
+    await f.alarmAt(undefined);
+    assert.deepEqual(await f.taskIds(), []);
+    assert.equal((await f.history()).runs[0]!.outcome, "stopped");
+  },
+);
+
+test(
+  "lifecycle suspension is durable when the scheduler is off, and a deleted task can be replaced",
+  options,
+  async (t) => {
+    const f = await fixture(t);
+    const main = await f.goal("Learn engraving");
+    const id = await f.goal("Practice with wood", main);
+    await f.ok("/goals/execution", { id, ...execution });
+    const { task } = await f.execution(id);
+    assert.ok(task);
+    assert.equal((await f.send("/goals/unlink", { id, kind: "task", ref: task.id })).status, 409);
+    await f.run(task.id, [fauxAssistantMessage("Draft saved.")]);
+    await f.until(async () => (await f.execution(id)).runs[0]?.outcome === "done");
+
+    await f.reopenAfter(1_000, { goals });
+    await f.ok("/goals/mute", { id: main, muted: true });
+    await f.ok("/goals/mute", { id: main, muted: false });
+    await f.reopenAfter(14 * 86_400_000);
+    await f.alarmAt(undefined);
+    assert.equal((await f.execution(id)).task?.paused, true);
+    await f.ok("/tasks/delete", { id: task.id });
+    assert.equal((await f.execution(id)).runs[0]?.outcome, "done");
+
+    await f.ok("/goals/execution", { id, ...execution });
+    const replacement = await f.execution(id);
+    assert.ok(replacement.task);
+    assert.notEqual(replacement.task.id, task.id);
+    assert.equal(replacement.runs[0]?.jobId, task.id);
+    assert.deepEqual(
+      (await f.preview(id)).jobs.map((job) => job.id),
+      [replacement.task.id],
+    );
+  },
+);

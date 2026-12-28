@@ -1,6 +1,7 @@
 /** What the owner can do to a job or to running work. Every change is one commit, so a repeated request is harmless. */
 import { type ConversationId, LiveDoc, type LiveRun, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
+import { executionRestriction } from "../goals/execution.ts";
 import { createOnce, refusing } from "./create.ts";
 import { type Delivery, sideChat, wasStopped } from "./delivery.ts";
 import { Refusal } from "./http.ts";
@@ -29,7 +30,7 @@ export async function isBusy(tx: Tx, { sent }: Job): Promise<boolean> {
 export type Controls = ReturnType<typeof createControls>;
 
 /** One job inside a commit of the owner's page. */
-type Editing = { tx: Tx; jobs: Jobs; job: Job; log: Log; now: number; busy: boolean };
+type Editing = { tx: Tx; job: Job; log: Log; now: number; busy: boolean };
 
 export function createControls(zorro: Zorro, delivery: Delivery) {
   const { timezone } = zorro.config;
@@ -37,6 +38,8 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
 
   /** Deletes these jobs, which must exist, each id once. */
   const remove = async (tx: Tx, jobs: Jobs, ids: readonly string[], by: Change["by"], now: number) => {
+    if (by === "zorro" && ids.some((id) => jobs[id]!.goalId))
+      throw new Refusal("Only the owner can delete a goal execution task.", 409);
     const log = await tx.doc(History);
     for (const id of ids) {
       endRun(log, jobs[id]!, now, "cancelled", { error: "The task was deleted before this run ended." });
@@ -48,7 +51,7 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
   };
 
   /** Changes one job for the owner. `busy` means an answer is on its way or waits to be recorded. */
-  const change = (id: unknown, work: (state: Editing) => Promise<void>) =>
+  const change = (id: unknown, work: (state: Editing & { jobs: Jobs }) => Promise<void>) =>
     zorro.harness.commit(async (tx) => {
       const { jobs } = await tx.doc(Schedule);
       if (typeof id !== "string" || !Object.hasOwn(jobs, id))
@@ -67,71 +70,74 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
       );
   };
 
-  const edit = (body: Record<string, unknown>) => {
+  const editIn = async (body: Record<string, unknown>, { tx, job, log, now, busy }: Editing) => {
     const { title, task } = refusing(() => wording(body.title, body.task));
     const { at, cron: rule } = body;
     if ((at !== undefined && typeof at !== "string") || (rule !== undefined && typeof rule !== "string"))
       throw new Refusal("Give a date and time, or a cron expression.");
     const cron = rule?.trim();
-    return change(body.id, async ({ tx, job, log, now, busy }) => {
-      if (busy) throw new Refusal("It is running now. Stop it or let it finish, then edit it.", 409);
-      await needsChat(tx, job);
-      const sameTime =
-        cron === undefined
-          ? job.cron === undefined && at === localStamp(job.nextAt, timezone)
-          : at === undefined && cron === job.cron;
-      if (!sameTime) job.nextAt = refusing(() => firstRun(at, cron, now, timezone));
-      endRun(log, job, now, "cancelled", { error: "The task was edited before this run succeeded." });
-      job.title = title;
-      job.task = task;
-      if (cron === undefined) delete job.cron;
-      else job.cron = cron;
-      release(job, now);
-      // The next run still has to know that an earlier one may have done part of the work.
-      if (job.problem?.outcome !== "uncertain") delete job.problem;
-      logChange(log, job, now, "owner", "edited");
-      await rearm(tx, job);
-    });
+    if (job.goalId && cron === undefined)
+      throw new Refusal("A goal execution task needs a recurring schedule.");
+    const sameTime =
+      cron === undefined
+        ? job.cron === undefined && at === localStamp(job.nextAt, timezone)
+        : at === undefined && cron === job.cron;
+    if (job.goalId && sameTime && title === job.title && task === job.task) return;
+    if (busy) throw new Refusal("It is running now. Stop it or let it finish, then edit it.", 409);
+    await needsChat(tx, job);
+    if (!sameTime) job.nextAt = refusing(() => firstRun(at, cron, now, timezone));
+    endRun(log, job, now, "cancelled", { error: "The task was edited before this run succeeded." });
+    job.title = title;
+    job.task = task;
+    if (cron === undefined) delete job.cron;
+    else job.cron = cron;
+    if (!job.goalId) release(job, now);
+    // The next run still has to know that an earlier one may have done part of the work.
+    if (!job.held && job.problem?.outcome !== "uncertain") delete job.problem;
+    logChange(log, job, now, "owner", "edited");
+    await rearm(tx, job);
   };
 
-  const pause = (id: unknown) =>
-    change(id, async ({ tx, job, log, now, busy }) => {
-      if (job.paused) return;
-      job.paused = true;
-      delete job.runNow;
-      logChange(log, job, now, "owner", "paused");
-      // A run under way finishes and is recorded; the delivery task then stops there.
-      if (busy) return;
-      endRun(log, job, now, "cancelled", { error: "The task was paused before this run succeeded." });
-      await rearm(tx, job);
-    });
+  const pauseIn = async ({ tx, job, log, now, busy }: Editing, by: Change["by"]) => {
+    if (job.paused && job.runNow === undefined) return;
+    if (!job.paused) logChange(log, job, now, by, "paused");
+    job.paused = true;
+    delete job.runNow;
+    // A run under way finishes and is recorded; the delivery task then stops there.
+    if (busy) return;
+    endRun(log, job, now, "cancelled", { error: "The task was paused before this run succeeded." });
+    await rearm(tx, job);
+  };
 
-  const resume = (id: unknown) =>
-    change(id, async ({ tx, job, log, now, busy }) => {
-      if (!job.paused && !job.held) return;
-      await needsChat(tx, job);
-      // Repeats missed during the pause are skipped. A single reminder that was missed is given now.
-      // A scheduled occurrence that is not settled yet keeps its time until it is.
-      if (job.paused && job.cron && job.nextAt <= now && (!job.sent || job.sent.manual))
-        job.nextAt = nextRun(job.cron, now, timezone);
-      delete job.paused;
+  const resumeIn = async ({ tx, job, log, now, busy }: Editing) => {
+    if (!job.paused && !job.held) return;
+    await needsChat(tx, job);
+    // Repeats missed during the pause are skipped. A single reminder that was missed is given now.
+    // A scheduled occurrence that is not settled yet keeps its time until it is.
+    if (job.paused && job.cron && job.nextAt <= now && (!job.sent || job.sent.manual))
+      job.nextAt = nextRun(job.cron, now, timezone);
+    delete job.paused;
+    release(job, now);
+    logChange(log, job, now, "owner", "resumed");
+    if (!busy) await rearm(tx, job);
+  };
+
+  const runIn = async ({ tx, job, log, now, busy }: Editing) => {
+    if (busy) throw new Refusal("It is already running.", 409);
+    await needsChat(tx, job);
+    if (job.sent && !job.paused) job.sent.retryAt = now;
+    else {
+      endRun(log, job, now, "failed");
       release(job, now);
-      logChange(log, job, now, "owner", "resumed");
-      if (!busy) await rearm(tx, job);
-    });
+      job.runNow ??= now;
+    }
+    await rearm(tx, job);
+  };
 
-  const runNow = (id: unknown) =>
-    change(id, async ({ tx, job, log, now, busy }) => {
-      if (busy) throw new Refusal("It is already running.", 409);
-      await needsChat(tx, job);
-      if (job.sent && !job.paused) job.sent.retryAt = now;
-      else {
-        endRun(log, job, now, "failed");
-        release(job, now);
-        job.runNow ??= now;
-      }
-      await rearm(tx, job);
-    });
+  const allowExecution = async ({ tx, job }: Editing) => {
+    const reason = await executionRestriction(zorro, tx, job);
+    if (reason) throw new Refusal(reason, 409);
+  };
 
   /** Aborts the conversation's current run if it is the `wanted` one. A run moves from task to task, so look again. */
   const abortRun = async (id: ConversationId, wanted: (run: LiveRun) => boolean) => {
@@ -174,13 +180,29 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
   return {
     remove,
     create: (body: Record<string, unknown>) => createOnce(zorro, delivery, body),
-    edit,
-    pause,
-    resume,
-    runNow,
+    editIn,
+    pauseIn,
+    resumeIn,
+    runIn,
+    edit: (body: Record<string, unknown>) => change(body.id, (state) => editIn(body, state)),
+    pause: (id: unknown) => change(id, (state) => pauseIn(state, "owner")),
+    resume: (id: unknown) =>
+      change(id, async (state) => {
+        await allowExecution(state);
+        await resumeIn(state);
+      }),
+    runNow: (id: unknown) =>
+      change(id, async (state) => {
+        await allowExecution(state);
+        await runIn(state);
+      }),
     stop,
     cancelWork,
     deleteJob: (id: unknown) =>
-      change(id, ({ tx, jobs, job, now }) => remove(tx, jobs, [job.id], "owner", now)),
+      change(id, ({ tx, jobs, job, now, busy }) => {
+        if (job.goalId && busy)
+          throw new Refusal("Stop the goal execution run or let it finish before deleting.", 409);
+        return remove(tx, jobs, [job.id], "owner", now);
+      }),
   };
 }

@@ -191,7 +191,7 @@ The app does not read `config.yaml` or `secrets.env`. Its variables come from it
 | `intelligence` | On. Nightly review at 03:00, goal study every 6 hours | [README](plugins/intelligence/README.md) |
 | `proactive` | On. At most 6 messages a day, quiet from 21:00 to 08:00 | [README](plugins/proactive/README.md), options below |
 | `preferences` | On | Below |
-| `goals` | On | Managed in chat and in the desk |
+| `goals` | On. Optional recurring execution uses `schedule` | [README](plugins/goals/README.md) |
 | `watches` | On. Needs `proactive` | [README](plugins/watches/README.md) |
 | `spaces` | On. Public pages are off | [README](plugins/spaces/README.md) |
 | `gallery` | On. Shows files from `library`, `workspace` and `spaces` | [The interface](#the-interface) |
@@ -453,6 +453,10 @@ Ask in the chat for a reminder or a recurring task, or choose **New task** at `/
 - A run that fails is tried up to 8 times by default. An attempt that may already have changed something is not repeated. It ends as `uncertain`, and you check what happened.
 - If Zorro was off, one late run stands for all the times it missed.
 - A repeating task that goes wrong 3 times in a row waits for you.
+
+### Goal execution
+
+Open a goal and choose **Schedule goal execution**. Review the proposed next step, choose a cadence, then select **Enable goal execution**. The default is Monday at 9 am in your configured time zone. Each goal can have one execution task, with **Run now**, pause, editing and recent run history in the goal. The usual approval rules apply to each run. Completing, archiving or muting the goal suspends future runs. Use **Resume execution** when you want them back. Saving a goal alone leaves it in tracking mode.
 
 ### Permissions for scheduled work
 

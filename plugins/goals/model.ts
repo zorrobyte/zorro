@@ -68,6 +68,8 @@ export type Goal = {
   summaries?: Summary[];
   updates?: Update[];
   links?: Link[];
+  /** The owner's recurring task. Lifecycle suspension survives a restart with the scheduler disabled. */
+  execution?: { id: string; suspended?: true };
   /** The id of the goal this is a part of. That goal is never a part of another one. */
   parent?: string;
   createdAt?: number;
@@ -121,6 +123,7 @@ export const viewGoals = (goals: Readonly<GoalMap> = {}) =>
 
 const entryById = (goals: GoalMap, id: string) =>
   Object.entries(goals).find(([key, goal]) => idOf(key, goal) === id);
+export const goalById = (goals: GoalMap, id: string) => entryById(goals, id)?.[1];
 const entryByTitle = (goals: GoalMap, title: string) =>
   Object.entries(goals).find(([, goal]) => goal.title.trim() === title);
 
@@ -318,6 +321,8 @@ export function linkGoal(
   if (!found) return missing;
   const ref = link.ref.trim();
   if (!ref || ref.length > MAX_REF || [...ref].some(isControl)) return fail("That is not a valid id.");
+  if (link.kind === "task" && Object.values(goals).some((goal) => goal.execution?.id === ref))
+    return fail("Manage goal execution from the goal it belongs to.", 409);
   if (link.owned) {
     if (link.kind !== "task") return fail("Only a task can belong to a goal.");
     const taken = Object.entries(goals).some(
@@ -355,6 +360,8 @@ export function unlinkGoal(
   const found = entryById(goals, id);
   if (!found) return missing;
   const goal = found[1];
+  if (link.kind === "task" && link.ref === goal.execution?.id)
+    return fail("Manage goal execution from the goal it belongs to.", 409);
   const index = goal.links?.findIndex((other) => other.kind === link.kind && other.ref === link.ref) ?? -1;
   if (index < 0) return { id };
   goal.id = id;

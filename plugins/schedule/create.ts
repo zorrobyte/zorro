@@ -15,6 +15,7 @@ type Making = {
   now: number;
   timezone: string;
   runNow?: boolean;
+  goalId?: string;
   /** From `targetOf` in the same commit, and never from the input. */
   conversationId?: ConversationId;
 };
@@ -87,7 +88,7 @@ export async function addJob(
   tx: Tx,
   delivery: Delivery,
   input: JobInput,
-  { by, now, timezone, runNow = false, conversationId }: Making,
+  { by, now, timezone, runNow = false, conversationId, goalId }: Making,
 ): Promise<Created> {
   const planned = refusing(() => plan(input, now, timezone));
   if (runNow && planned.cron === undefined)
@@ -102,6 +103,7 @@ export async function addJob(
     id,
     ...planned,
     timer,
+    ...(goalId === undefined ? {} : { goalId }),
     ...(conversationId === undefined ? {} : { conversationId }),
     ...(runNow ? { runNow: now } : {}),
   };

@@ -12,6 +12,7 @@ import { lit } from "@earendil-works/pi-schema";
 import { toMessage } from "../../src/history.ts";
 import type { Zorro } from "../../src/plugin.ts";
 import { Threads } from "../chat/threads.ts";
+import { executionRestriction } from "../goals/execution.ts";
 import { addEvidence, inspectAttempt, verdict } from "./evidence.ts";
 import {
   endRun,
@@ -21,6 +22,7 @@ import {
   type Job,
   type Jobs,
   type Log,
+  logChange,
   type Outcome,
   runOf,
   Schedule,
@@ -94,6 +96,11 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
           const log = await tx.doc(History);
           delete job.wakeKey;
           const now = runtime.now();
+          if (await executionRestriction(zorro, tx, job)) {
+            if (!job.paused) logChange(log, job, now, "zorro", "paused");
+            job.paused = true;
+            delete job.runNow;
+          }
           const sleep = (until?: number, submission = false) => {
             const key = crypto.randomUUID();
             job.wakeKey = key;
@@ -240,6 +247,9 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
         : "",
       job.problem?.outcome === "uncertain"
         ? "An earlier run broke off and may already have done part of this. Check what was done before you repeat anything."
+        : "",
+      job.goalId
+        ? `This is recurring work for goal ${job.goalId}. Take the concrete step the owner approved above. Keep to its scope, follow the usual approval rules, and check previous work before repeating changes. Report what happened and what remains. A completed run does not complete the goal.`
         : "",
     ].filter(Boolean);
     return `${requested ? "Requested now" : "Scheduled now"}: "${job.title}". ${job.task}\n(${[

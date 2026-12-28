@@ -4,10 +4,12 @@
  */
 import { createHash } from "node:crypto";
 import type { Tx } from "@earendil-works/pi-durable";
+import type { ExecutionJobs } from "./execution.ts";
 import {
   type Failure,
   fail,
   type Goal,
+  goalById,
   type Link,
   type LinkKind,
   missing,
@@ -28,6 +30,7 @@ export type GoalJob = {
 
 /** What the plugin that keeps the tasks offers, so that a goal and its own tasks go in one commit or not at all. */
 export type GoalJobs = {
+  execution?: ExecutionJobs;
   /** Those of these tasks that exist. Must not write. */
   find(tx: Tx, ids: readonly string[]): Promise<GoalJob[]>;
   /**
@@ -127,13 +130,25 @@ export async function deleteGoal(
 ): Promise<Plan | Failure> {
   const plan = await planDeletion(tx, goals, id, service);
   if ("error" in plan) return plan;
-  if (plan.blocked.length)
+  if (plan.blocked.length) {
+    const execution = plan.goals.some(({ id }) => {
+      const job = goalById(goals, id)?.execution?.id;
+      return job && plan.blocked.some((item) => item.id === job);
+    });
+    if (execution)
+      return fail(
+        service
+          ? "Stop the running tasks or let them finish before deleting the goal."
+          : "Turn on the schedule plugin to delete the goal with its execution task.",
+        409,
+      );
     return fail(
       service
         ? `Let its own tasks finish, or stop or unlink them first: ${plan.blocked.map(({ title }) => title).join("; ")}.`
         : "Its own tasks cannot be deleted from here now. Unlink them first; they are kept then.",
       409,
     );
+  }
   if (plan.token !== token) return fail("Something changed meanwhile. Look again at what is deleted.", 409);
   if (plan.jobs.length)
     await service!.remove(

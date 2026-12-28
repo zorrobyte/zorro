@@ -6,6 +6,13 @@ import { liveSection } from "../../src/live-section.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { deleteGoal, planDeletion } from "./deletion.ts";
 import {
+  changeExecution,
+  checkExecution,
+  type ExecutionAction,
+  suspendExecutions,
+  viewExecution,
+} from "./execution.ts";
+import {
   type Change,
   changeNote,
   describeGoals,
@@ -59,10 +66,17 @@ async function readBody(request: Request): Promise<Record<string, unknown> | und
 
 const plugin: Plugin = (zorro) => {
   const moment = (): Moment => ({ at: Date.now(), label: zorro.now() });
+  if (zorro.services) zorro.services.goalExecution = checkExecution;
 
   /** Applies one change by the owner and answers with the goal as it is now. */
-  const change = async (work: (goals: Record<string, Goal>) => Outcome) => {
-    const result = await zorro.harness.commit(async (tx) => work((await tx.doc(Goals)).goals), zorro.ctx);
+  const change = async (work: (goals: Record<string, Goal>) => Outcome, lifecycle = false) => {
+    const result = await zorro.harness.commit(async (tx) => {
+      const { goals } = await tx.doc(Goals);
+      const done = work(goals);
+      if (lifecycle && !("error" in done))
+        await suspendExecutions(tx, goals, zorro.services?.goalJobs?.execution, OWNER, moment());
+      return done;
+    }, zorro.ctx);
     if ("error" in result) return refuse(result);
     const saved = await zorro.harness.snapshot(Goals, zorro.ctx);
     return Response.json({ ok: true, goal: viewGoals(saved?.goals).find((goal) => goal.id === result.id) });
@@ -73,6 +87,7 @@ const plugin: Plugin = (zorro) => {
     api: ToolExecutionApi,
     ctx: Context,
     work: (goals: Record<string, Goal>, origin: Origin) => Outcome,
+    lifecycle = false,
   ) => {
     const result = await api.commit(async (tx): Promise<Outcome> => {
       const save = await tx.doc(GoalSave, api.taskId);
@@ -80,8 +95,11 @@ const plugin: Plugin = (zorro) => {
       const { conversationId } = api;
       const origin: Origin =
         conversationId === undefined ? { by: "zorro" } : { by: "zorro", conversation: conversationId };
-      const done = work((await tx.doc(Goals)).goals, origin);
+      const { goals } = await tx.doc(Goals);
+      const done = work(goals, origin);
       if ("error" in done) return done;
+      if (lifecycle)
+        await suspendExecutions(tx, goals, zorro.services?.goalJobs?.execution, origin, moment());
       save.saved = true;
       save.id = done.id;
       return done;
@@ -91,6 +109,14 @@ const plugin: Plugin = (zorro) => {
   };
 
   return {
+    async start() {
+      const jobs = zorro.services.goalJobs?.execution;
+      if (!jobs) return;
+      await zorro.harness.commit(async (tx) => {
+        const { goals } = await tx.doc(Goals);
+        await suspendExecutions(tx, goals, jobs, OWNER, moment(), true);
+      }, zorro.ctx);
+    },
     routes: {
       "GET /goals": async () =>
         Response.json({ goals: viewGoals((await zorro.harness.snapshot(Goals, zorro.ctx))?.goals) }),
@@ -113,7 +139,29 @@ const plugin: Plugin = (zorro) => {
           return invalid();
         const main = parent === "" ? null : parent;
         const wanted: Change = { title, why, next, summary, note, status, parent: main };
-        return change((goals) => saveGoal(goals, { id, create }, wanted, OWNER, moment()));
+        return change(
+          (goals) => saveGoal(goals, { id, create }, wanted, OWNER, moment()),
+          status !== undefined || parent !== undefined,
+        );
+      },
+
+      "GET /goals/execution": async (request) => {
+        const id = new URL(request.url).searchParams.get("id");
+        if (!id) return invalid();
+        const result = await viewExecution(zorro, id);
+        return "error" in result ? refuse(result) : Response.json(result);
+      },
+
+      "POST /goals/execution": async (request) => {
+        const body = await readBody(request);
+        if (!body || !isText(body.id)) return invalid();
+        const { id, action, task, cron } = body;
+        let command: ExecutionAction;
+        if (action === "save" && isText(task) && isText(cron)) command = { action, task, cron };
+        else if (action === "pause" || action === "resume" || action === "run") command = { action };
+        else return refuse({ error: "Give an execution action and its required settings.", status: 400 });
+        const result = await changeExecution(zorro, id, command, moment());
+        return "error" in result ? refuse(result) : Response.json(result);
       },
 
       "POST /goals/link": async (request) => {
@@ -135,7 +183,7 @@ const plugin: Plugin = (zorro) => {
         const body = await readBody(request);
         if (!body || !isText(body.id) || typeof body.muted !== "boolean") return invalid();
         const { id, muted } = body;
-        return change((goals) => muteGoal(goals, id, muted, OWNER, moment()));
+        return change((goals) => muteGoal(goals, id, muted, OWNER, moment()), muted);
       },
 
       "POST /goals/note": async (request) => {
@@ -184,7 +232,7 @@ const plugin: Plugin = (zorro) => {
           const quiet = mutedIds(goals).size
             ? " Do not bring up muted goals yourself; help with one when they do. Only they can mute or unmute, on the Goals page."
             : "";
-          return `${zorro.config.owner}'s goals. Keep them current with goal_save: when they mention something they want to achieve, make progress, or change their mind. A goal is only a record: saving one schedules nothing, so set a reminder or recurring job only when they ask for it.${quiet}\n${describeGoals(goals) || "(none yet)"}`;
+          return `${zorro.config.owner}'s goals. Keep them current with goal_save: when they mention something they want to achieve, make progress, or change their mind. A goal is a record: saving one schedules nothing, so set a reminder or recurring job only when they ask for it. Only the owner can enable recurring goal execution on the Goals page. A finished task run does not establish that a goal has been achieved.${quiet}\n${describeGoals(goals) || "(none yet)"}`;
         }),
       ],
       tools: [
@@ -214,12 +262,17 @@ const plugin: Plugin = (zorro) => {
           }),
           replay: "safe",
           execute: ({ id, parent, ...fields }, api, ctx) =>
-            changeOnce(api, ctx, (goals, origin) => {
-              const main = parent ? resolveGoal(goals, parent) : null;
-              if (main === undefined) return { error: "The main goal does not exist.", status: 404 };
-              const wanted: Change = parent === undefined ? fields : { ...fields, parent: main };
-              return saveGoal(goals, { id }, wanted, origin, moment());
-            }),
+            changeOnce(
+              api,
+              ctx,
+              (goals, origin) => {
+                const main = parent ? resolveGoal(goals, parent) : null;
+                if (main === undefined) return { error: "The main goal does not exist.", status: 404 };
+                const wanted: Change = parent === undefined ? fields : { ...fields, parent: main };
+                return saveGoal(goals, { id }, wanted, origin, moment());
+              },
+              fields.status !== undefined || parent !== undefined,
+            ),
         }),
         defineTool({
           name: "goal_link",

@@ -149,6 +149,7 @@ export function createViews(
         : job.nextAt;
     return {
       id: job.id,
+      goalId: job.goalId,
       title: job.title,
       task: job.task,
       cron: job.cron,

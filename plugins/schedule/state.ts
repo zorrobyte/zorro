@@ -30,6 +30,8 @@ export type Job = {
   task: string;
   cron?: string;
   nextAt: number;
+  /** An owner-enabled goal execution task, whose scope and lifecycle belong to this goal. */
+  goalId?: string;
   /** Only when it was set in an ordinary side chat: that chat, for good. Any other job runs in the main chat. */
   conversationId?: ConversationId;
   /** The last attempt to have a due job answered. */
@@ -79,6 +81,7 @@ export type Request = { href: string; id?: string };
 export type Run = {
   id: string;
   jobId: string;
+  goalId?: string;
   title: string;
   /** The side chat of its job, if that has one. */
   conversationId?: ConversationId;
@@ -160,6 +163,7 @@ export function runOf(
   log.runs.push({
     id: crypto.randomUUID(),
     jobId: job.id,
+    ...(job.goalId === undefined ? {} : { goalId: job.goalId }),
     title: job.title,
     ...(job.conversationId === undefined ? {} : { conversationId: job.conversationId }),
     trigger: start.manual ? "manual" : "schedule",

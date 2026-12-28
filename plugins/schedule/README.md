@@ -34,13 +34,13 @@ Reminders and recurring jobs. A due job is sent to a chat as a message to Zorro,
 
 ### Tasks that belong to a goal
 
-`zorro.services.goalJobs` lets the goals plugin delete a goal's own tasks. The contract is in `plugins/goals/deletion.ts`. It is for the owner's confirmed deletion only; no tool reaches it.
+`zorro.services.goalJobs` lets the goals plugin manage [owner-enabled goal execution](../goals/README.md) and delete a goal's own tasks. The contracts are in `plugins/goals/execution.ts` and `plugins/goals/deletion.ts`. Goal execution shares scheduled delivery, permissions, and run history with every other task.
 
 - The tasks go in the same commit as the goal, all or none, exactly as with **Delete**: their timers are let go, and their runs and changes stay in the history.
 - Unlike **Delete**, it refuses while one of the tasks runs, because that run may already have changed something. Stop it or let it finish first.
 - A task whose earlier run may have changed something can be deleted, and the owner is told so before confirming.
 - Any change to a task, a run included, makes an earlier confirmation invalid. A restart alone does not.
-- One-time tasks that are done count as gone. When this plugin is off, the goal cannot be deleted until its own tasks are unlinked.
+- One-time tasks that are done count as gone. When this plugin is off, unlink ordinary owned tasks before deleting a goal. If it has an execution task, turn this plugin back on to delete it with the goal.
 
 There can be 200 tasks. A title has at most 200 characters, a task 20,000 and a cron rule 200. A rule has five fields, so once a minute is the most often it can run.
 
@@ -124,5 +124,5 @@ A task or run that belongs to a side chat also has a `destination`: `{ "chat": "
 | `evidence.ts` | What an attempt really did |
 | `create.ts` | Making a task, for the tool and the page alike |
 | `controls.ts` | What the owner can change |
-| `goal-jobs.ts` | Deleting the tasks of a goal together with it |
+| `goal-jobs.ts` | Goal execution and deleting the tasks of a goal together with it |
 | `views.ts`, `http.ts`, `tasks.html` | The page and its data |
