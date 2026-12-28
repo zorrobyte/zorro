@@ -1124,6 +1124,11 @@ export function createThreads(zorro: Zorro) {
             await dropTitle(tx, conversation.id, targets);
           }
         }
+        if (action !== "show" && conversation.id === zorro.main.id)
+          await zorro.services.forgetSkillSources?.(
+            tx,
+            targets.map((target) => `chat:${target}`),
+          );
         const data: ContextChange = { action, targets };
         await conversation.admit(tx, {
           type: "write",

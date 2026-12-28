@@ -190,6 +190,7 @@ The app does not read `config.yaml` or `secrets.env`. Its variables come from it
 | `memory` | On. Search by meaning needs setup | [Memory](#memory), [README](plugins/memory/README.md) |
 | `importer` | On. Needs `memory` to check and save facts | [Import from another assistant](#import-from-another-assistant), [README](plugins/importer/README.md) |
 | `intelligence` | On. Nightly review at 03:00, goal study every 6 hours | [README](plugins/intelligence/README.md) |
+| `skills` | On. Automatically suggested procedures; owner review before adoption | [README](plugins/skills/README.md) |
 | `proactive` | On. At most 6 messages a day, quiet from 21:00 to 08:00 | [README](plugins/proactive/README.md), options below |
 | `preferences` | On | Below |
 | `goals` | On. Optional recurring execution uses `schedule` | [README](plugins/goals/README.md) |
@@ -269,6 +270,7 @@ curl -fsS http://127.0.0.1:7800/api/initiative/events \
 | `/status` | Whether the parts of Zorro work |
 | `/devices` | Signed-in devices, in remote mode. Served by the app only |
 | `/machines` | Choose a managed machine, request a command, decide and check its output |
+| `/skills` | Review suggested procedures, manage revisions and export portable Markdown |
 | `/gallery` | Documents, images, videos, audio, Spaces and workspace files |
 | `/files`, `/workspace` | Finished documents, and the shared working folder |
 | `/clips` | Videos made from your images, when `clips` is set up |
@@ -585,7 +587,7 @@ This packs the backend, the app and their guides into one archive for another ho
 - `/devices` lists the open sign-ins and can end them. After 10 wrong keys in a minute, sign-in is closed to everyone until that minute is over. See [app/README.md](app/README.md).
 - **Public pages** are off until you set them up. They use a port and an address of their own, which answers nothing but approved pages. Whoever has a link can pass it on, until you replace or end it. See [deploy/pages.md](deploy/pages.md#limits).
 - Approvals are enforced in code, not by the model. If an outcome is "uncertain", check the app concerned before you ask again.
-- Workspace commands are off by default. **Without `isolation: bubblewrap`, an approved command is not sandboxed** and can read everything your user can, including `secrets.env`. The sandbox needs Linux. See the [workspace README](plugins/workspace/README.md#commands-off-by-default).
+- Workspace commands are off by default. **With `isolation: none`, an approved command is not sandboxed** and can read everything your user can, including `secrets.env`. Use Linux bubblewrap or the separate offline [Docker computer](deploy/docker.md#optional-dedicated-computer) when isolation is required. See the [workspace README](plugins/workspace/README.md#commands-off-by-default).
 
 ## Limitations
 

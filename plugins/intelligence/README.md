@@ -2,7 +2,7 @@
 
 Two background workflows draft notes and check each one against its source quotes before keeping it.
 
-- The nightly review writes reflections, skills, feed entries and ideas from the chat.
+- The nightly review writes reflections, skill proposals, feed entries and ideas from the chat. The [Skills registry](../skills/README.md) presents eligible durable workflow suggestions for owner review; approval, revisions and lazy lookup live there. Historical review notes remain evidence, not grants of authority.
 - The goal study writes briefings for active goals.
 
 Facts, people and preferences belong to long-term memory alone, which keeps them in Markdown files. See [the memory plugin](../memory/README.md). When a nightly review has new messages to look at, it asks memory once what it knows about them and the feed brief (`zorro.services.recall`). Memory leaves out what was forgotten, corrected or has expired. The facts only help to choose: a review cannot cite them, and no copy is kept here. Without memory the review goes on with the chat alone.
@@ -24,7 +24,7 @@ The desk shows feed entries and goal briefings under Feed, and ideas under Ideas
 - **Order.** The list is newest first. Each browser can choose "New and waiting first" instead: entries of the last three days that are new, are goal briefings, or are started ideas that need the owner (not sent, answered, stopped or failed). The rest follows, newest first. Ideas stay in their categories, and search results are always newest first. An entry that was only new moves back the next time the tab is opened.
 - **Turning the feed off** stops new updates, also from a review under way. What was there stays. Reflections, skills and ideas go on. So do goal briefings, because Zorro uses them elsewhere: they show up in the feed once it is on again.
 - **Whose words count.** A review reads the main chat only, never a side thread, and leaves out messages the owner deleted, hid from Zorro or took back ("forget that"), as well as Zorro's answers to them.
-- **Removed later.** Entries that rest on a message the owner has deleted or hidden since are neither shown nor given to a model, and neither are earlier versions that do. They stay stored, and return when a hidden message is shown again. An entry that quotes only Zorro's answer goes when that answer is removed as well.
+- **Removed later.** Entries that rest on a message the owner has deleted or hidden since are neither shown nor given to a model, and neither are earlier versions that do. The Intelligence review notes stay stored, and return when a hidden message is shown again. The Skills registry separately revokes dependent procedures and does not resurrect them when a source is shown again. An entry that quotes only Zorro's answer goes when that answer is removed as well.
 
 The brief, the opinions, the switch and what was seen are kept in their own document, `zorro.stream`. Opinions hold the id of an entry and never its text.
 

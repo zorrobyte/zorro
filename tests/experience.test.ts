@@ -187,6 +187,7 @@ test("every page opens from the chat, shows its content and leads back", options
     ["Goals", "Goals", "New goal"],
     // Only when memory is open and really holds no facts. memory-browser.test.ts has the rest of this page.
     ["Knowledge", "What Zorro knows about you", "Zorro doesn’t know anything yet."],
+    ["Skills", "Skills", "No approved skills yet."],
     ["Workspace", "Workspace", "Nothing here yet."],
     ["Computer", "Computer", "The browser is switched off."],
     ["Connections", "Connections", "restart Zorro."],

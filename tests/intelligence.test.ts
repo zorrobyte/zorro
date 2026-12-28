@@ -9,6 +9,7 @@ import { defineTask } from "@earendil-works/pi-durable";
 import { Goals } from "../plugins/goals/index.ts";
 import type { Item } from "../plugins/intelligence/evidence.ts";
 import intelligence, { createIntelligence, Library } from "../plugins/intelligence/index.ts";
+import skills from "../plugins/skills/index.ts";
 import type { Config } from "../src/config.ts";
 import { openZorro } from "../src/kernel.ts";
 import type { Plugin } from "../src/plugin.ts";
@@ -19,6 +20,7 @@ function fixture(
   minutes = 1,
   settings: Record<string, unknown> = {},
   plugin: Plugin = intelligence,
+  extra: Record<string, Plugin> = {},
 ) {
   let now = Date.parse(initial);
   t.mock.method(Date, "now", () => now);
@@ -36,7 +38,7 @@ function fixture(
     plugins: { intelligence: { studyMinutes: minutes, ...settings } },
   };
   const home = mkdtempSync(join(tmpdir(), "zorro-intelligence-"));
-  const options = { config, home, models, persona: "test", plugins: { intelligence: plugin } };
+  const options = { config, home, models, persona: "test", plugins: { intelligence: plugin, ...extra } };
   let app: Awaited<ReturnType<typeof openZorro>>;
   async function settle() {
     for (let i = 0; app.zorro.harness.wake().active && i < 150; i++) await setTimeout(10);
@@ -359,7 +361,7 @@ test("a briefing whose words still fit the changed goal is not new, so a dismiss
 test("nightly review verifies reflections, skills, feeds, and ideas against source material", {
   timeout: 5000,
 }, async (t) => {
-  const f = fixture(t, "2027-01-02T02:59Z", 120);
+  const f = fixture(t, "2027-01-02T02:59Z", 120, {}, intelligence, { skills });
   const app = await f.open();
   await f.settle();
   const first = "The weekly review worked when we started by sorting open tickets.";
@@ -431,6 +433,31 @@ test("nightly review verifies reflections, skills, feeds, and ideas against sour
   const summary = await app.zorro.services.intelligenceContext?.();
   assert.match(summary ?? "", /Weekly review format/);
   assert.doesNotMatch(summary ?? "", /Automate the recap/);
+  const state = async () => await (await app.fetch(new Request("http://localhost/skills/state"))).json();
+  const proposed = await state();
+  assert.equal(proposed.proposals.length, 1);
+  assert.equal(proposed.skills.length, 0);
+  const proposal = proposed.proposals[0];
+  assert.equal(proposal.title, "Run a weekly ticket review");
+  const decision = { action: "approve", token: proposal.token, expected: proposal.expected };
+  const approve = () =>
+    app.fetch(
+      new Request("http://localhost/skills/update", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(decision),
+      }),
+    );
+  assert.equal((await approve()).status, 200);
+  assert.equal(
+    (await state()).skills[0].current.body,
+    "Sort the open tickets, then write a three-item summary.",
+  );
+  assert.equal((await state()).proposals.length, 0);
+  assert.equal((await approve()).status, 409);
+  const original = (await f.items()).find((item) => item.kind === "skill")!;
+  await f.remove(original.id);
+  assert.deepEqual(await state(), { skills: [], proposals: [] });
 });
 
 test("opt-in public goal references publish grounded citations and skip unchanged results", {

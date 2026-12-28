@@ -70,6 +70,7 @@
     "nav.tasks": ["Tasks", "Tareas", "Tâches"],
     "nav.files": ["Files", "Archivos", "Fichiers"],
     "nav.knowledge": ["Knowledge", "Conocimientos", "Connaissances"],
+    "nav.skills": ["Skills", "Habilidades", "Compétences"],
     "nav.workspace": ["Workspace", "Espacio de trabajo", "Espace de travail"],
     "nav.computer": ["Computer", "Ordenador", "Ordinateur"],
     "nav.connections": ["Connections", "Conexiones", "Connexions"],

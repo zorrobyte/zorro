@@ -197,14 +197,25 @@ test("the reflections tab lists reflections and skills only, also under its old 
 
 test("links to pages the server does not have are hidden, such as Knowledge with memory turned off", async () => {
   const served = Object.fromEntries(
-    ["/tasks", "/workspace", "/computer", "/connections", "/channels", "/feedback", "/preferences"].map(
-      (path) => [path, {}],
-    ),
+    [
+      "/tasks",
+      "/skills",
+      "/workspace",
+      "/computer",
+      "/connections",
+      "/channels",
+      "/feedback",
+      "/preferences",
+    ].map((path) => [path, {}]),
   );
   const without = await open("#feed", served, ["/files"]);
   assert.deepEqual(without.hiddenPages, ["/knowledge"]);
   const complete = await open("#feed", { ...served, "/knowledge": {}, "/files": {} });
   assert.deepEqual(complete.hiddenPages, []);
+  const { "/skills": _skills, ...noSkills } = served;
+  assert.deepEqual((await open("#feed", { ...noSkills, "/knowledge": {}, "/files": {} })).hiddenPages, [
+    "/skills",
+  ]);
 });
 
 test("files have one page: the desk has no copy of the library, and old links lead there", async () => {

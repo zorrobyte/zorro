@@ -19,6 +19,7 @@ import type { Browser } from "../plugins/computer/browser.ts";
 import { createComputerPlugin } from "../plugins/computer/index.ts";
 import { type Item, itemId } from "../plugins/intelligence/evidence.ts";
 import intelligence, { Library } from "../plugins/intelligence/index.ts";
+import skills from "../plugins/skills/index.ts";
 import type { Config } from "../src/config.ts";
 import type { ChatItem } from "../src/history.ts";
 import { openZorro } from "../src/kernel.ts";
@@ -270,3 +271,56 @@ test("notes and tasks that an earlier version stored are not sent again", option
     assert.match(request, /<chat_format>/, "other sections stay");
   }
 });
+
+test(
+  "hiding cited owner chat evidence purges learned skills and showing it does not resurrect them",
+  options,
+  async (t) => {
+    const f = fixture(t);
+    const app = await f.open({ chat, intelligence, skills });
+    const first = await f.say(app, "Sorting tickets worked well.");
+    const second = await f.say(app, "We used the same ticket review successfully.");
+    const a = {
+      kind: "chat",
+      id: first.id,
+      speaker: "owner",
+      quote: "Sorting tickets worked well.",
+    } as const;
+    const b = {
+      kind: "chat",
+      id: second.id,
+      speaker: "owner",
+      quote: "same ticket review successfully",
+    } as const;
+    const item: Item = {
+      kind: "skill",
+      title: "Ticket review",
+      id: itemId({ kind: "skill", title: "Ticket review" }),
+      text: "Sort tickets and summarize the top priorities.",
+      at: 1,
+      source: a,
+      sources: [a, b],
+    };
+    await app.zorro.main.commit(async (tx) => {
+      (await tx.doc(Library)).items[item.id] = item;
+    }, app.zorro.ctx);
+    const view = async () => await (await app.fetch(new Request("http://localhost/skills/state"))).json();
+    const proposal = (await view()).proposals[0];
+    await call(app, "/skills/update", {
+      action: "approve",
+      token: proposal.token,
+      expected: proposal.expected,
+    });
+    assert.equal((await view()).skills.length, 1);
+    const next = await f.say(app, "What notes are current?");
+    assert.doesNotMatch(
+      next.request,
+      /Sort tickets and summarize the top priorities/,
+      "learned content is not injected as standing notes",
+    );
+    await call(app, "/messages/context", { thread: "main", id: first.id, action: "hide", turn: false });
+    assert.deepEqual(await view(), { skills: [], proposals: [] });
+    await call(app, "/messages/context", { thread: "main", id: first.id, action: "show", turn: false });
+    assert.deepEqual(await view(), { skills: [], proposals: [] });
+  },
+);

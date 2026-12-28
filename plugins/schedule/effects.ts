@@ -29,6 +29,8 @@ const READS = new Set([
   "machine_status",
   "memory_get",
   "memory_search",
+  "skills_search",
+  "skills_read",
   "space_list",
   "space_read",
   "watch_list",

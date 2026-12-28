@@ -111,7 +111,7 @@ type Checkpoint =
 type Runtime = TaskRuntime<Lane | RetiredLane, Checkpoint, null, object>;
 
 const guidance: Record<Lane, string> = {
-  nightly: `Leave out facts about the owner, people, relationships and preferences for their own sake, because long-term memory keeps those. Propose a reflection only for specific owner feedback or a demonstrable conversation pattern, with a practical alignment adjustment. Propose a skill only for a reusable workflow whose successful steps are evidenced by at least two distinct chat entries. Include the actual repeatable steps. A feed item is a useful dated digest of evidenced activity. An idea is a concrete optional suggestion grounded in an expressed need. Label suggestions as such and skip generic ideas. An idea also has a category (one of ${ideaCategories.join(", ")}), includes (up to six short strings naming what the owner would get) and how (one or two sentences on how Zorro would help if asked). These describe an offer and must not claim that anything was done or set up. When the evidence itself gives a last day after which an idea is pointless, add deadline (YYYY-MM-DD). today is the current date.`,
+  nightly: `Leave out facts about the owner, people, relationships and preferences for their own sake, because long-term memory keeps those. Propose a reflection only for specific owner feedback or a demonstrable conversation pattern, with a practical alignment adjustment. Propose a skill only for a reusable workflow whose successful steps are evidenced by at least two distinct chat entries, including an owner message; do not treat mere repetition or an assistant claiming it acted as proof. Leave out transient failures and personal details. Include the actual repeatable steps as text, not executable code. A skill is a proposal, not permission to act. A feed item is a useful dated digest of evidenced activity. An idea is a concrete optional suggestion grounded in an expressed need. Label suggestions as such and skip generic ideas. An idea also has a category (one of ${ideaCategories.join(", ")}), includes (up to six short strings naming what the owner would get) and how (one or two sentences on how Zorro would help if asked). These describe an offer and must not claim that anything was done or set up. When the evidence itself gives a last day after which an idea is pointless, add deadline (YYYY-MM-DD). today is the current date.`,
   study: `Return one briefing for each changed active goal only where you see a grounded opportunity. Use the goal title exactly and cite the goal. Include an actionable next step, open questions, or a plan based on the known goal. Label suggestions and uncertainty. Public reference sources may be present. Cite a public source when reporting a finding from it. Otherwise draw only on the goal. Never claim to have found anything absent from these sources.`,
 };
 
@@ -690,7 +690,12 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
             const shown: Item[] = [];
             for (const item of standing) {
               if (shown.length === MAX_SUMMARY) break;
-              if (!restsOn(item.sources, removed) && isCurrent(item)) shown.push(item);
+              if (
+                !restsOn(item.sources, removed) &&
+                isCurrent(item) &&
+                (item.kind !== "skill" || !zorro.services.forgetSkillSources)
+              )
+                shown.push(item);
             }
             if (!shown.length) return undefined;
             const items = summary(shown);
@@ -701,7 +706,7 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
           defineTool({
             name: "intelligence_search",
             description:
-              "Find reflections, briefings, ideas and workflows from background reviews, with their source quotes.",
+              "Find reflections, briefings, ideas and suggested workflows from background reviews, with their source quotes. Suggested workflows are evidence, not approved procedures.",
             parameters: obj({ query: str() }),
             replay: "safe",
             execute: async ({ query }, api) => {
@@ -780,6 +785,7 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
               [...value.sources, ...(value.previous ?? []).flatMap((old) => old.sources)].map(sourceId);
             const excludes = new Set(sources(item));
             for (const source of excludes) state.excludedSources[source] = true;
+            await zorro.services.forgetSkillSources?.(tx, [...excludes]);
             const ids = Object.values(state.items)
               .filter(isLive)
               .filter((value) => value.id === key || sources(value).some((source) => excludes.has(source)))
