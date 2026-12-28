@@ -1,8 +1,8 @@
 /**
- * Zorro's side panel: what it did, what is scheduled, what was approved, who it is, and the inbox.
+ * Zorro's side panel: what it did, what is scheduled, what was approved, who it is, the inbox, and its browser if it has one.
  *
- * `window.zorroPanel(tab)` opens it at "activity", "schedule", "approvals", "identity" or "inbox"; without a tab it opens
- * where it was left. The panel reads, with two exceptions, each only when the owner presses a button: the inbox can check
+ * `window.zorroPanel(tab)` opens it at "activity", "schedule", "approvals", "identity", "inbox" or "computer"; without a tab
+ * it opens where it was left. The panel reads, with two exceptions, each only when the owner presses a button: the inbox can check
  * a draft and ask for it to be sent, and IDENTITY.md and SOUL.md can be saved. Decisions, approvals included, happen on
  * their own pages or in the chat. All text from the server is shown as text, never as markup.
  */
@@ -41,7 +41,7 @@
   }
   const button = (key, text, onclick, props = {}) => el("button", { type: "button", key, onclick, ...props }, text);
   /** Only addresses on this server become links. */
-  const link = (href, text) => (/^\/(?![/\\])/.test(href ?? "") ? el("a", { href }, text) : undefined);
+  const link = (href, text, key) => (/^\/(?![/\\])/.test(href ?? "") ? el("a", { href, key }, text) : undefined);
   const tag = (status) => (status ? el("span", { className: `agent-tag ${status}` }, word(status)) : undefined);
   const dim = (...kids) => el("p", { className: "agent-dim" }, ...kids);
   const pre = (text) => (text ? el("p", { className: "agent-pre" }, String(text)) : undefined);
@@ -345,7 +345,7 @@
     const loads = { chat: () => optional(`/tasks/activity?limit=${view.limit}`), tasks: () => optional("/tasks/data"),
       computer: () => optional("/computer/state"), jobs: () => optional("/specialists"), actions: () => optional("/actions"),
       trace: () => loadTrace(view.limit) };
-    const got = {}, errors = {};
+    const got = {}, errors = {}, known = views.computer.source.data;
     await Promise.all(Object.entries(loads).map(async ([name, load]) => {
       try {
         got[name] = await load();
@@ -353,6 +353,7 @@
         errors[name] = error;
       }
     }));
+    if (!errors.computer) hearBrowser(got.computer, known);
     if (!got.chat && !got.computer && !got.jobs && !got.trace)
       throw errors.chat ?? errors.computer ?? errors.jobs ?? errors.trace ?? problem("Activity is turned off.", 404);
     const browser = got.computer?.tasks ?? [], jobs = got.jobs?.items ?? [];
@@ -1064,6 +1065,80 @@
     ];
   });
 
+  // Computer. Its page is where the owner watches, decides, answers and takes over. This tab says how the task goes and leads there.
+
+  const BROWSER_PAUSE = 5_000;
+  /** Only what the tab shows. The address, text and reason of a step, and the words of a question, stay on the page. */
+  function browserState(state) {
+    if (state?.enabled !== true) return { on: false };
+    const { pending, tasks = [], log = [] } = state;
+    return {
+      on: true, mine: state.control === "owner", blocked: state.blocked?.site,
+      tasks: tasks.filter((task) => task.status === "running").map(({ id, text, at }) => ({ id, text, at })),
+      // The history has the same step under the same id, with its task.
+      asked: pending && { kind: pending.kind, site: pending.site, expiresAt: pending.expiresAt,
+        task: log.find(({ id }) => id === pending.id)?.taskId },
+    };
+  }
+  /**
+   * Takes a state that was read apart from the tab's own source, unless the tab heard something else since `before`.
+   * It is drawn only when it says something new, so that nothing moves under a finger.
+   */
+  function hearBrowser(state, before) {
+    const { source } = views.computer, now = browserState(state);
+    if (source.loading || source.data !== before) return;
+    if (source.error || JSON.stringify(now) !== JSON.stringify(before)) source.put(now);
+  }
+  /**
+   * Reads again while the tab is looked at. Not from /computer/live: who listens there counts as watching the browser, and
+   * then Zorro does not say in the chat that it waits.
+   */
+  let following = false;
+  function follow() {
+    if (following) return;
+    following = true;
+    setTimeout(async () => {
+      following = false;
+      if (panel.hidden || current !== "computer") return;
+      const { source } = views.computer, before = source.data;
+      if (!document.hidden && !source.loading)
+        try {
+          hearBrowser(await optional("/computer/state"), before);
+        } catch {
+          // Said once. Until it works again, what was loaded stays with that note.
+          if (!source.error && !source.loading) void source.run();
+        }
+      if (source.data?.on) follow();
+    }, BROWSER_PAUSE);
+  }
+  function browserCard({ id, text, at }, { asked, mine, blocked }) {
+    const request = asked && asked.task === id ? asked : undefined, question = request?.kind === "question";
+    const about = request ? `${question ? "Zorro has a question for you" : `Zorro asks for your approval${request.site ? ` on ${request.site}` : ""}`}. It waits until ${when(request.expiresAt)}.`
+      : mine ? "You have the browser. Zorro waits until you hand it back."
+      : blocked && `${blocked} does not let Zorro go on. You can take over there.`;
+    return el("li", { className: "agent-card" },
+      el("div", { className: "agent-top" }, el("strong", { className: "agent-about" }, text), tag(request || mine ? "waiting" : "running")),
+      at && dim(`Started ${when(at)}`),
+      about && el("p", {}, about),
+      link("/computer", question ? "Answer or take over →" : request ? "Review or take over →" : mine ? "Go to the browser →" : "Watch or take over →", "computer:open"));
+  }
+  define("computer", "Computer", async () => browserState(await optional("/computer/state")), (view) => {
+    const { data } = view.source;
+    const notes = status(view.source, "computer");
+    if (!data?.on) return notes;
+    const { asked, tasks, mine } = data;
+    const apart = asked && !tasks.some(({ id }) => id === asked.task) ? [{ id: asked.task, text: "A step in the browser" }] : [];
+    const cards = [...apart, ...tasks].map((task) => browserCard(task, data));
+    return [
+      notes,
+      el("h3", {}, "In the browser now"),
+      cards.length ? el("ul", {}, cards)
+        : [dim(mine ? "You have the browser. Zorro is not working in it." : "Zorro is not working in its browser."),
+          dim(link("/computer", "Open the browser →", "computer:open"))],
+      dim("What has ended is under Activity."),
+    ];
+  }, { offered: (data) => data?.on === true });
+
   // ---- The panel ----
 
   const find = (section, key) => [...section.querySelectorAll("[data-key]")].find((node) => node.dataset.key === key);
@@ -1129,11 +1204,18 @@
     view.section = el("section", { id: `agent-${name}`, role: "tabpanel", "aria-labelledby": `agent-tab-${name}`, tabIndex: 0, hidden: true });
     tablist.append(view.tab);
     panel.append(view.section);
+    offer(name);
+  }
+
+  /** A tab with `offered` is there only when that holds for its data. While it is open it stays, to say what it knows. */
+  function offer(name) {
+    const { tab, offered, source } = views[name];
+    tab.hidden = name !== current && offered?.(source.data) === false;
   }
 
   /** Draws a view again, with the focus and every scroll position where they were. */
   function paint(name) {
-    const { section, draw, source, also } = views[name];
+    const { section, tab, draw, source, also, offered } = views[name];
     const focused = section.contains(document.activeElement) ? document.activeElement : undefined;
     const key = focused?.dataset.key, top = section.scrollTop;
     const scrolls = new Map([...section.querySelectorAll("[data-scroll]")].map((node) => [node.dataset.scroll, node.scrollTop]));
@@ -1142,6 +1224,14 @@
     section.scrollTop = top;
     for (const node of section.querySelectorAll("[data-scroll]")) node.scrollTop = scrolls.get(node.dataset.scroll) ?? 0;
     if (focused) ((key && find(section, key)) || section).focus({ preventScroll: true });
+    if (name === current && source.data && offered?.(source.data) === false) {
+      // It turned out to be off, so there is no such tab.
+      const inside = focused || document.activeElement === tab;
+      show("activity");
+      if (inside) views.activity.tab.focus();
+    }
+    offer(name);
+    if (name === "computer" && name === current && source.data && !panel.hidden) follow();
   }
   function read(name) {
     void views[name].source.run();
@@ -1155,17 +1245,19 @@
       view.section.hidden = !chosen;
       view.tab.setAttribute("aria-selected", String(chosen));
       view.tab.tabIndex = chosen ? 0 : -1;
+      offer(other);
     }
     panel.classList.toggle("wide", name === "inbox");
     document.body.classList.toggle("agent-wide", name === "inbox");
     read(name);
   }
   tablist.addEventListener("keydown", (event) => {
-    const at = names.indexOf(current);
-    const to = { ArrowRight: at + 1, ArrowLeft: at - 1 + names.length, Home: 0, End: names.length - 1 }[event.key];
+    const there = names.filter((name) => !views[name].tab.hidden);
+    const at = there.indexOf(current);
+    const to = { ArrowRight: at + 1, ArrowLeft: at - 1 + there.length, Home: 0, End: there.length - 1 }[event.key];
     if (to === undefined) return;
     event.preventDefault();
-    show(names[to % names.length]);
+    show(there[to % there.length]);
     views[current].tab.focus();
   });
 
@@ -1181,6 +1273,8 @@
     reveal(true);
     show(Object.hasOwn(views, tab ?? "") ? tab : current);
     views[current].tab.focus();
+    // Whether there is a browser. Activity reads the same state and passes it on.
+    if (!["activity", "computer"].includes(current)) void views.computer.source.run();
   }
   /** Gives the focus back to what opened the panel, unless it goes somewhere else. */
   function close(restore = true) {
