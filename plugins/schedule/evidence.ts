@@ -1,53 +1,8 @@
 /** What an attempt really did, read from the committed transcript and never from what the model says about it. */
 import type { ConversationId, Cursor, EntryId, SubmissionRecord, Tx } from "@earendil-works/pi-durable";
+import { effectOf, isAsk, isRead, resultOf, type ToolResult } from "./effects.ts";
 import { excerpt, type Outcome, type Request, type Run } from "./state.ts";
 
-/** Tools that change nothing, so repeating them is harmless. Any tool not listed here may have had an effect. */
-const READS = new Set([
-  "action_status",
-  "browser_status",
-  "connection_schema",
-  "connection_search",
-  "connection_status",
-  "delegate",
-  "intelligence_search",
-  "library_list",
-  "library_read",
-  "library_search",
-  "memory_search",
-  "space_list",
-  "space_read",
-  "watch_list",
-  "web_read",
-  "web_search",
-  "workspace_list",
-  "workspace_read",
-  "workspace_run_status",
-]);
-
-/** Tools that only record a request, or read. When one of them reports an error, nothing has happened. */
-const ASKS = new Set([
-  "app_open",
-  "browser_open",
-  "browser_task",
-  "calendar_create",
-  "connection_run",
-  "email_draft",
-  "email_send",
-  "reminder_create",
-  "schedule_add",
-  "schedule_cancel",
-  "workspace_run",
-]);
-
-/** How those tools say that the work is not finished yet, and where its outcome is recorded. */
-const REQUESTS: readonly (readonly [RegExp, string])[] = [
-  [/^Action ([\da-f-]{36}) (?:is waiting|status is (?:pending|approved|running))/, "/desk#actions"],
-  [/^Request ([\da-f-]{36}) (?:waits|is (?:pending|approved|running))/, "/connections"],
-  [/^Command ([\da-f-]{36}) is waiting/, "/workspace"],
-  [/^Started\. The report will arrive here/, "/computer"],
-];
-const REFUSED = /^Action [\da-f-]{36} was refused/;
 const MAX_REQUESTS = 10;
 const PAGE = 500;
 
@@ -72,29 +27,25 @@ const nothing = (unclear = false): Evidence => ({
   unclear,
 });
 
-const textOf = (content: readonly { type: string; text?: string }[]) =>
-  content.flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
-
-function weigh(seen: Evidence, name: string, result: { failed: boolean; text: string }) {
+function weigh(seen: Evidence, name: string, result: ToolResult) {
   if (result.failed) seen.failedCalls++;
-  if (READS.has(name)) return;
+  if (isRead(name)) return;
   delete seen.problem;
-  if (!result.failed) {
+  const { outcome, record } = effectOf(name, result);
+  if (outcome === "done" || outcome === "proposed" || outcome === "submitted") {
     seen.changed = true;
     seen.last = "ok";
-    const kind = ASKS.has(name) ? REQUESTS.find(([pattern]) => pattern.test(result.text)) : undefined;
-    if (!kind) return;
-    const id = kind[0].exec(result.text)?.[1];
-    seen.requests.push({ href: kind[1], ...(id === undefined ? {} : { id }) });
+    if (outcome !== "done" && record) seen.requests.push(record);
     return;
   }
   seen.problem = excerpt(result.text);
-  if (ASKS.has(name) && REFUSED.test(result.text)) {
-    seen.last = "refused";
-    return;
-  }
-  seen.last = "failed";
-  if (!ASKS.has(name)) seen.unclear = true;
+  if (outcome === "uncertain") {
+    seen.last = "unknown";
+    seen.unclear = true;
+  } else if (outcome === "failed") {
+    seen.last = "failed";
+    if (!isAsk(name)) seen.unclear = true;
+  } else seen.last = "refused";
 }
 
 /** Reads the calls between the start of the attempt and its answer, or the end of the chat when there is none. */
@@ -136,14 +87,14 @@ export async function inspectAttempt(
         const name = open.get(message.toolCallId);
         if (name === undefined) continue;
         open.delete(message.toolCallId);
-        weigh(seen, name, { failed: message.isError, text: textOf(message.content) });
+        weigh(seen, name, resultOf(message));
       }
     }
     const end = page.items.at(-1);
     cursor = end && Number(end.id) > to ? undefined : page.next;
   } while (cursor);
 
-  if ([...open.values()].some((name) => !READS.has(name))) {
+  if ([...open.values()].some((name) => !isRead(name))) {
     seen.unclear = true;
     seen.last = "unknown";
     seen.problem = "A step has no recorded result.";

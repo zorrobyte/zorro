@@ -323,15 +323,21 @@ export function createRequests(options: {
       const { current } = trace;
       const digest = digestOf(tool, account, payload);
       const grant = grantFor(scopes.grants, current, digest, now);
-      // One for each occurrence: a retry or a second call gets the request it made before, so nothing is sent twice.
-      const same =
-        grant && requests.find((entry) => entry.digest === digest && entry.task?.run === current?.run);
+      /** A retry may lose the source of its message, so for an attempt of a task the occurrence decides instead. */
+      const sameOrigin = ({ task: by, tasks = [], source, untraced = false }: AppRequest) =>
+        current
+          ? by?.id === current.id && by.version === current.version && by.run === current.run
+          : by === undefined &&
+            source === trace.source &&
+            untraced === trace.untraced &&
+            tasks.length === trace.tasks.length &&
+            trace.tasks.every(({ id }) => tasks.includes(id));
       // A request the owner made themselves stays apart, or the model would learn of it.
-      const existing =
-        same ??
-        requests.find(
-          (entry) => entry.digest === digest && entry.status === "pending" && entry.key === undefined,
-        );
+      const before = requests.filter(
+        (entry) => entry.digest === digest && entry.key === undefined && sameOrigin(entry),
+      );
+      // One for each occurrence: a retry or a second call gets the request it made before, so nothing is sent twice.
+      const existing = (grant && before[0]) ?? before.find(({ status }) => status === "pending");
       if (existing) {
         note("asked", existing.id);
         return known(existing);

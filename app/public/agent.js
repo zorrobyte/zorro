@@ -166,22 +166,33 @@
   const isRun = (item) => item.id.startsWith("run:");
   const itemStep = (item) => ({ id: item.id, title: item.what, at: item.at, status: item.outcome, text: item.detail, more: item.result });
 
-  /** One occurrence of a scheduled task. `items` is what the chat recorded, or undefined when that is unknown. */
+  /** What to say about a place other than the main chat. */
+  const PLACES = { thread: "In a side chat.", unavailable: "Its side chat is no longer available.", background: "Private background work." };
+  const placeLinks = ({ chat, href } = {}) => (chat === "thread" ? [[href, "Open side chat"]] : []);
+
+  /**
+   * One occurrence of a scheduled task. `items` is what the chats recorded, or undefined when that is unknown. Only the
+   * chat the run was in counts: its `destination`, or the main one without that.
+   */
   function scheduledRun(run, items) {
+    const { destination } = run;
+    const links = placeLinks(destination);
+    const inside = (item) => destination ? destination.chat === "thread" && item.chat === "thread" && item.href === destination.href
+      : item.chat === "main";
     const until = run.endedAt ?? (run.outcome === "running" ? Date.now() : undefined);
     const during = (items ?? [])
-      .filter((item) => item.chat === "main" && item.id.startsWith("entry:") && until !== undefined && item.at >= run.startedAt && item.at <= until)
+      .filter((item) => inside(item) && item.id.startsWith("entry:") && until !== undefined && item.at >= run.startedAt && item.at <= until)
       .sort((a, b) => a.at - b.at);
     return {
       key: `run:${run.id}`, at: run.startedAt, status: run.outcome, about: run.title,
       title: run.trigger === "manual" ? "Ran a task you asked for" : "Ran a scheduled task",
-      note: !items ? "What the chat recorded during this run could not be loaded."
-        : during.length ? "Includes what the chat recorded while this ran." : undefined,
+      note: [PLACES[destination?.chat], !items ? "What the chat recorded during this run could not be loaded."
+        : during.length ? "Includes what the chat recorded while this ran." : undefined].filter(Boolean).join(" "),
       steps: [
-        ...(run.dueAt ? [{ id: "due", title: run.trigger === "manual" ? "Requested" : "Due", at: run.dueAt }] : []),
-        { id: "start", title: "Started", at: run.startedAt, text: run.attempts > 1 ? `${run.attempts} attempts` : "" },
+        ...(run.dueAt ? [{ id: "due", title: run.trigger === "manual" ? "Requested" : "Due", at: run.dueAt, links }] : []),
+        { id: "start", title: "Started", at: run.startedAt, text: run.attempts > 1 ? `${run.attempts} attempts` : "", links },
         ...during.map(itemStep),
-        { id: "end", title: run.endedAt ? "Ended" : "Latest state", at: run.endedAt, status: run.outcome, text: run.reply ?? run.error ?? "" },
+        { id: "end", title: run.endedAt ? "Ended" : "Latest state", at: run.endedAt, status: run.outcome, text: run.reply ?? run.error ?? "", links },
       ],
     };
   }
@@ -213,10 +224,9 @@
     const result = action ? (action.error ?? action.result) : item.result;
     return {
       key: item.id, at: item.at, status: outcome, title: item.what, about: item.detail,
-      note: { thread: "In a side chat.", background: "Private background work." }[item.chat],
+      note: PLACES[item.chat],
       steps: [
-        { id: "call", title: item.what, at: item.at, text: item.detail,
-          links: item.chat === "thread" ? [[item.href, "Open side chat"]] : [] },
+        { id: "call", title: item.what, at: item.at, text: item.detail, links: placeLinks(item) },
         ...(action?.events ?? []).map((event, index) => ({ id: `event:${index}`, title: event.what, at: event.at })),
         ...(item.id.startsWith("change:") ? [] : [{
           id: "end", title: "Result", status: outcome, text: result ?? "",
@@ -356,7 +366,8 @@
         const id = item.id.slice(4);
         // A reminder that was given once is no longer among the tasks, but its line in the activity remains.
         return scheduledRun(runs.get(id) ?? { id, title: item.detail, startedAt: item.at, outcome: item.outcome, reply: item.result,
-          trigger: item.what === "Ran a task you asked for" ? "manual" : "schedule" }, all);
+          trigger: item.what === "Ran a task you asked for" ? "manual" : "schedule",
+          destination: item.chat === "main" ? undefined : { chat: item.chat, href: item.href } }, all);
       }),
       ...browser.map((task) => computerRun(task, got.computer.log ?? [])),
       ...jobs.map(specialistRun),
@@ -401,8 +412,10 @@
     return { tasks, apps: !!policy, zone: data.timezone, entries: tasks.flatMap((task) => (task.runs ?? []).map((run) => scheduledRun(run, chat?.items))) };
   }
   function taskCard(task, { entries, zone }) {
-    const next = task.state === "retrying" && task.retryAt ? `Next try ${when(task.retryAt, zone)}`
-      : task.state === "waiting" ? "Due now. Starts when the chat is free."
+    const { destination } = task;
+    const next = destination?.chat === "unavailable" ? ""
+      : task.state === "retrying" && task.retryAt ? `Next try ${when(task.retryAt, zone)}`
+      : task.state === "waiting" ? `Due now. Starts when ${destination ? "its side chat" : "the chat"} is free.`
       : task.paused && task.state === "running" ? "Pauses after this run."
       : task.nextAt ? `${task.paused ? "Next run if resumed" : "Next run"} ${when(task.nextAt, zone)}` : "";
     const runs = (task.runs ?? []).map((run) => entries.find((entry) => entry.key === `run:${run.id}`)).filter(Boolean);
@@ -410,6 +423,7 @@
       el("div", { className: "agent-top" }, el("h4", {}, task.title), tag(task.state)),
       next && el("p", {}, next),
       dim(task.cron ? `Repeats · ${task.cron}` : "Once"),
+      destination && dim(PLACES[destination.chat], " ", placeLinks(destination).map(([href, text]) => link(href, text))),
       task.error && pre(task.error),
       fold("schedule", `task:${task.id}`, "What Zorro does", pre(task.task)),
       runs.length ? fold("schedule", `runs:${task.id}`, `Past runs · ${runs.length}`,

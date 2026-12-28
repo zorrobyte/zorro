@@ -1,8 +1,10 @@
 /** What the owner's page shows: the jobs, running work, activity and use. It only reads. */
-import { type Conversation, type Cursor, LiveDoc } from "@earendil-works/pi-durable";
+import { type Conversation, type ConversationId, type Cursor, LiveDoc } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
+import { Threads } from "../chat/threads.ts";
 import { readToday } from "../usage/read.ts";
 import type { Limits } from "./delivery.ts";
+import { actionIdOf, effectOf, resultOf, type ToolOutcome, type ToolResult } from "./effects.ts";
 import {
   type Change,
   excerpt,
@@ -67,6 +69,14 @@ type Past = { readonly runs: readonly PastRun[]; readonly changes: readonly Read
  */
 type Place = { chat: "main" | "background" } | { chat: "thread"; href: string };
 
+/**
+ * The side chat a job or run is bound to. It is unavailable once the owner deleted it, and the work then stays where it
+ * is: it never moves to the main chat. What is not bound belongs to the main chat and has no destination.
+ */
+type Destination = Extract<Place, { chat: "thread" }> | { chat: "unavailable" };
+/** A job or a run, with the side chat it was made for, if any. */
+type Bound = { readonly id: string; readonly conversationId?: ConversationId };
+
 /** What a run is called when it is not for a job. */
 const RUNS: Record<Place["chat"], { title: string; detail: string }> = {
   main: { title: "Answering in the chat", detail: "Chat" },
@@ -74,12 +84,12 @@ const RUNS: Record<Place["chat"], { title: string; detail: string }> = {
   background: { title: "Private background work", detail: "Background" },
 };
 
-type Item = Place & {
+type Item = (Place | Destination) & {
   id: string;
   at: number;
   what: string;
   detail: string;
-  outcome: Outcome | "unfinished" | "proposed";
+  outcome: Outcome | ToolOutcome;
   result: string;
   /** The proposal in Actions that has the real outcome. */
   actionId?: string;
@@ -93,9 +103,6 @@ function subject(args: Readonly<Record<string, unknown>>): string {
   }
   return "";
 }
-
-const textOf = (content: readonly { type: string; text?: string }[]) =>
-  content.flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
 
 function stateOf(job: Readonly<Job>, running: boolean, now: number) {
   if (running) return "running";
@@ -115,7 +122,13 @@ export function createViews(
   const { timezone } = zorro.config;
   const { maxAttempts, dailyTokens, warnPercent } = options;
 
-  const describe = (job: Readonly<Job>, running: boolean, history: Past | undefined, now: number) => {
+  const describe = (
+    job: Readonly<Job>,
+    running: boolean,
+    history: Past | undefined,
+    now: number,
+    destinationOf: (bound: Bound) => Destination | undefined,
+  ) => {
     const state = stateOf(job, running, now);
     const runs = (history?.runs ?? []).filter((run) => run.jobId === job.id);
     const changes = (history?.changes ?? []).filter((entry) => entry.jobId === job.id);
@@ -161,7 +174,12 @@ export function createViews(
       dueAt: due && !skipping ? job.nextAt : undefined,
       missed: (job.missed ?? 0) + passed,
       failures: job.failures ?? 0,
-      runs: runs.slice(-20).reverse(),
+      destination: destinationOf(job),
+      runs: runs
+        .slice(-20)
+        .reverse()
+        // The destination says all there is to know: the id of a deleted chat stays here.
+        .map((run) => ({ ...run, conversationId: undefined, destination: destinationOf(run) })),
       changes: changes.slice(-20).reverse(),
     };
   };
@@ -169,10 +187,22 @@ export function createViews(
   /** Looks up the owner's chats once, to tell where each conversation belongs. The chat plugin can be off. */
   const places = async () => {
     const chats = new Set<number>(((await zorro.services.threads?.()) ?? []).map(({ id }) => id));
-    return (id: number): Place => {
+    const threads = (await zorro.harness.snapshot(Threads, zorro.ctx))?.threads;
+    const placeOf = (id: number): Place => {
       if (id === zorro.main.id) return { chat: "main" };
       return chats.has(id) ? { chat: "thread", href: `/#thread/${id}` } : { chat: "background" };
     };
+    /** Undefined for the main chat. The owner can read the chat of a channel, but no task ever answers there. */
+    const destinationOf = ({ conversationId: id }: Bound): Destination | undefined => {
+      if (id === undefined) return undefined;
+      const place = placeOf(id);
+      if (place.chat === "main") return undefined;
+      const thread = threads?.[id];
+      return place.chat === "thread" && thread?.deleted === false && !thread.channel
+        ? place
+        : { chat: "unavailable" };
+    };
+    return { placeOf, destinationOf };
   };
 
   const overview = async () => {
@@ -182,10 +212,12 @@ export function createViews(
       zorro.harness.snapshot(History, zorro.ctx),
       zorro.harness.inspect(zorro.ctx),
     ]);
+    // After the jobs, so that a chat deleted meanwhile gets no link.
+    const { placeOf, destinationOf } = await places();
     const jobs = sortedJobs(schedule);
     const unsettled = new Set(inspection.submissions.map((submission) => submission.id));
     const tasks = jobs.map((job) =>
-      describe(job, job.sent !== undefined && unsettled.has(job.sent.id), history, now),
+      describe(job, job.sent !== undefined && unsettled.has(job.sent.id), history, now, destinationOf),
     );
 
     const records = new Map(inspection.tasks.map(({ record }) => [Number(record.id), record] as const));
@@ -195,7 +227,6 @@ export function createViews(
         .map(({ record }) => record.conversationId),
     );
     const running: (Place & { id: string; title: string; detail: string; since?: number })[] = [];
-    const placeOf = await places();
     for (const id of active) {
       const place = placeOf(id);
       const live = await zorro.harness.snapshot(LiveDoc, id, zorro.ctx);
@@ -262,13 +293,13 @@ export function createViews(
   /** What Zorro did, read from the transcripts themselves, with the runs of tasks and the owner's changes to them. */
   const activity = async (limit: number) => {
     const items: Item[] = [];
-    const read = await conversations();
-    // After the list, so that a chat deleted meanwhile gets no link.
-    const placeOf = await places();
+    const [read, history] = await Promise.all([conversations(), zorro.harness.snapshot(History, zorro.ctx)]);
+    // After the lists, so that a chat deleted meanwhile gets no link.
+    const { placeOf, destinationOf } = await places();
     for (const conversation of read) {
       const place = placeOf(conversation.id);
       // Newest first, a result comes before its call. Some models use a call id again in a later turn.
-      const results = new Map<string, { failed: boolean; text: string }>();
+      const results = new Map<string, ToolResult>();
       let found = 0;
       for await (const entry of newestEntries(conversation)) {
         // Past its own entries, a fork gives what its parent wrote. That is listed there.
@@ -288,21 +319,21 @@ export function createViews(
           continue;
         }
         const message = entry.model?.[0];
-        if (message?.role === "toolResult")
-          results.set(message.toolCallId, { failed: message.isError, text: textOf(message.content) });
+        if (message?.role === "toolResult") results.set(message.toolCallId, resultOf(message));
         if (message?.role !== "assistant") continue;
         for (const [index, call] of message.content.entries()) {
           if (call.type !== "toolCall") continue;
           const result = results.get(call.id);
           results.delete(call.id);
-          const actionId = /^Action ([\da-f-]{36}) /.exec(result?.text ?? "")?.[1];
+          const effect = effectOf(call.name, result);
+          const actionId = actionIdOf(effect);
           found++;
           items.push({
             id: `entry:${entry.id}:${index}`,
             at: message.timestamp,
             what: toolLabel(call.name),
             detail: subject(call.arguments),
-            outcome: !result ? "unfinished" : result.failed ? "failed" : actionId ? "proposed" : "done",
+            outcome: effect.outcome,
             result: excerpt(result?.text ?? ""),
             ...place,
             ...(actionId ? { actionId } : {}),
@@ -310,7 +341,6 @@ export function createViews(
         }
       }
     }
-    const history = await zorro.harness.snapshot(History, zorro.ctx);
     for (const run of history?.runs ?? [])
       items.push({
         id: `run:${run.id}`,
@@ -319,7 +349,7 @@ export function createViews(
         detail: run.title,
         outcome: run.outcome,
         result: [run.error, run.reply].filter(Boolean).join("\n"),
-        chat: "main",
+        ...(destinationOf(run) ?? { chat: "main" as const }),
       });
     // What Zorro changed is in the list already, as the tool call that did it.
     for (const entry of history?.changes ?? [])

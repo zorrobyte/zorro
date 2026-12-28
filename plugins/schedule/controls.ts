@@ -2,7 +2,7 @@
 import { type ConversationId, LiveDoc, type LiveRun, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
 import { createOnce, refusing } from "./create.ts";
-import { type Delivery, wasStopped } from "./delivery.ts";
+import { type Delivery, sideChat, wasStopped } from "./delivery.ts";
 import { Refusal } from "./http.ts";
 import {
   type Change,
@@ -58,6 +58,15 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
       await work({ tx, jobs, job, log: await tx.doc(History), now: Date.now(), busy });
     }, zorro.ctx);
 
+  /** Refuses to start a job again whose side chat is gone. It could only be held once more. */
+  const needsChat = async (tx: Tx, { conversationId }: Job) => {
+    if (conversationId !== undefined && (await sideChat(zorro, tx, conversationId)) !== "open")
+      throw new Refusal(
+        "The side chat of this task is no longer available, so it cannot run. Delete it, or set it again in another chat.",
+        409,
+      );
+  };
+
   const edit = (body: Record<string, unknown>) => {
     const { title, task } = refusing(() => wording(body.title, body.task));
     const { at, cron: rule } = body;
@@ -66,6 +75,7 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
     const cron = rule?.trim();
     return change(body.id, async ({ tx, job, log, now, busy }) => {
       if (busy) throw new Refusal("It is running now. Stop it or let it finish, then edit it.", 409);
+      await needsChat(tx, job);
       const sameTime =
         cron === undefined
           ? job.cron === undefined && at === localStamp(job.nextAt, timezone)
@@ -99,6 +109,7 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
   const resume = (id: unknown) =>
     change(id, async ({ tx, job, log, now, busy }) => {
       if (!job.paused && !job.held) return;
+      await needsChat(tx, job);
       // Repeats missed during the pause are skipped. A single reminder that was missed is given now.
       // A scheduled occurrence that is not settled yet keeps its time until it is.
       if (job.paused && job.cron && job.nextAt <= now && (!job.sent || job.sent.manual))
@@ -112,6 +123,7 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
   const runNow = (id: unknown) =>
     change(id, async ({ tx, job, log, now, busy }) => {
       if (busy) throw new Refusal("It is already running.", 409);
+      await needsChat(tx, job);
       if (job.sent && !job.paused) job.sent.retryAt = now;
       else {
         endRun(log, job, now, "failed");
@@ -132,8 +144,10 @@ export function createControls(zorro: Zorro, delivery: Delivery) {
   };
   const stop = async (id: unknown) => {
     const jobs = (await zorro.harness.snapshot(Schedule, zorro.ctx))?.jobs ?? {};
-    const sent = typeof id === "string" && Object.hasOwn(jobs, id) ? jobs[id]!.sent : undefined;
-    if (!sent || !(await abortRun(zorro.main.id, (run) => run.inputs.includes(sent.id))))
+    const job = typeof id === "string" && Object.hasOwn(jobs, id) ? jobs[id] : undefined;
+    const sent = job?.sent;
+    const chat = job?.conversationId ?? zorro.main.id;
+    if (!sent || !(await abortRun(chat, (run) => run.inputs.includes(sent.id))))
       throw new Refusal("It is not running.", 409);
   };
   /** Stops one thing from the list of running work, by the id that list gave it. */

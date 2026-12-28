@@ -1,6 +1,6 @@
 # Schedule
 
-Reminders and recurring jobs. A due job is sent to the main chat as a message to Zorro, who does it and answers there. Zorro sets and cancels jobs with `schedule_add` and `schedule_cancel`. The owner manages them at `/tasks`.
+Reminders and recurring jobs. A due job is sent to a chat as a message to Zorro, who does it and answers there. That is the side chat it was asked for in, or else the main chat. Zorro sets and cancels jobs with `schedule_add` and `schedule_cancel`. The owner manages them at `/tasks`.
 
 ## The page
 
@@ -18,6 +18,13 @@ Reminders and recurring jobs. A due job is sent to the main chat as a message to
 - **Edit** is refused while the task runs. Editing a task that waits to retry ends that run. If its time is unchanged and has passed, it starts again with the new text.
 - **Stop** ends the current run, including its tool calls. A stopped run is not retried.
 - **Delete** does not stop an answer that has already started.
+
+### Tasks from a side chat
+
+- A task that Zorro sets in an ordinary side chat belongs to that chat, also once it is archived. The page and the side panel link to it from the task, its runs and the activity, and never show its name.
+- Tasks made on the page belong to the main chat. So do those from earlier versions, and those set in the chat of a channel such as Telegram.
+- When the side chat is deleted, the task does not move to the main chat. It stays in the list, says that its chat is no longer available, and offers no **Run now**, **Retry now** or **Resume**. It can be deleted.
+- The side panel shows with a run only what its own chat recorded meanwhile.
 
 ### A draft for a podcast
 
@@ -103,6 +110,8 @@ The token limit only warns. It does not stop Zorro. A day starts at midnight in 
 `requestId` is made by the page for each new task: 8 to 100 letters, digits, `-` or `_`. The same request again gets the first answer and makes nothing, also after a restart, or when the task is done or deleted. With other contents it gets 409. A refused request leaves its id free. To know this, a digest and the answer are kept for every task made this way. `runNow` is optional, and refused for a one-time task, which it would use up.
 
 Each task in `/tasks/data` has a `state`: `scheduled`, `waiting`, `running`, `retrying`, `paused`, or the outcome of a last run that went wrong. Next to it are `reason`, `trigger` and `attempts` of the latest run, `maxAttempts`, `retryAt`, `overdue` with `dueAt`, `missed`, `failures` (runs in a row) and `held` (it waits for the owner). Each run has `reason`, `trigger`, `dueAt`, `attempts`, `missed`, `calls`, `failedCalls` and `requests`.
+
+A task or run that belongs to a side chat also has a `destination`: `{ "chat": "thread", "href": "/#thread/<id>" }`, or `{ "chat": "unavailable" }` when that chat is deleted or is not one a task may answer in. Without it, the place is the main chat. In `/tasks/activity` a run has the same `chat` and `href` itself, with `"main"` for the main chat.
 
 ## Files
 

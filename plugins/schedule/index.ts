@@ -1,5 +1,6 @@
 /**
- * Reminders and recurring jobs. A due job lands in the chat as a message to Zorro, who then acts on it.
+ * Reminders and recurring jobs. A due job lands in a chat as a message to Zorro, who then acts on it: in the side chat
+ * it was set in, or else in the main one.
  * The owner manages them at /tasks, next to what Zorro did, what is running now and what it used.
  */
 import { defineDoc, defineTool } from "@earendil-works/pi-durable";
@@ -7,7 +8,7 @@ import { obj, opt, str } from "@earendil-works/pi-schema";
 import { liveSection } from "../../src/live-section.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { createControls } from "./controls.ts";
-import { addJob } from "./create.ts";
+import { addJob, targetOf } from "./create.ts";
 import { createDelivery } from "./delivery.ts";
 import { createGoalJobs } from "./goal-jobs.ts";
 import { page, post, Refusal, respond } from "./http.ts";
@@ -106,11 +107,12 @@ const plugin: Plugin = (zorro, options) => {
               await api.commit(async (tx) => {
                 const receipt = await tx.doc(ScheduleReceipt, api.taskId);
                 if (receipt.result) return receipt.result;
+                const conversationId = await targetOf(zorro, tx, api.conversationId);
                 const { id, nextAt } = await addJob(
                   tx,
                   delivery,
                   { title, task, at, cron },
-                  { by: "zorro", now: api.now(), timezone },
+                  { by: "zorro", now: api.now(), timezone, conversationId },
                 );
                 receipt.result = `Set (${id}). ${cron === undefined ? "Due" : "First"}: ${show(nextAt)}.`;
                 return receipt.result;

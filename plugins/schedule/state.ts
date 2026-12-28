@@ -1,5 +1,5 @@
 /** What is stored about jobs and their runs. Optional fields are missing on records saved by earlier versions. */
-import { defineDoc, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
+import { type ConversationId, defineDoc, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
 
 export type Outcome =
   | "running"
@@ -30,6 +30,8 @@ export type Job = {
   task: string;
   cron?: string;
   nextAt: number;
+  /** Only when it was set in an ordinary side chat: that chat, for good. Any other job runs in the main chat. */
+  conversationId?: ConversationId;
   /** The last attempt to have a due job answered. */
   sent?: {
     id: SubmissionId;
@@ -78,6 +80,8 @@ export type Run = {
   id: string;
   jobId: string;
   title: string;
+  /** The side chat of its job, if that has one. */
+  conversationId?: ConversationId;
   trigger: "schedule" | "manual";
   /** Why it started, in a sentence for the owner. */
   reason?: string;
@@ -139,12 +143,15 @@ export const excerpt = (text: string) =>
 export const sortedJobs = (doc?: { readonly jobs: Readonly<Jobs> }) =>
   Object.values(doc?.jobs ?? {}).sort((a, b) => a.nextAt - b.nextAt);
 
+/** How an occurrence came about. */
+export type Start = { manual: boolean; reason?: string };
+
 /** The history record of the job's current occurrence, added when it has none yet. */
 export function runOf(
   log: Log,
   job: Job,
   now: number,
-  start: { manual: boolean; reason?: string } = { manual: job.sent?.manual === true },
+  start: Start = { manual: job.sent?.manual === true },
 ): Run {
   const known = log.runs.find((run) => run.id === job.sent?.run);
   if (known) return known;
@@ -152,6 +159,7 @@ export function runOf(
     id: crypto.randomUUID(),
     jobId: job.id,
     title: job.title,
+    ...(job.conversationId === undefined ? {} : { conversationId: job.conversationId }),
     trigger: start.manual ? "manual" : "schedule",
     ...(start.reason === undefined ? {} : { reason: start.reason }),
     dueAt: start.manual ? (job.runNow ?? now) : job.nextAt,
@@ -163,16 +171,17 @@ export function runOf(
   return log.runs[log.runs.length - 1]!;
 }
 
-/** Ends the current occurrence, if there is one, and records how. */
+/** Ends the current occurrence, if there is one, and records how. With `start` also one that could not begin. */
 export function endRun(
   log: Log,
   job: Job,
   now: number,
   outcome: Outcome,
   note: { reply?: string; error?: string } = {},
+  start?: Start,
 ): Run | undefined {
-  if (!job.sent) return undefined;
-  const run = runOf(log, job, now);
+  if (!job.sent && !start) return undefined;
+  const run = runOf(log, job, now, start);
   run.outcome = outcome;
   run.endedAt = now;
   delete run.error;

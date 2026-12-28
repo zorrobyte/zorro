@@ -11,6 +11,7 @@ import {
 import { lit } from "@earendil-works/pi-schema";
 import { toMessage } from "../../src/history.ts";
 import type { Zorro } from "../../src/plugin.ts";
+import { Threads } from "../chat/threads.ts";
 import { addEvidence, inspectAttempt, verdict } from "./evidence.ts";
 import {
   endRun,
@@ -23,6 +24,7 @@ import {
   type Outcome,
   runOf,
   Schedule,
+  type Start,
 } from "./state.ts";
 import { countRuns, nextRun, showTime } from "./time.ts";
 
@@ -33,6 +35,23 @@ const LONGEST_RETRY = 300_000;
 /** A run that starts within this time of its due time is not called late. */
 const PROMPT = 60_000;
 const UNSURE = "It may already have changed something, so it was not repeated.";
+const GONE = "The side chat of this task is no longer available, so it was stopped.";
+
+/**
+ * What the stored list of chats says about this conversation in this transaction. Undefined when it is no ordinary side
+ * chat: the main chat, that of a channel such as Telegram, or private work. Without the chat plugin there are no side
+ * chats, and Pi would store an empty list where there is none.
+ */
+export async function sideChat(
+  { services }: Zorro,
+  tx: Tx,
+  id: number,
+): Promise<"open" | "deleted" | undefined> {
+  if (!services.threads) return undefined;
+  const thread = (await tx.doc(Threads)).threads[id];
+  if (!thread || thread.channel) return undefined;
+  return thread.deleted ? "deleted" : "open";
+}
 
 const inFlight = (last?: SubmissionRecord) => last?.status === "queued" || last?.status === "placed";
 /** The owner stopped the answer, which ends the occurrence. An input withdrawn before that is retried. */
@@ -64,8 +83,10 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
     initial: () => checkpoint,
     phases: {
       deliver: async (task, runtime, context) => {
-        const main = await runtime.conversation(task.conversationId, context);
-        if (!main) throw new Error("Schedule conversation is missing.");
+        // The task itself always belongs to the main chat, so that it outlives a side chat that is deleted.
+        const bound = (await runtime.snapshot(Schedule, context))?.jobs[task.input.id]?.conversationId;
+        const chat = await runtime.conversation(bound ?? task.conversationId, context);
+        if (!chat) throw new Error("Schedule conversation is missing.");
         await runtime.commit(async (tx) => {
           const { jobs } = await tx.doc(Schedule);
           const job = jobs[task.input.id];
@@ -86,8 +107,12 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
               },
             };
           };
-          const settle = async (outcome: Outcome, note?: { reply?: string; error?: string }) => {
-            await conclude(tx, jobs, job, log, now, outcome, note);
+          const settle = async (
+            outcome: Outcome,
+            note?: { reply?: string; error?: string },
+            unable?: Start,
+          ) => {
+            await conclude(tx, jobs, job, log, now, outcome, note, unable);
             return complete;
           };
 
@@ -100,16 +125,33 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
             if (job.nextAt > now) return sleep(job.nextAt).state;
           }
 
+          const requested = job.runNow !== undefined || sent?.manual === true;
+          const late = !requested && now - job.nextAt >= PROMPT;
+          const reason = requested
+            ? job.problem
+              ? "You asked to try it again."
+              : "You asked for it."
+            : late
+              ? `It was due ${showTime(job.nextAt, timezone)} and started late.`
+              : "Its scheduled time came.";
+          const start: Start = { manual: requested, reason };
+          // Its work goes nowhere else then: the job is held where the owner sees it.
+          const gone = bound !== undefined && (await sideChat(zorro, tx, bound)) !== "open";
+          const lose = (acted: boolean) =>
+            settle(acted ? "uncertain" : "failed", { error: acted ? `${GONE} ${UNSURE}` : GONE }, start);
+
           const last = sent && (await tx.submission(sent.id));
-          const { run, runFailure } = await tx.doc(LiveDoc, main.id);
+          const { run, runFailure } = await tx.doc(LiveDoc, chat.id);
           const stopped = wasStopped(last);
           const answered = last?.status === "done";
           const over = sent?.retryAt === undefined && (!inFlight(last) || !run);
           if (sent && (answered || stopped || over)) {
             // Look at once: what the chat does next is not part of this attempt.
-            const seen = await inspectAttempt(tx, main.id, sent, last);
+            const seen = await inspectAttempt(tx, chat.id, sent, last);
             const record = runOf(log, job, now);
             addEvidence(record, seen);
+            // Deleting a chat stops its work too, but the owner did not stop the task.
+            if (gone && !answered) return lose(seen.unclear || seen.changed || sent.acted === true);
             if (stopped) return settle("stopped");
             if (answered) {
               const answer = last?.answer;
@@ -134,6 +176,8 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
             job.timer = await create(tx, job.id);
             return complete;
           }
+          // An attempt still at work in the deleted chat is waited for below, and recorded when it ends.
+          if (gone && (!sent || sent.retryAt !== undefined)) return lose(sent?.acted === true);
           if (job.paused && sent?.retryAt !== undefined) return settle("failed", { error: failure(last) });
 
           // A generation can hand the run to another generation. Wake and check again at each handoff.
@@ -151,21 +195,12 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
           // Continuing shows the model what it has done. Asking afresh could make it do that twice.
           if (sent?.acted && !resume) return settle("uncertain", { error: `${failure(last)} ${UNSURE}` });
 
-          const requested = job.runNow !== undefined || sent?.manual === true;
-          const late = !requested && now - job.nextAt >= PROMPT;
-          const reason = requested
-            ? job.problem
-              ? "You asked to try it again."
-              : "You asked for it."
-            : late
-              ? `It was due ${showTime(job.nextAt, timezone)} and started late.`
-              : "Its scheduled time came.";
-          const from = Number((await tx.latestEntryId(main.id)) ?? 0);
+          const from = Number((await tx.latestEntryId(chat.id)) ?? 0);
           const wait = sleep(undefined, true);
           const text = prompt(job, now, requested, late);
           // The id tells other plugins whose work this is, also once the attempt has ended or the job is gone.
           const data = { text, source: "schedule", at: Date.now(), job: job.id };
-          const id = await main.admit(tx, {
+          const id = await chat.admit(tx, {
             ...(resume
               ? { type: "continue" }
               : {
@@ -175,7 +210,7 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
                 }),
             notify: { taskId: task.id, key: wait.key },
           });
-          const record = runOf(log, job, now, { manual: requested, reason });
+          const record = runOf(log, job, now, start);
           record.attempts++;
           record.outcome = "running";
           job.sent = {
@@ -220,7 +255,10 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
       { conversationId: zorro.main.id, ownership: { kind: "conversation" }, background: true },
     );
 
-  /** Ends the current run, and arms the next one, retires the job or leaves it to the owner. */
+  /**
+   * Ends the current run, and arms the next one, retires the job or leaves it to the owner. `unable` is given when the
+   * job has nowhere to run: it is held at once, and an occurrence that could not even begin is recorded as well.
+   */
   async function conclude(
     tx: Tx,
     jobs: Jobs,
@@ -229,15 +267,17 @@ export function createDelivery(zorro: Zorro, { maxAttempts, maxFailedRuns }: Lim
     now: number,
     outcome: Outcome,
     note?: { reply?: string; error?: string },
+    unable?: Start,
   ): Promise<void> {
-    const manual = job.sent?.manual === true;
-    const run = endRun(log, job, now, outcome, note);
+    const manual = unable?.manual ?? job.sent?.manual === true;
+    const run = endRun(log, job, now, outcome, note, unable);
+    if (unable) delete job.runNow;
     if (run && isTrouble(outcome)) {
       job.failures = (job.failures ?? 0) + 1;
       job.problem = { outcome, at: now, run: run.id, ...(run.error ? { error: run.error } : {}) };
       // A reminder tried ahead of its time still comes at its time, unless that could repeat something.
       const spent = !job.cron && (job.nextAt <= now || outcome === "uncertain");
-      if (spent || job.failures >= maxFailedRuns) job.held = true;
+      if (unable || spent || job.failures >= maxFailedRuns) job.held = true;
     } else {
       delete job.failures;
       delete job.problem;

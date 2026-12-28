@@ -1,8 +1,8 @@
 /** Making a job. Zorro's tool and the owner's page share one routine, so both accept and refuse the same things. */
 import { createHash } from "node:crypto";
-import { defineDocFamily, type Tx } from "@earendil-works/pi-durable";
+import { type ConversationId, defineDocFamily, type Tx } from "@earendil-works/pi-durable";
 import type { Zorro } from "../../src/plugin.ts";
-import type { Delivery } from "./delivery.ts";
+import { type Delivery, sideChat } from "./delivery.ts";
 import { Refusal } from "./http.ts";
 import { type Change, History, type Job, logChange, MAX_JOBS, Schedule, wording } from "./state.ts";
 import { firstRun, showTime } from "./time.ts";
@@ -10,7 +10,28 @@ import { firstRun, showTime } from "./time.ts";
 /** What a job is made from, as it came in. */
 export type JobInput = { title?: unknown; task?: unknown; at?: unknown; cron?: unknown };
 export type Created = { id: string; title: string; nextAt: number };
-type Making = { by: Change["by"]; now: number; timezone: string; runNow?: boolean };
+type Making = {
+  by: Change["by"];
+  now: number;
+  timezone: string;
+  runNow?: boolean;
+  /** From `targetOf` in the same commit, and never from the input. */
+  conversationId?: ConversationId;
+};
+
+/**
+ * The side chat a job set in this conversation belongs to. Undefined means the main chat, which also takes what is set
+ * in the chat of a channel or in private work. One set in a deleted chat is refused, as nobody would expect it elsewhere.
+ */
+export async function targetOf(
+  zorro: Zorro,
+  tx: Tx,
+  id: ConversationId,
+): Promise<ConversationId | undefined> {
+  const chat = await sideChat(zorro, tx, id);
+  if (chat === "deleted") throw new Error("This side chat was deleted, so nothing was set.");
+  return chat && id;
+}
 
 /**
  * One for each request of the page that made a job, in the same commit as the job. They are kept for good, so a
@@ -66,7 +87,7 @@ export async function addJob(
   tx: Tx,
   delivery: Delivery,
   input: JobInput,
-  { by, now, timezone, runNow = false }: Making,
+  { by, now, timezone, runNow = false, conversationId }: Making,
 ): Promise<Created> {
   const planned = refusing(() => plan(input, now, timezone));
   if (runNow && planned.cron === undefined)
@@ -77,7 +98,13 @@ export async function addJob(
   let id = crypto.randomUUID().slice(0, 6);
   while (Object.hasOwn(jobs, id)) id = crypto.randomUUID().slice(0, 6);
   const timer = await delivery.create(tx, id);
-  const job: Job = { id, ...planned, timer, ...(runNow ? { runNow: now } : {}) };
+  const job: Job = {
+    id,
+    ...planned,
+    timer,
+    ...(conversationId === undefined ? {} : { conversationId }),
+    ...(runNow ? { runNow: now } : {}),
+  };
   jobs[id] = job;
   logChange(await tx.doc(History), job, now, by, "created");
   return { id, title: planned.title, nextAt: planned.nextAt };

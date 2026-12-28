@@ -237,6 +237,7 @@
     return { at: run.startedAt, node: el("li", {},
       el("div", { className: "top" }, el("span", { className: "dim", textContent: words.filter(Boolean).join(" · ") }), tag(run.outcome, OUTCOMES)),
       facts ? el("p", { className: "dim", textContent: facts }) : "",
+      run.destination ? el("p", { className: "dim" }, place(run.destination)) : "",
       places.length ? el("p", {}, "It asked for something that had not finished when it answered. ",
         ...places.flatMap((href, index) => [index ? " · " : "", el("a", { href, textContent: REQUESTED[href] })])) : "",
       run.reply ? el("p", { className: "pre", textContent: run.reply }) : "",
@@ -246,19 +247,23 @@
     textContent: when(entry.at) + " · " + entry.what + " by " + (entry.by === "owner" ? "you" : "Zorro") }) });
 
   function card(task) {
-    const { id, title, state } = task;
+    // Only a task that was made in a side chat has a destination. Without that chat it has nowhere to run.
+    const { id, title, state, destination } = task;
+    const stranded = destination?.chat === "unavailable";
     const post = (action, done) => () => act("/tasks/" + action, { id }, done);
     const troubled = Object.hasOwn(TROUBLE, state);
-    const next = state === "running" ? (task.nextAt ? "Next run: " + when(task.nextAt) : "")
+    const next = stranded ? "" : state === "running" ? (task.nextAt ? "Next run: " + when(task.nextAt) : "")
       : state === "retrying" ? (task.retryAt ? "Next try: " + when(task.retryAt) : "Trying again") + ". " + task.attempts + " of " + task.maxAttempts + " attempts used."
       : task.held && !task.paused ? "It does not run by itself until you retry" + (task.cron ? " or resume it." : " it.")
-      : state === "waiting" ? "Starts when the chat is free"
+      : state === "waiting" ? "Starts when " + (destination ? "its side chat" : "the chat") + " is free"
       : state === "paused" ? "Paused. " + (task.nextAt > data.now ? "Next run if resumed: " + when(task.nextAt) : "It was due " + when(task.nextAt) + ". Resuming runs it now.")
       : "Next run: " + when(task.nextAt);
     const lines = [...task.runs.map(runLine), ...task.changes.map(changeLine)].sort((a, b) => b.at - a.at).map((line) => line.node);
     return el("li", { className: "card" },
       el("div", { className: "top" }, el("h3", { textContent: title }), tag(state, STATES)),
       el("p", { className: "dim", textContent: task.cron ? describe(task.cron) : "Once" }),
+      stranded ? el("p", { className: "bad", textContent: "The side chat it belongs to is no longer available. It does not move to another chat. Delete it, or make a new task." })
+        : destination ? el("p", { className: "dim" }, "Answers in a side chat. ", place(destination)) : "",
       next ? el("p", { textContent: next }) : "",
       task.overdue ? el("p", { className: "bad", textContent: "Overdue since " + when(task.dueAt) + "." }) : "",
       task.missed ? el("p", { className: "dim", textContent: (task.missed >= 1000 ? "At least " : "") + times(task.missed, "scheduled time", "scheduled times") + " passed without a run of " + (task.missed === 1 ? "its" : "their") + " own." }) : "",
@@ -269,9 +274,10 @@
       fold(id + ":history", "History", lines.length ? el("ul", { className: "lines" }, ...lines) : el("p", { className: "dim", textContent: "It has not run yet." })),
       el("div", { className: "row", role: "group", ariaLabel: "Actions for " + title },
         state === "running" ? button(id + ":stop", "Stop", post("stop", "Stopped."), "warn")
-          : button(id + ":run", troubled || state === "retrying" ? "Retry now" : "Run now", post("run", "Started “" + title + "”. The answer appears in the chat."), "main"),
+          : stranded ? "" : button(id + ":run", troubled || state === "retrying" ? "Retry now" : "Run now",
+            post("run", "Started “" + title + "”. The answer appears in " + (destination ? "its side chat." : "the chat.")), "main"),
         state === "running" ? "" : button(id + ":edit", "Edit", () => edit(task)),
-        task.paused || (task.held && task.cron) ? button(id + ":pause", "Resume", post("resume", "Resumed."))
+        task.paused || (task.held && task.cron) ? (stranded ? "" : button(id + ":pause", "Resume", post("resume", "Resumed.")))
           : task.held ? "" : button(id + ":pause", "Pause", post("pause", "Paused.")),
         button(id + ":scopes", "App permissions", () => openScopes(id)),
         button(id + ":delete", "Delete", () => remove(task), "warn")));
@@ -279,7 +285,8 @@
 
   /** Where something happened: a link to a chat the owner can open, or words for private work and deleted chats. */
   const place = ({ chat, href }) => chat === "main" ? el("a", { href: "/", textContent: "Open chat" })
-    : chat === "thread" ? el("a", { href, textContent: "Open side chat" }) : "Private background work";
+    : chat === "thread" ? el("a", { href, textContent: "Open side chat" })
+    : chat === "unavailable" ? "Side chat no longer available" : "Private background work";
 
   function draw() {
     const { now, ...rest } = data;

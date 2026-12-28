@@ -8,7 +8,7 @@ import { defineDoc, defineTool, section, type ToolExecutionApi } from "@earendil
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { readJson, sendJson as response } from "../../src/http.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
-import { deliveryChat, ownerChat } from "../chat/owner.ts";
+import { deliveryChat, hasChat, ownerChat } from "../chat/owner.ts";
 import { addPendingApprovals, createWorker } from "./approvals.ts";
 import { type ActionAdapter, type ActionOutcome, localActions } from "./local.ts";
 import { excerpt, originOf } from "./origin.ts";
@@ -224,12 +224,13 @@ export function createActionsPlugin(adapter: ActionAdapter, clock: () => number 
         const queue = await tx.doc(Queue);
         const record = queue.actions.find((action) => action.id === id);
         if (record?.status !== "running") return;
+        // Attended work comes from the owner's chats only: one that is gone by now was deleted, and main takes over.
+        // Other work gets no message without its chat: it was deleted, or the work is a specialist's or in the background.
+        const reachable =
+          record.origin?.attended || (chat !== undefined && (await hasChat(tx, zorro.main.id, chat.id)));
         Object.assign(record, outcome);
         move(record, outcome.status, outcomes[outcome.status], clock());
-        if (shutdown.signal.aborted || record.approvedBy !== "owner") return;
-        // Attended work comes from the owner's chats only: one that is gone by now was deleted, and main takes over.
-        // Other work without a chat belongs to a job or a specialist, which gets no message.
-        if (!chat && !record.origin?.attended) return;
+        if (shutdown.signal.aborted || record.approvedBy !== "owner" || !reachable) return;
         try {
           const target = await deliveryChat(zorro, tx, chat);
           await target.admit(tx, followUp(record, outcome.status));
