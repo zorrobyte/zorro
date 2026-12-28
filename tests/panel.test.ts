@@ -598,6 +598,118 @@ test("more activity is asked for in pages", async () => {
   assert.deepEqual(asked, ["/tasks/activity?limit=50", "/tasks/activity?limit=100"]);
 });
 
+const TRACE = "/activity/data?source=alerts,connections,workspace";
+/** A record as plugins/activity gives it. */
+const record = (key: string, at: number, more: object = {}) => ({
+  key,
+  kind: "approval",
+  source: key.split(":")[0],
+  at,
+  title: `Record ${key}`,
+  status: "approved",
+  state: "done",
+  summary: "You approved it.",
+  origin: { by: "unknown", text: "What led to it was not recorded" },
+  evidence: [],
+  links: [],
+  ...more,
+});
+const source = (id: string, name: string, state = "on") => ({ id, name, keeps: "", state });
+
+test("activity adds the records of apps, commands and alerts, which lead to each other", async () => {
+  const app = load({
+    "/tasks/activity": {
+      items: [
+        item("a", noon),
+        { ...item("", run.startedAt), id: "run:r1", what: "Ran a scheduled task", detail: run.title },
+      ],
+      more: false,
+    },
+    "/activity/data": {
+      items: [
+        record("connections:c1:approval", noon - 1_000, {
+          title: "<b>Find</b> mail in gmail",
+          evidence: [
+            { type: "fact", label: "App", text: "gmail" },
+            { type: "count", label: "Attempts", count: 2 },
+            { type: "time", label: "Requested", at: noon },
+          ],
+          links: [
+            { type: "page", label: "Open in Connections", href: "/connections#request-c1" },
+            { type: "page", label: "Elsewhere", href: "https://evil.example/" },
+            { type: "entry", label: "What came of it", key: "connections:c1:result" },
+            { type: "entry", label: "The run that asked", key: "jobs:run:r1" },
+            { type: "entry", label: "Not listed", key: "connections:gone:result" },
+          ],
+        }),
+        record("connections:c1:result", noon - 900, { status: "failed", summary: "It failed." }),
+      ],
+      total: 2,
+      sources: [
+        source("connections", "Connected apps"),
+        source("workspace", "Workspace commands", "error"),
+        source("computer", "Zorro’s browser", "error"),
+      ],
+    },
+  });
+  await app.open("activity");
+  assert.ok(app.requests.some(({ path }) => path === `${TRACE}&limit=50`));
+  assert.ok(app.text().includes("<b>Find</b> mail in gmail"), "a title is text");
+  assert.match(app.text(), /Could not load: Workspace commands\./);
+  assert.deepEqual(app.links(), ["/activity"]);
+
+  await app.press("trace:connections:c1:approval");
+  assert.match(app.text(), /You approved it\.[\s\S]*App gmail Attempts 2 Requested/);
+  assert.deepEqual(app.links(), ["/connections#request-c1"]);
+  assert.doesNotMatch(app.text(), /Not listed/);
+  await app.press("What came of it →");
+  assert.match(app.text(), /It failed\./);
+  assert.equal(app.page.activeElement.dataset.key, "run:back");
+  await app.press("run:back");
+  await app.press("trace:connections:c1:approval");
+  await app.press("The run that asked →");
+  assert.match(app.text(), /Morning brief/);
+  assert.ok(app.requests.every(({ method }) => method === "GET"));
+});
+
+test("records are read page by page, as far as the list goes", async () => {
+  const records = (from: number, count: number) =>
+    Array.from({ length: count }, (_, index) => record(`alerts:${from + index}`, noon - from - index));
+  const sources = [source("alerts", "Phone alerts")];
+  const app = load({
+    [`${TRACE}&limit=50`]: { items: records(0, 50), sources, next: "1~a" },
+    [`${TRACE}&limit=100`]: { items: records(0, 100), sources, next: "2~b c" },
+    [`${TRACE}&limit=50&cursor=2~b%20c`]: { items: records(100, 5), sources },
+  });
+  await app.open("activity");
+  await app.press("Show more");
+  await app.press("Show more");
+  const asked = app.requests.map(({ path }) => path).filter((path) => path.startsWith("/activity/data"));
+  assert.deepEqual(asked, [
+    `${TRACE}&limit=50`,
+    `${TRACE}&limit=100`,
+    `${TRACE}&limit=100`,
+    `${TRACE}&limit=50&cursor=2~b%20c`,
+  ]);
+  assert.match(app.text(), /Record alerts:104/);
+  assert.doesNotMatch(app.text(), /Show more/);
+});
+
+test("the schedule leads to the app permissions of tasks when apps can be connected", async () => {
+  const schedule = { "/tasks/data": { tasks: [task("one")], timezone: "UTC" } };
+  const without = load(schedule);
+  await without.open("schedule");
+  assert.deepEqual(without.links(), ["/tasks"]);
+  const app = load({ ...schedule, "/connections/policy": { toolkits: [], changes: [] } });
+  await app.open("schedule");
+  assert.deepEqual(app.links(), ["/tasks", "/tasks", "/connections"]);
+  assert.match(app.text(), /App permissions/);
+  // A task's own rules are compared with the accounts at Composio, so only their page asks for them.
+  assert.ok(
+    app.requests.every(({ path, method }) => method === "GET" && !path.startsWith("/connections/scopes")),
+  );
+});
+
 test("the schedule separates upcoming from paused, soonest first, with past runs", async () => {
   const app = load({
     "/tasks/data": {
@@ -802,8 +914,16 @@ test("the panel only reads, from addresses that a plugin serves", async () => {
     [],
   );
   assert.doesNotMatch(script, /innerHTML|outerHTML|insertAdjacentHTML/);
-  // Everything it asks goes through the fetch that these tests watch. The tests below say when that may be a POST.
+  // Everything it asks goes through the fetch that these tests watch. The tests below, and those in
+  // profile-panel.test.ts, say when that may be a POST. These are the only places it can go to.
   assert.doesNotMatch(script, /sendBeacon|XMLHttpRequest|WebSocket/);
+  assert.equal(script.match(/method:/g)?.length, 1);
+  assert.deepEqual(
+    Array.from(script.matchAll(/\bapi\((["`])([^"`]+)\1, /g), ([, , path]) => path),
+    ["/identity/pages", "/mail/review", "/mail/submit"],
+  );
+  // The memory files have their editor at /knowledge, and only there.
+  assert.ok(app.requests.every(({ path }) => path !== "/memory/pages"));
 
   const folder = join(ROOT, "plugins");
   const sources = readdirSync(folder, { recursive: true, encoding: "utf8" })

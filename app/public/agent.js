@@ -2,9 +2,9 @@
  * Zorro's side panel: what it did, what is scheduled, what was approved, who it is, and the inbox.
  *
  * `window.zorroPanel(tab)` opens it at "activity", "schedule", "approvals", "identity" or "inbox"; without a tab it opens
- * where it was left. The panel reads, with one exception: the inbox can check a draft and ask for it to be sent, each
- * only when the owner presses a button. Decisions, approvals included, happen on their own pages or in the chat. All
- * text from the server is shown as text, never as markup.
+ * where it was left. The panel reads, with two exceptions, each only when the owner presses a button: the inbox can check
+ * a draft and ask for it to be sent, and IDENTITY.md and SOUL.md can be saved. Decisions, approvals included, happen on
+ * their own pages or in the chat. All text from the server is shown as text, never as markup.
  */
 (() => {
   "use strict";
@@ -17,7 +17,8 @@
     retrying: "Retrying", unfinished: "No result", proposed: "Awaiting review", pending: "Awaiting review",
     approved: "Approved", uncertain: "Unconfirmed", denied: "Declined", expired: "Expired", blocked: "Refused by your rules",
     waiting: "Waiting", scheduled: "Scheduled", paused: "Paused",
-    draft: "Draft", accepted: "Approved", sent: "Sent", withdrawn: "Withdrawn", unknown: "Not known",
+    draft: "Draft", accepted: "Approved", sent: "Sent", withdrawn: "Withdrawn", unknown: "Not known", unsaved: "Unsaved",
+    revoked: "Withdrawn", sending: "Sending", interrupted: "Interrupted",
   };
   const FIELDS = { to: "To", subject: "Subject", body: "Message", calendar: "Calendar", list: "List", title: "Title",
     start: "Starts", end: "Ends", due: "Due", notes: "Notes", url: "Address", app: "App" };
@@ -69,7 +70,8 @@
   }
 
   const problem = (message, status) => Object.assign(new Error(message), { status });
-  /** With a `body` it is a POST, which only the inbox uses. */
+  const UNREADABLE = "Zorro sent an answer that could not be read. Try again.";
+  /** With a `body` it is a POST, which only the inbox and the identity pages use. */
   async function api(path, body) {
     let response;
     try {
@@ -84,7 +86,7 @@
     if (response.status === 401) throw problem("You are signed out. Reload the page to sign in again.", 401);
     if (response.status === 404) throw problem("This part of Zorro is turned off.", 404);
     const reason = typeof answer?.error === "string" ? answer.error.slice(0, 300) : "";
-    throw problem(reason || "Zorro sent an answer that could not be read. Try again.", response.status);
+    throw problem(reason || UNREADABLE, response.status);
   }
   /** Undefined when the plugin behind the path is off. */
   const optional = (path) => api(path).catch((error) => {
@@ -114,6 +116,12 @@
         self.loading = false;
         changed();
       },
+      /** Takes what a save answered with. An answer to an earlier load is older, so it no longer counts. */
+      put(data) {
+        latest++;
+        Object.assign(self, { data, error: undefined, loading: false });
+        changed();
+      },
     };
     return self;
   }
@@ -141,6 +149,14 @@
         return true;
       } catch {
         return false;
+      }
+    },
+    /** A list kept in this browser tab. It may come from an older version, so anything odd is left out. */
+    list(key, fits) {
+      try {
+        return JSON.parse(session.read(key) ?? "[]").filter(fits);
+      } catch {
+        return [];
       }
     },
   };
@@ -209,6 +225,19 @@
     };
   }
 
+  /** A record of the activity plugin: its own words for what is known, and links to where the rest is. */
+  const tracedRun = ({ key, at, title, status, summary, origin, evidence, links }, zone) => ({
+    key: `trace:${key}`, at, status, title, about: origin.text, note: summary,
+    steps: [{
+      id: "record", title: "What was recorded", at, status,
+      fields: evidence.map((item) => [item.label, item.type === "time" ? when(item.at, zone) : item.type === "count" ? item.count : item.text]),
+      links: links.filter(({ type }) => type === "page").map(({ href, label }) => [href, label]),
+      // A run of a task is listed here under its own id.
+      jumps: links.filter(({ type }) => type === "entry")
+        .map(({ key: to, label }) => [to.startsWith("jobs:run:") ? to.slice(5) : `trace:${to}`, label]),
+    }],
+  });
+
   /** The chat also records that it handed work over. The fuller record of that work replaces that line. */
   function withoutHandovers(items, jobs, label) {
     const left = new Set(items);
@@ -258,7 +287,8 @@
         ], () => go(name, { step: step.id }), { className: "agent-row", "aria-current": step === chosen ? "step" : undefined })))),
       el("section", { className: "agent-card", "aria-label": "Step details", "aria-live": "polite" },
         el("h4", {}, chosen.title), text.length ? text : dim("Nothing more was recorded for this step."),
-        (chosen.links ?? []).map(([href, title]) => link(href, title))),
+        (chosen.links ?? []).map(([href, title]) => link(href, title)),
+        (chosen.jumps ?? []).map(([key, title]) => button(`jump:${key}`, `${title} →`, () => go(name, { run: key, step: undefined }, "run:back", 0)))),
     ];
   }
   /** The open run, or undefined once it is no longer listed. */
@@ -281,19 +311,39 @@
 
   // Activity
 
+  /** What only the activity plugin brings together. Its other sources are read directly, because they say more. */
+  const TRACED = ["alerts", "connections", "workspace"];
+  const TRACE_PAGE = 100;
+  async function loadTrace(limit) {
+    const items = [];
+    let answer, cursor = "";
+    do {
+      const size = Math.min(TRACE_PAGE, limit - items.length);
+      answer = await optional(`/activity/data?source=${TRACED.join(",")}&limit=${size}${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
+      if (!answer) return undefined;
+      items.push(...answer.items);
+      cursor = answer.next ?? "";
+    } while (cursor && items.length < limit);
+    const failed = answer.sources.filter(({ id, state }) => state === "error" && TRACED.includes(id)).map(({ name }) => name);
+    return { items, failed, more: cursor !== "" };
+  }
+
   async function loadActivity(view) {
-    const names = { chat: "chat activity", tasks: "scheduled tasks", computer: "browser work", jobs: "specialists", actions: "approvals" };
-    const paths = { chat: `/tasks/activity?limit=${view.limit}`, tasks: "/tasks/data", computer: "/computer/state", jobs: "/specialists", actions: "/actions" };
+    const names = { chat: "chat activity", tasks: "scheduled tasks", computer: "browser work", jobs: "specialists", actions: "approvals",
+      trace: "apps, commands and alerts" };
+    const loads = { chat: () => optional(`/tasks/activity?limit=${view.limit}`), tasks: () => optional("/tasks/data"),
+      computer: () => optional("/computer/state"), jobs: () => optional("/specialists"), actions: () => optional("/actions"),
+      trace: () => loadTrace(view.limit) };
     const got = {}, errors = {};
-    await Promise.all(Object.entries(paths).map(async ([name, path]) => {
+    await Promise.all(Object.entries(loads).map(async ([name, load]) => {
       try {
-        got[name] = await optional(path);
+        got[name] = await load();
       } catch (error) {
         errors[name] = error;
       }
     }));
-    if (!got.chat && !got.computer && !got.jobs)
-      throw errors.chat ?? errors.computer ?? errors.jobs ?? problem("Activity is turned off.", 404);
+    if (!got.chat && !got.computer && !got.jobs && !got.trace)
+      throw errors.chat ?? errors.computer ?? errors.jobs ?? errors.trace ?? problem("Activity is turned off.", 404);
     const browser = got.computer?.tasks ?? [], jobs = got.jobs?.items ?? [];
     const actions = new Map((got.actions?.actions ?? []).map((action) => [action.id, action]));
     const runs = new Map((got.tasks?.tasks ?? []).flatMap((task) => task.runs ?? []).map((run) => [run.id, run]));
@@ -309,8 +359,12 @@
       }),
       ...browser.map((task) => computerRun(task, got.computer.log ?? [])),
       ...jobs.map(specialistRun),
+      ...(got.trace?.items ?? []).map((entry) => tracedRun(entry, got.tasks?.timezone)),
     ].sort((a, b) => b.at - a.at);
-    return { entries, zone: got.tasks?.timezone, more: got.chat?.more === true, missing: Object.keys(errors).map((name) => names[name]) };
+    const listed = new Set(entries.map(({ key }) => key));
+    for (const step of entries.flatMap(({ steps }) => steps)) step.jumps = step.jumps?.filter(([key]) => listed.has(key));
+    return { entries, zone: got.tasks?.timezone, traced: !!got.trace, more: got.chat?.more === true || got.trace?.more === true,
+      missing: [...Object.keys(errors).map((name) => names[name]), ...(got.trace?.failed ?? [])] };
   }
   define("activity", "Activity", loadActivity, (view) => {
     const { data } = view.source;
@@ -332,15 +386,18 @@
         view.limit = Math.min(ACTIVITY_MOST, view.limit + ACTIVITY_PAGE);
         void view.source.run();
       }, { disabled: view.source.loading }),
+      data.traced && dim(link("/activity", "Filter all records →")),
     ];
   }, { limit: ACTIVITY_PAGE });
 
   // Schedule
 
   async function loadSchedule() {
-    const [data, chat] = await Promise.all([api("/tasks/data"), api("/tasks/activity?limit=200").catch(() => undefined)]);
+    // The policy says whether apps can be connected. Unlike a task's own rules, it is read without asking Composio.
+    const [data, chat, policy] = await Promise.all([api("/tasks/data"),
+      ...["/tasks/activity?limit=200", "/connections/policy"].map((path) => api(path).catch(() => undefined))]);
     const tasks = data.tasks ?? [];
-    return { tasks, zone: data.timezone, entries: tasks.flatMap((task) => (task.runs ?? []).map((run) => scheduledRun(run, chat?.items))) };
+    return { tasks, apps: !!policy, zone: data.timezone, entries: tasks.flatMap((task) => (task.runs ?? []).map((run) => scheduledRun(run, chat?.items))) };
   }
   function taskCard(task, { entries, zone }) {
     const next = task.state === "retrying" && task.retryAt ? `Next try ${when(task.retryAt, zone)}`
@@ -371,6 +428,8 @@
       part("Upcoming", data.tasks.filter((task) => !task.paused), "Nothing is scheduled. Ask Zorro in the chat to remind you of something."),
       part("Paused", data.tasks.filter((task) => task.paused), "Nothing is paused."),
       dim(data.zone ? `Times are ${data.zone}. ` : "", link("/tasks", "Edit, pause or run tasks →")),
+      data.apps && dim("What a task may do in connected apps is set under App permissions at each task. ",
+        link("/tasks", "Set app permissions →"), " ", link("/connections", "See the rules of all tasks →")),
     ];
   });
 
@@ -439,6 +498,200 @@
     ];
   });
 
+  // Markdown for reading. It becomes elements, never markup, and only addresses on this server become links.
+
+  const SPAN = /`([^`]+)`|\*\*([^*]+)\*\*|(?<![\w*])\*([^*\s](?:[^*]*[^*\s])?)\*(?![\w*])|\[([^\]]+)\]\((\/(?![/\\])[^\s()]*)\)/g;
+  function inline(text) {
+    const parts = [];
+    let from = 0;
+    for (const { 0: all, 1: code, 2: strong, 3: em, 4: label, 5: href, index } of text.matchAll(SPAN)) {
+      parts.push(text.slice(from, index), code ? el("code", {}, code) : strong ? el("strong", {}, strong) : em ? el("em", {}, em) : link(href, label));
+      from = index + all.length;
+    }
+    return [...parts, text.slice(from)];
+  }
+  const FENCE = /^ {0,3}(?:```|~~~)/, HEADING = /^ {0,3}(#{1,6}) +(.+)$/, RULE = /^ *([-*_])(?: *\1){2,} *$/;
+  const BULLET = /^\s*[-*+] +(.*)$/, NUMBER = /^\s*\d+[.)] +(.*)$/, QUOTE = /^ {0,3}> ?(.*)$/;
+  const opens = (line) => [FENCE, HEADING, RULE, BULLET, NUMBER, QUOTE].some((pattern) => pattern.test(line));
+  function markdown(source) {
+    const lines = source.split("\n"), blocks = [];
+    let at = 0;
+    const take = (fits) => {
+      const from = at;
+      while (at < lines.length && fits(lines[at])) at++;
+      return lines.slice(from, at);
+    };
+    const items = (pattern) => take((line) => pattern.test(line) && !RULE.test(line)).map((line) => pattern.exec(line)[1]);
+    while (at < lines.length) {
+      const line = lines[at];
+      if (!line.trim()) at++;
+      else if (FENCE.test(line)) {
+        at++;
+        blocks.push(el("pre", {}, take((next) => !FENCE.test(next)).join("\n")));
+        at++;
+      } else if (HEADING.test(line)) {
+        const [, marks, words] = HEADING.exec(line);
+        at++;
+        blocks.push(el(marks.length < 3 ? "h5" : "h6", {}, inline(words)));
+      } else if (RULE.test(line)) {
+        at++;
+        blocks.push(el("hr"));
+      } else if (BULLET.test(line)) blocks.push(el("ul", {}, items(BULLET).map((item) => el("li", {}, inline(item)))));
+      else if (NUMBER.test(line)) blocks.push(el("ol", { start: parseInt(line, 10) }, items(NUMBER).map((item) => el("li", {}, inline(item)))));
+      else if (QUOTE.test(line)) blocks.push(el("blockquote", {}, inline(items(QUOTE).join("\n"))));
+      else {
+        at++;
+        blocks.push(el("p", { className: "agent-pre" }, inline([line, ...take((next) => next.trim() && !opens(next))].join("\n"))));
+      }
+    }
+    return blocks;
+  }
+
+  // IDENTITY.md and SOUL.md. Unsaved text stays in this browser tab until it is saved or discarded.
+
+  const IDENTITY = "IDENTITY.md";
+  const PAGES = {
+    [IDENTITY]: { label: "Identity", about: "Its name, on the line “Name: …”, and how it describes itself." },
+    "SOUL.md": { label: "Persona", about: "How it talks and behaves, in every chat." },
+  };
+  const PAGE_DRAFTS = "zorro:identity-drafts";
+  const NAME = /^Name:(.*)$/im; // as in plugins/preferences/identity.ts
+  /** With the line ends a text field uses, so that they do not count as a change. */
+  const plain = (text) => text.replace(/\r\n?/g, "\n");
+  /** By file: the text, and the digest of the version it was made from. */
+  const pageDrafts = new Map(session.list(PAGE_DRAFTS, (draft) => Object.hasOwn(PAGES, draft?.file ?? "")
+    && typeof draft.digest === "string" && typeof draft.text === "string").map((draft) => [draft.file, draft]));
+  const pageEditors = new Map();
+  /** What came of the last save, by file. */
+  const pageNotes = new Map();
+  /** Files that are being saved. */
+  const saving = new Set();
+
+  const pages = resource(async () => pagesIn(await api("/identity/pages")), () => {
+    // Text that is on the server already is not a draft, also when the answer to its save was lost.
+    for (const page of pages.data ?? []) if (pageDrafts.get(page.file)?.text === plain(page.text)) dropPageDraft(page.file);
+    paint("identity");
+    drawMenu();
+  });
+  function pagesIn({ pages: found }) {
+    if (!Array.isArray(found)) throw problem(UNREADABLE);
+    return found.filter((page) => Object.hasOwn(PAGES, page?.file ?? "") && typeof page.text === "string" && typeof page.digest === "string");
+  }
+  const pageOf = (file) => pages.data?.find((page) => page.file === file);
+  const textOf = (page) => pageDrafts.get(page.file)?.text ?? plain(page.text);
+  function keepPageDrafts() {
+    pages.unkept = !session.write(PAGE_DRAFTS, JSON.stringify([...pageDrafts.values()]));
+  }
+  function dropPageDraft(file) {
+    pageDrafts.delete(file);
+    pageNotes.delete(file);
+    if (views.identity.discarding === file) views.identity.discarding = "";
+    keepPageDrafts();
+  }
+  function draftPage(page, text) {
+    if (text === plain(page.text)) return dropPageDraft(page.file);
+    pageNotes.delete(page.file);
+    pageDrafts.set(page.file, { file: page.file, digest: pageDrafts.get(page.file)?.digest ?? page.digest, text });
+    keepPageDrafts();
+  }
+
+  /** `digest` names the version that the owner saw and that is replaced. The server refuses when there is a newer one. */
+  async function savePage(file, digest) {
+    const text = pageDrafts.get(file)?.text;
+    if (text === undefined || saving.has(file)) return;
+    saving.add(file);
+    pageNotes.delete(file);
+    // The text field keeps the focus, because the button that was pressed is turned off.
+    go("identity", {}, `page:${file}:text`);
+    let failure;
+    try {
+      const saved = pagesIn(await api("/identity/pages", { file, digest, text }));
+      dropPageDraft(file);
+      pages.put(saved);
+    } catch (error) {
+      failure = error;
+      // It can have arrived when its answer did not, and after a refusal there can be a newer version.
+      await pages.run();
+    }
+    saving.delete(file);
+    const kept = pageDrafts.has(file);
+    // Saved, but not in use yet: the server says so with a 500.
+    pageNotes.set(file, kept ? { bad: true, text: `${failure.message} Your text is still here.` }
+      : { bad: failure?.status === 500, text: failure?.status === 500 ? failure.message : "Saved." });
+    paint("identity");
+    drawMenu();
+    if (!kept) void views.identity.source.run();
+  }
+
+  /** Made once for each page, so that drawing the view again does not disturb what is being typed. */
+  function pageEditor(file) {
+    let made = pageEditors.get(file);
+    if (!made) {
+      const key = (part) => `page:${file}:${part}`;
+      const field = el("textarea", { key: key("text"), scroll: key("text"), className: "agent-source", rows: 14, spellcheck: false, "aria-label": file });
+      const save = button(key("save"), "Save", () => void savePage(file, pageDrafts.get(file)?.digest), { className: "main" });
+      const undo = button(key("undo"), "Discard changes", () => go("identity", { discarding: file }, key("keep")));
+      const mark = tag("unsaved"), note = el("p", { role: "status" });
+      const sync = () => {
+        const waits = saving.has(file), said = pageNotes.get(file);
+        field.readOnly = waits;
+        save.disabled = undo.disabled = waits || !pageDrafts.has(file);
+        mark.hidden = !pageDrafts.has(file);
+        note.className = said?.bad ? "agent-note" : "agent-dim";
+        note.textContent = waits ? "Saving…" : said?.text ?? "";
+        note.hidden = !note.textContent;
+      };
+      field.oninput = () => {
+        const had = pageDrafts.has(file);
+        draftPage(pageOf(file), field.value);
+        // Back at the saved text there is nothing left to ask. Otherwise the field is left alone while it is typed in.
+        if (had && !pageDrafts.has(file)) paint("identity");
+        else sync();
+      };
+      made = { field, save, undo, mark, note, sync };
+      pageEditors.set(file, made);
+    }
+    return made;
+  }
+  function pageCard(page, view) {
+    const { file } = page, { label, about } = PAGES[file];
+    const { field, save, undo, mark, note, sync } = pageEditor(file);
+    const draft = pageDrafts.get(file), text = textOf(page), source = view.sources.has(file);
+    const key = (part) => `page:${file}:${part}`;
+    const actions = (...buttons) => el("div", { className: "agent-actions" }, buttons);
+    const choice = (part, title, on) => button(key(part), title, () => {
+      if (part === "source") view.sources.add(file);
+      else view.sources.delete(file);
+      go("identity", {}, key(part));
+    }, { "aria-pressed": on });
+    sync();
+    // Setting it moves the cursor, so only when it differs.
+    if (field.value !== text) field.value = text;
+    const clash = !!draft && draft.digest !== page.digest;
+    return el("section", { className: "agent-card", "aria-label": file },
+      el("div", { className: "agent-top" }, el("h4", {}, `${label} · ${file}`), mark),
+      dim(about),
+      el("div", { className: "agent-actions", role: "group", "aria-label": `Show ${file} as` }, choice("read", "Reader", !source), choice("source", "Source", source)),
+      source ? field : text.trim() ? el("div", { className: "agent-md" }, markdown(text)) : dim("This page is empty."),
+      !source && draft && dim("This is your unsaved text. Save or discard it under Source."),
+      source && clash && [
+        el("p", { className: "agent-note", role: "alert" }, "This page has changed since you began. Your text above is not saved. The new version is:"),
+        pre(page.text) ?? dim("Nothing: the page is empty now."),
+      ],
+      source && (view.discarding === file ? [
+        el("p", {}, "Discard your unsaved text? It cannot be brought back."),
+        actions(button(key("keep"), "Keep it", () => go("identity", { discarding: "" }, key("text"))),
+          button(key("gone"), "Discard text", () => {
+            dropPageDraft(file);
+            go("identity", { discarding: "" }, key("text"));
+          }, { disabled: saving.has(file) })),
+      ] : clash ? actions(
+        button(key("replace"), "Replace it with mine", () => void savePage(file, page.digest), { disabled: saving.has(file) }),
+        button(key("take"), "Use the new version", () => go("identity", { discarding: file }, key("keep")), { disabled: saving.has(file) }),
+      ) : actions(save, undo)),
+      note);
+  }
+
   // Identity and memory
 
   const memory = resource(async () => {
@@ -479,9 +732,16 @@
       status(view.source, "identity", "Preferences are turned off."),
       data && [
         el("h3", {}, data.name),
-        (data.warnings ?? []).map((warning) => el("p", { className: "agent-note" }, warning)),
+        // Pages that cannot be read say so themselves, below.
+        (data.warnings ?? []).filter((warning) => warning !== pages.error?.message).map((warning) => el("p", { className: "agent-note" }, warning)),
         facts([["Model", data.model], ["Thinking", data.thinking]]),
-        fold("identity", "persona", "Persona", data.persona ? pre(data.persona) : dim("No persona is set.")),
+      ],
+      pages.error?.status !== 404 && status(pages, "pages"),
+      pages.unkept && pageDrafts.size > 0 && dim("This browser does not keep unsaved text. It is lost when you leave this page."),
+      pages.data?.map((page) => pageCard(page, view)),
+      data && [
+        // Without the pages, at least what is in use.
+        !pages.data && pages.error && fold("identity", "persona", "Persona", data.persona ? pre(data.persona) : dim("No persona is set.")),
         dim(link("/preferences", "Change name, persona or model →")),
       ],
       el("h3", {}, "Memory"),
@@ -495,16 +755,17 @@
         dim(link("/knowledge", "Change facts, edit memory files or pause learning →")),
       ],
     ];
-  }, { also: {
+  }, { sources: new Set(), also: {
     get loading() {
-      return memory.loading || learning.loading;
+      return pages.loading || memory.loading || learning.loading;
     },
     run() {
+      void pages.run();
       void learning.run();
       void memory.run();
     },
   } });
-  // The persona is what this tab is about, so it starts open.
+  // The persona is what this tab is about, so where it is folded it starts open.
   views.identity.unfolded.add("persona");
 
   // Inbox
@@ -565,15 +826,10 @@
   const known = (state) => (Object.hasOwn(SUBMITTED, state ?? "") ? state : "uncertain");
   const stateOf = (draft) => SUBMITTED[known(draft.status)];
 
-  /** By message id. What was kept may come from an older version, so anything odd is left out. */
-  const mailDrafts = new Map((() => {
-    try {
-      return JSON.parse(session.read(MAIL_DRAFTS) ?? "[]").filter((draft) => ["reply", "forward"].includes(draft?.kind)
-        && ["key", "messageId", "account", "about", ...Object.keys(MAIL_FIELDS)].every((name) => typeof draft[name] === "string"));
-    } catch {
-      return [];
-    }
-  })().map((draft) => [draft.messageId, draft]));
+  /** By message id. */
+  const mailDrafts = new Map(session.list(MAIL_DRAFTS, (draft) => ["reply", "forward"].includes(draft?.kind)
+    && ["key", "messageId", "account", "about", ...Object.keys(MAIL_FIELDS)].every((name) => typeof draft[name] === "string"))
+    .map((draft) => [draft.messageId, draft]));
   const editors = new Map();
   /** Keys of the drafts that wait for an answer. */
   const busy = new Set();
@@ -611,7 +867,7 @@
     paint("inbox");
     try {
       const { draft: checked } = await api("/mail/review", contents(draft));
-      if (checked?.key !== draft.key) throw problem("Zorro sent an answer that could not be read. Try again.");
+      if (checked?.key !== draft.key) throw problem(UNREADABLE);
       views.inbox.reviewed = checked;
     } catch (error) {
       draft.error = error.message;
@@ -803,9 +1059,55 @@
 
   const refresh = button("refresh", "↻", () => read(current), { className: "agent-icon", "aria-label": "Refresh", title: "Refresh" });
   const closing = button("close", "✕", () => close(), { className: "agent-icon", "aria-label": "Close panel", title: "Close" });
+
+  // The menu behind the avatar. A name typed here becomes unsaved text in IDENTITY.md, which is saved there or not at all.
+  const me = button("me", el("img", { src: "/mark.svg", alt: "" }), () => showMenu(menu.hidden),
+    { id: "agent-me", className: "agent-icon", "aria-label": "Name and voice", "aria-controls": "agent-menu", "aria-expanded": false });
+  const nameField = el("input", { type: "text", key: "name", autocomplete: "off", maxLength: 40, required: true });
+  const nameFields = el("fieldset", {}, el("label", {}, "Assistant’s name", nameField),
+    el("div", { className: "agent-actions" }, el("button", { type: "submit", key: "name:review" }, `Review in ${IDENTITY}`)),
+    dim(`Nothing changes until you save ${IDENTITY}.`));
+  const naming = el("form", { id: "agent-naming", className: "agent-compose" }, nameFields);
+  const menuNote = el("div", {});
+  const voice = button("voice", "Voice preferences", () => window.zorroSettings("voice"), { id: "agent-voice" });
+  const menu = el("section", { id: "agent-menu", className: "agent-menu", hidden: true, "aria-label": "Name and voice" }, menuNote, naming, voice);
+  /** A name that was typed and not reviewed yet stays, whatever is loaded meanwhile. */
+  let nameTyped = false;
+  nameField.oninput = () => {
+    nameTyped = true;
+  };
+  naming.onsubmit = (event) => {
+    event.preventDefault();
+    const page = pageOf(IDENTITY), name = nameField.value.trim();
+    if (!page || !name || saving.has(IDENTITY)) return;
+    const text = textOf(page);
+    draftPage(page, NAME.test(text) ? text.replace(NAME, () => `Name: ${name}`) : `Name: ${name}\n\n${text}`);
+    nameTyped = false;
+    views.identity.sources.add(IDENTITY);
+    showMenu(false, false);
+    show("identity");
+    find(views.identity.section, `page:${IDENTITY}:text`)?.focus();
+  };
+  function drawMenu() {
+    const page = pageOf(IDENTITY);
+    menuNote.replaceChildren(...status(pages, "name", "Preferences are turned off."));
+    nameFields.disabled = !page || saving.has(IDENTITY);
+    if (page && !nameTyped) nameField.value = NAME.exec(textOf(page))?.[1].trim() || "Zorro";
+    voice.hidden = typeof window.zorroSettings !== "function";
+  }
+  function showMenu(open, focus = true) {
+    menu.hidden = !open;
+    me.setAttribute("aria-expanded", String(open));
+    if (open) {
+      if (!pages.data && !pages.loading) void pages.run();
+      drawMenu();
+    }
+    if (focus) (open && !nameFields.disabled ? nameField : me).focus();
+  }
+
   const tablist = el("div", { role: "tablist", "aria-label": "Zorro", className: "agent-tabs" });
   const panel = el("aside", { id: "agent-panel", hidden: true, "aria-label": "Zorro’s panel" },
-    el("header", {}, el("img", { src: "/mark.svg", alt: "" }), el("h2", {}, "Zorro"), refresh, closing), tablist);
+    el("header", {}, me, el("h2", {}, "Zorro"), refresh, closing), menu, tablist);
   for (const name of names) {
     const view = views[name];
     view.tab = button(name, view.label, () => show(name), { id: `agent-tab-${name}`, role: "tab", "aria-controls": `agent-${name}` });
@@ -868,6 +1170,7 @@
   /** Gives the focus back to what opened the panel, unless it goes somewhere else. */
   function close(restore = true) {
     if (panel.hidden) return;
+    showMenu(false, false);
     reveal(false);
     if (restore) (opener?.isConnected && opener !== document.body ? opener : avatar)?.focus();
     opener = undefined;
@@ -876,7 +1179,8 @@
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault();
     event.stopPropagation();
-    close();
+    if (menu.hidden) close();
+    else showMenu(false);
   });
 
   const STYLE = `
@@ -889,6 +1193,18 @@
     #agent-panel header { display: flex; align-items: center; gap: 8px; flex: none; padding: max(10px, env(safe-area-inset-top)) 12px 6px 16px; background: none; border: 0; }
     #agent-panel header img { width: 32px; height: 32px; border-radius: 50%; }
     #agent-panel header h2 { flex: 1; }
+    #agent-panel header button img { display: block; margin: auto; }
+    #agent-panel .agent-menu { display: grid; gap: 12px; flex: none; justify-items: start; margin: 0 12px 10px; padding: 14px; background: var(--a-card);
+      border: 1px solid var(--a-line); border-radius: 14px; }
+    #agent-panel .agent-menu > form { width: 100%; } #agent-panel .agent-menu > div:empty { display: none; }
+    #agent-panel button[aria-pressed=true] { border-color: var(--a-go); }
+    #agent-panel textarea.agent-source { display: block; width: 100%; min-height: 200px; margin: 0; padding: 9px 12px; font: 16px/1.5 ui-monospace, monospace;
+      color: var(--a-fg); background: var(--a-bg); border: 1px solid var(--a-line); border-radius: 12px; resize: vertical; }
+    #agent-panel .agent-md { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
+    #agent-panel .agent-md :is(h5, h6) { margin: 6px 0 0; font: 600 15px/1.3 system-ui, sans-serif; }
+    #agent-panel .agent-md :is(ul, ol) { display: block; padding-left: 24px; list-style: disc; } #agent-panel .agent-md ol { list-style: decimal; }
+    #agent-panel .agent-md pre { margin: 0; padding: 8px 12px; overflow-x: auto; background: var(--a-bg); border-radius: 8px; }
+    #agent-panel .agent-md hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--a-line); }
     #agent-panel :is(h2, h3, h4, p, ul, ol, dl) { margin: 0; padding: 0; }
     #agent-panel h2 { font: 600 18px/1.3 system-ui, sans-serif; letter-spacing: 0; }
     #agent-panel h3 { font: 600 16px/1.3 system-ui, sans-serif; overflow-wrap: anywhere; }
