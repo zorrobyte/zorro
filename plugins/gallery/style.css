@@ -161,6 +161,13 @@ dialog::backdrop { background: rgb(0 0 0 / .6); }
 dialog form { display: flex; flex-direction: column; gap: 14px; }
 dialog label { display: flex; flex-direction: column; gap: 4px; }
 dialog p { margin: 0; overflow-wrap: anywhere; }
+dialog input, dialog select, dialog textarea { width: 100%; min-width: 0; }
+dialog textarea { resize: vertical; }
+dialog audio { display: block; width: 100%; }
+dialog .notice { padding: 10px 12px; border: 1px solid var(--bad); border-radius: 12px; background: var(--raised); font-size: 14px; }
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+#podcastWay { display: flex; margin: 14px 0; }
+#podcastWay button { flex: 1; }
 
 @media (max-width: 1100px) {
   #composer { position: fixed; z-index: 2; inset: 0 0 0 auto; width: min(400px, 100vw); box-shadow: -12px 0 40px rgb(0 0 0 / .5); }

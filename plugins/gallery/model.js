@@ -267,10 +267,16 @@ export function creationDraft({ medium, description = "", shape = "", seconds = 
   ].join("\n\n");
 }
 
+const oneLine = (text) => text.replace(/\s+/g, " ").trim();
+const topicOf = (topic) => {
+  const about = oneLine(topic);
+  return about.length < 3 || about.length > MAX_TOPIC ? "" : about;
+};
+
 /** A request for a podcast. Empty until there is a topic and a known cadence. */
 export function podcastDraft({ topic = "", cadence = "" }) {
-  const about = topic.replace(/\s+/g, " ").trim();
-  if (about.length < 3 || about.length > MAX_TOPIC || !Object.hasOwn(CADENCES, cadence)) return "";
+  const about = topicOf(topic);
+  if (!about || !Object.hasOwn(CADENCES, cadence)) return "";
   return [
     `Make a podcast about: ${about}`,
     `${CADENCES[cadence]} Save the audio so I can find it in the gallery. Don’t publish it anywhere.`,
@@ -308,6 +314,78 @@ export function podcastNotes({ speech, schedule, cadence = "" }) {
       ? "Repeating is not available: the schedule plugin is switched off."
       : "Later episodes are written on schedule, but each is recorded only after you answer in the chat.";
   return `${voice} ${repeat}`;
+}
+
+/** The Tasks page reviews these. Without that page, or for any other cadence, the chat takes the request. */
+const reviewedInTasks = (cadence, schedule) =>
+  (cadence === "daily" || cadence === "weekly") && schedule !== false;
+
+/** What the button of the podcast dialog is called, and what pressing it does and does not do. */
+export const podcastStep = ({ cadence = "", schedule }) =>
+  reviewedInTasks(cadence, schedule)
+    ? {
+        button: "Review schedule",
+        text: "This opens Tasks with your topic filled in. Nothing is scheduled until you create it there, and nothing is published.",
+      }
+    : {
+        button: "Prepare episode",
+        text: "This opens the chat with a message that you can still change. Nothing is recorded until you send it, and nothing is published.",
+      };
+
+/**
+ * Takes a podcast request to where the owner confirms it. The topic travels in this tab's storage and never in the
+ * address, under a key of its own, so that a message waiting for the chat stays as it is.
+ */
+export function handOffPodcast({ topic = "", cadence = "", schedule }, page) {
+  const text = podcastDraft({ topic, cadence });
+  if (!text) return;
+  if (!reviewedInTasks(cadence, schedule)) return handOff(text, page);
+  try {
+    page.sessionStorage.setItem("zorro:podcast-draft", topicOf(topic));
+  } catch {
+    throw new Error("This browser couldn’t keep the topic. Enter it in Tasks instead.");
+  }
+  page.location.assign(`/tasks?draft=podcast&frequency=${cadence}`);
+}
+
+// ---- The owner's own script, recorded word for word ----
+
+export const MAX_SCRIPT = 8_000;
+const MAX_RECORDING_TITLE = 150;
+const TITLE_FROM_SCRIPT = 60;
+const MAX_SAMPLE = 200;
+
+/** The start of a text, ending with a whole word where there is one. */
+function startOf(text, most) {
+  if (text.length <= most) return text;
+  const cut = text.slice(0, most + 1);
+  const space = cut.search(/\s\S*$/);
+  // Without a space the cut can go through an emoji, whose first half is then left out too.
+  return space > 0 ? cut.slice(0, space).trimEnd() : text.slice(0, most).replace(/[\uD800-\uDBFF]$/, "");
+}
+const spokenAs = ({ voice = "", speed = "" }) => ({
+  ...(voice ? { voice } : {}),
+  ...(speed ? { speed: Number(speed) } : {}),
+});
+
+/** The body of POST /podcasts/record without its request id. The words go as they are. Undefined until there are any. */
+export function scriptBody({ title = "", text = "", ...sound }) {
+  if (!text.trim() || text.length > MAX_SCRIPT) return undefined;
+  const name = oneLine(title) || startOf(oneLine(text), TITLE_FROM_SCRIPT);
+  return name.length > MAX_RECORDING_TITLE ? undefined : { title: name, text, ...spokenAs(sound) };
+}
+/** The body of POST /speech/tts for hearing how the start of a script is pronounced. */
+export function sampleBody({ text = "", ...sound }) {
+  const start = startOf(text.trim(), MAX_SAMPLE);
+  return start ? { text: start, ...spokenAs(sound) } : undefined;
+}
+
+/** Whether a script can be recorded. `script` is the answer of GET /podcasts/status, undefined while it is not known. */
+export function scriptNote({ script, speech }) {
+  if (!script) return "Checking whether a script can be recorded…";
+  if (script.ready) return "The voice service is ready to record.";
+  if (speech === null || speech?.enabled === false) return podcastNotes({ speech });
+  return `A script can’t be recorded now. ${script.reason || "No reason was given."}`;
 }
 
 /** A question about some files, for the owner to finish. */

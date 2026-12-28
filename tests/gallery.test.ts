@@ -380,7 +380,7 @@ test("a backend without the web client serves the gallery, but no shared rail", 
   for (const path of ["/shell.js", "/shell.css"]) assert.equal((await get(path)).status, 404, path);
 });
 
-test("the page changes nothing but the trash and image requests, and publishes nothing", async () => {
+test("the page posts only for the trash, images and recordings, and publishes nothing", async () => {
   const { routes, extension, start } = await gallery({} as Parameters<Plugin>[0], {});
   assert.ok(Object.keys(routes ?? {}).every((route) => /^GET \/gallery(\/|$)/.test(route)));
   assert.deepEqual([extension, start], [undefined, undefined]);
@@ -388,7 +388,14 @@ test("the page changes nothing but the trash and image requests, and publishes n
     .map((name) => readFileSync(join(FOLDER, name), "utf8"))
     .join("\n");
   const posted = [...script.matchAll(/\bpost\("([^"]+)"/g)].map(([, path]) => path);
-  assert.deepEqual(posted.sort(), ["/library/delete", "/renders", "/renders/cancel", "/workspace/trash"]);
+  assert.deepEqual(posted.sort(), [
+    "/library/delete",
+    "/podcasts/record",
+    "/renders",
+    "/renders/cancel",
+    "/speech/tts",
+    "/workspace/trash",
+  ]);
 });
 
 test("the files page stays as it is next to the gallery", async (t) => {
@@ -435,7 +442,7 @@ async function browse(t: TestContext, plugins?: Record<string, Plugin>) {
 }
 
 test("the owner browses, searches and switches the layout", inBrowser, async (t) => {
-  const { card, errors, open, origin, page, save, upload, write } = await browse(t);
+  const { card, errors, open, origin, page, posts, save, upload, write } = await browse(t);
   await save("Garden plan", "markdown", "Plant the rhubarb early.");
   await upload("Kite.png", png);
   await write("shows/episode.mp3", new Uint8Array([0x49, 0x44, 0x33, 0, 1, 2]));
@@ -469,6 +476,7 @@ test("the owner browses, searches and switches the layout", inBrowser, async (t)
   await page.locator("#cards.list").waitFor();
   await page.reload();
   await page.locator("#cards.list").waitFor();
+  assert.deepEqual(posts, [], "Looking around changed something");
   assert.deepEqual(errors, []);
 });
 
@@ -652,19 +660,29 @@ test("creating and editing only write a draft for the chat", inBrowser, async (t
 
   await open("/gallery?view=podcasts");
   await page.getByRole("button", { name: "New podcast" }).click();
-  const record = page.locator("#podcastGo");
-  assert.equal(await record.isDisabled(), true);
+  const prepare = page.locator("#podcastGo");
+  assert.equal(await prepare.isDisabled(), true);
   await page.getByLabel("Topic").fill("Garden birds");
-  assert.equal(await record.isDisabled(), true);
+  assert.equal(await prepare.isDisabled(), true);
   await page.getByLabel("How often").selectOption("weekly");
-  assert.equal(await record.isDisabled(), false);
+  assert.equal(await prepare.isDisabled(), false);
   // Neither plugin is there, which does not keep the owner from asking.
   const voice = page.locator("#voice", { hasText: "the speech plugin is switched off" });
   await voice.filter({ hasText: "the schedule plugin is switched off" }).waitFor();
+  assert.equal(await prepare.textContent(), "Prepare episode", "without Tasks the chat takes it");
   await page.getByLabel("Topic").fill("  ");
-  assert.equal(await record.isDisabled(), true);
+  assert.equal(await prepare.isDisabled(), true);
+
+  // A script of the owner's own does need the voice service.
+  await page.getByRole("button", { name: "I have a script" }).click();
+  await page.locator("#scriptState", { hasText: "the speech plugin is switched off" }).waitFor();
+  await page.locator("#scriptText").fill("Hello there.");
+  for (const id of ["#record", "#sample"]) assert.equal(await page.locator(id).isDisabled(), true, id);
+  await page.getByRole("button", { name: "Zorro writes it" }).click();
+
   await page.getByLabel("Topic").fill("Garden birds");
-  await record.click();
+  assert.deepEqual(posts, [], "Something was sent before the button was pressed");
+  await prepare.click();
   await page.waitForURL(`${origin}/`);
   assert.match(
     (await kept()) ?? "",

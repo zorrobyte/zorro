@@ -139,18 +139,41 @@ export const PAGE = `<!doctype html>
 </aside>
 <p id="note" role="status"></p>
 <dialog id="podcast" aria-labelledby="podcastTitle">
+  <h2 id="podcastTitle">New podcast</h2>
+  <div id="podcastWay" class="switch" role="group" aria-label="Who writes the words">
+    <button type="button" data-way="write">Zorro writes it</button><button type="button" data-way="script">I have a script</button>
+  </div>
   <form id="podcastForm">
-    <h2 id="podcastTitle">New podcast</h2>
-    <label>Topic <input id="topic" maxlength="200" autocomplete="off" placeholder="What should it be about?" required></label>
+    <label>Topic <input id="topic" maxlength="200" autocomplete="off" placeholder="What should it be about?" autofocus required></label>
     <label>How often <select id="cadence" required>
-      <option value="">Choose…</option><option value="once">Once</option><option value="daily">Every day</option>
-      <option value="weekdays">Every weekday</option><option value="weekly">Every week</option>
+      <option value="">Choose…</option><option value="once">Once</option>
+      <option value="daily">Every day</option><option value="weekly">Every week</option>
     </select></label>
-    <p class="dim">This writes a message for the chat. Nothing is recorded, scheduled or published until you send it.</p>
     <p id="voice" class="dim" role="status"></p>
+    <p id="podcastStep" class="dim"></p>
     <div class="row end">
       <button id="cancelPodcast" type="button">Cancel</button>
-      <button id="podcastGo" class="main" disabled>Continue in chat</button>
+      <button id="podcastGo" class="main" disabled>Prepare episode</button>
+    </div>
+  </form>
+  <form id="scriptForm" hidden>
+    <p class="dim">Your words are read aloud exactly as you write them. The recording is private: it is kept in your library and not published.</p>
+    <label>Title (optional) <input id="scriptTitle" maxlength="150" autocomplete="off" placeholder="Taken from the first words"></label>
+    <label>Script <textarea id="scriptText" rows="7" maxlength="8000" placeholder="The exact words to speak, as plain text" required></textarea></label>
+    <div class="pair">
+      <label>Voice <select id="scriptVoice"><option value="">Usual voice</option></select></label>
+      <label>Speed <select id="scriptSpeed">
+        <option value="0.8">Slower</option><option value="" selected>Normal</option><option value="1.2">Faster</option>
+      </select></label>
+    </div>
+    <p id="scriptState" class="dim" role="status"></p>
+    <div id="sampleSound" hidden></div>
+    <p id="scriptProblem" class="bad" role="alert" hidden></p>
+    <p id="recorded" role="status" tabindex="-1" hidden></p>
+    <div class="row end">
+      <button id="closeScript" type="button">Close</button>
+      <button id="sample" type="button" disabled>Hear the start</button>
+      <button id="record" class="main" disabled>Record</button>
     </div>
   </form>
 </dialog>

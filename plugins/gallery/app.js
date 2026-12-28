@@ -1,6 +1,6 @@
 /**
  * The gallery page. It reads the library, workspace and spaces. A request goes to the chat as an unsent draft, or for an
- * image straight to the image service, when the owner presses the button that says so.
+ * image or the owner's own script straight to the service that makes it, when the owner presses the button that says so.
  */
 import {
   addressOf,
@@ -9,6 +9,7 @@ import {
   filesDraft,
   findMedia,
   handOff,
+  handOffPodcast,
   hrefOf,
   libraryItem,
   mediaType,
@@ -16,7 +17,11 @@ import {
   parentOf,
   podcastDraft,
   podcastNotes,
+  podcastStep,
   readAddress,
+  sampleBody,
+  scriptBody,
+  scriptNote,
   sizeOf,
   spaceItem,
   VIEWS,
@@ -968,45 +973,216 @@ function drawClips() {
 
 // ---- Podcasts ----
 
-/** What the last look at the voice service and the schedule found. */
+/** What the last look at the voice service and the schedule found. `asked` resolves to whether there is a schedule. */
 let recording = {};
-const podcastText = () => podcastDraft({ topic: $("topic").value, cadence: $("cadence").value });
-const checkPodcast = () => {
-  $("podcastGo").disabled = !podcastText();
-  $("voice").textContent = podcastNotes({ ...recording, cadence: $("cadence").value });
-};
+const podcastFields = () => ({ topic: $("topic").value, cadence: $("cadence").value });
+/** Shows what is known about the voice service, and makes it stand out when something has to be done about it. */
+function tellVoice(id, text, wrong) {
+  $(id).textContent = text;
+  $(id).className = wrong ? "notice" : "dim";
+}
+function checkPodcast() {
+  const wanted = { ...recording, ...podcastFields() };
+  const { speech } = recording;
+  const step = podcastStep(wanted);
+  $("podcastGo").disabled = !podcastDraft(wanted);
+  $("podcastGo").textContent = step.button;
+  $("podcastStep").textContent = step.text;
+  tellVoice("voice", podcastNotes(wanted), speech !== undefined && !speech?.ready);
+  drawScript();
+}
+/** Recording waits for the voices too, so that a kept choice is there again before it is used. */
+async function scriptStatus() {
+  try {
+    const status = await read("/podcasts/status");
+    // Without the list there is still the usual voice.
+    if (status.ready) fillVoices((await read("/speech/voices").catch(() => ({ voices: [] }))).voices);
+    return status;
+  } catch (error) {
+    return {
+      ready: false,
+      reason: error.absent ? "This backend can’t record from the library." : error.message,
+    };
+  }
+}
 async function checkRecording() {
-  const mine = {};
+  const mine = {
+    asked: fetch("/tasks", { method: "HEAD" }).then(
+      ({ status }) => status !== 404,
+      () => undefined,
+    ),
+  };
   recording = mine;
   checkPodcast();
   const speech = read("/speech/status").catch((error) =>
     error.absent ? null : { enabled: true, ready: false, detail: error.message },
   );
-  const schedule = fetch("/tasks", { method: "HEAD" }).then(
-    ({ status }) => status !== 404,
-    () => undefined,
-  );
-  Object.assign(mine, { speech: await speech, schedule: await schedule });
+  const status = scriptStatus();
+  Object.assign(mine, { speech: await speech, schedule: await mine.asked, script: await status });
   if (recording === mine) checkPodcast();
 }
+function showWay(way) {
+  press("podcastWay", "way", way);
+  $("podcastForm").hidden = way !== "write";
+  $("scriptForm").hidden = way !== "script";
+}
+for (const button of $("podcastWay").children) button.onclick = () => showWay(button.dataset.way);
 $("newPodcast").onclick = () => {
   $("podcastForm").reset();
+  $("recorded").hidden = true;
+  showWay("write");
   checkRecording();
   $("podcast").showModal();
 };
-$("podcastForm").oninput = checkPodcast;
-$("cancelPodcast").onclick = () => $("podcast").close();
-$("podcastForm").onsubmit = (event) => {
-  event.preventDefault();
-  const text = podcastText();
-  if (!text) return;
-  $("podcast").close();
-  try {
-    handOff(text, window);
-  } catch (error) {
-    note(error.message, true);
-  }
+$("podcast").onclose = () => {
+  clearSample();
+  drawScript();
 };
+$("podcastForm").oninput = checkPodcast;
+$("cancelPodcast").onclick = $("closeScript").onclick = () => $("podcast").close();
+$("podcastForm").onsubmit = run(async () => {
+  const wanted = podcastFields();
+  if (!podcastDraft(wanted)) return;
+  const mine = recording;
+  const schedule = wanted.cadence === "once" ? undefined : await mine.asked;
+  // The owner may have closed the dialog meanwhile.
+  if (recording !== mine || !$("podcast").open) return;
+  $("podcast").close();
+  handOffPodcast({ ...wanted, schedule }, window);
+});
+
+// ---- The owner's own script ----
+
+/** Kept like the drafts for images, with the name of a request whose answer may have been lost. */
+const script = { medium: "script", attempt: storedDrafts().script?.attempt };
+/** A recording is being made. */
+let taping = false;
+/** The sample that was asked for last, until it is there or no longer wanted. */
+let sampling;
+let releaseSample = () => {};
+
+const scriptFields = () => ({
+  title: $("scriptTitle").value,
+  text: $("scriptText").value,
+  voice: $("scriptVoice").value,
+  speed: $("scriptSpeed").value,
+});
+const keepScript = ({ text, ...rest }) => storeDraft(script, { ...rest, description: text });
+function restoreScript() {
+  const { title = "", description = "", speed = "" } = storedDrafts().script ?? {};
+  $("scriptTitle").value = title;
+  $("scriptText").value = description;
+  $("scriptSpeed").value = speed;
+}
+function fillVoices(voices) {
+  const chosen = $("scriptVoice").value || storedDrafts().script?.voice;
+  const options = voices.map(({ id, name, lang }) =>
+    el("option", { value: id, textContent: lang ? `${name} (${lang})` : name, selected: id === chosen }),
+  );
+  $("scriptVoice").replaceChildren(el("option", { value: "", textContent: "Usual voice" }), ...options);
+}
+function scriptProblem(text = "") {
+  $("scriptProblem").textContent = text;
+  $("scriptProblem").hidden = !text;
+}
+function clearSample() {
+  sampling = undefined;
+  releaseSample();
+  releaseSample = () => {};
+  $("sampleSound").replaceChildren();
+  $("sampleSound").hidden = true;
+}
+function drawScript() {
+  const ready = recording.script?.ready === true;
+  const usable = ready && !taping && Boolean(scriptBody(scriptFields()));
+  if (taping) tellVoice("scriptState", "Recording… This can take a few minutes.");
+  else tellVoice("scriptState", scriptNote(recording), recording.script && !ready);
+  $("record").disabled = !usable;
+  $("record").setAttribute("aria-busy", String(taping));
+  $("sample").disabled = !usable || Boolean(sampling);
+  $("sample").textContent = sampling ? "Preparing…" : "Hear the start";
+  for (const id of ["scriptTitle", "scriptText"]) $(id).readOnly = taping;
+  for (const id of ["scriptVoice", "scriptSpeed"]) $(id).disabled = taping;
+}
+$("scriptForm").oninput = () => {
+  // Other words, or another voice, are another recording.
+  delete script.attempt;
+  keepScript(scriptFields());
+  clearSample();
+  scriptProblem();
+  $("recorded").hidden = true;
+  drawScript();
+};
+$("sample").onclick = async () => {
+  const body = sampleBody(scriptFields());
+  if (!body) return;
+  clearSample();
+  scriptProblem();
+  const mine = {};
+  sampling = mine;
+  drawScript();
+  try {
+    const sound = await (await post("/speech/tts", body)).blob();
+    if (sampling !== mine) return;
+    const url = URL.createObjectURL(sound);
+    releaseSample = () => URL.revokeObjectURL(url);
+    const audio = el("audio", { controls: true, src: url });
+    audio.setAttribute("aria-label", "The start of your script");
+    $("sampleSound").replaceChildren(audio);
+    $("sampleSound").hidden = false;
+  } catch (error) {
+    if (sampling !== mine) return;
+    scriptProblem(error.message);
+  }
+  sampling = undefined;
+  drawScript();
+};
+/** Says that a recording is there, with a link to it, which plays the file from the library. */
+function showRecorded(item) {
+  const link = el("a", {
+    href: hrefOf(item, { view: "podcasts", folder: "" }),
+    textContent: `Play “${item.title}”`,
+    onclick: () => $("podcast").close(),
+  });
+  $("recorded").replaceChildren("Recorded, and in your library. ", link);
+  $("recorded").hidden = false;
+}
+$("scriptForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const content = scriptFields();
+  const body = scriptBody(content);
+  if (taping || !body || !recording.script?.ready) return;
+  taping = true;
+  clearSample();
+  scriptProblem();
+  $("recorded").hidden = true;
+  script.attempt ??= newRequestId();
+  keepScript(content);
+  drawScript();
+  let told;
+  try {
+    const answer = await post("/podcasts/record", { ...body, requestId: script.attempt });
+    const { recording: made } = await answer.json();
+    // It counts only once the library itself has it.
+    const item = await libraryFile(made.id);
+    delete script.attempt;
+    storeDraft(script);
+    $("scriptForm").reset();
+    showRecorded(item);
+    told = [`Recorded “${item.title}”.`];
+    refresh();
+  } catch (error) {
+    const text = `${error.message} Your words are kept, and pressing again won’t make a second recording.`;
+    scriptProblem(text);
+    told = [text, true];
+  }
+  taping = false;
+  drawScript();
+  if (!$("podcast").open) note(...told);
+  // A disabled button loses the focus.
+  else if (!$("scriptForm").hidden) (told[1] ? $("record") : $("recorded")).focus();
+};
+restoreScript();
 
 // ---- Moving around ----
 
