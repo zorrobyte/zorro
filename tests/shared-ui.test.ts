@@ -5,7 +5,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright-core";
-import { bubble, composer, fixture, heading, options, send, status } from "./browser-fixture.ts";
+import {
+  bubble,
+  composer,
+  fixture,
+  follow,
+  heading,
+  morePages,
+  options,
+  send,
+  status,
+} from "./browser-fixture.ts";
 import {
   APPROVALS,
   DESKTOP,
@@ -25,6 +35,46 @@ import {
 
 const rail = (page: Page, name: string) => page.locator("#rail").getByLabel(name, { exact: true });
 const welcome = (page: Page) => page.getByText("What’s on your mind?").waitFor();
+
+const RAIL = [
+  "Zorro",
+  "Chat",
+  "Search",
+  "Feed",
+  "Ideas",
+  "Goals",
+  "Library",
+  "Add a space",
+  "Settings",
+  "Shortcuts",
+];
+/**
+ * The page has the rail that all pages share. Zorro is for one owner, so neither the rail nor the page has a control
+ * that invites someone or leads to a network. Hidden ones count too, since shell.js shows them once a plugin is on.
+ */
+async function forOneOwner(page: Page) {
+  await rail(page, "Shortcuts").waitFor({ state: "attached" });
+  const labels = await page
+    .locator("#rail .item")
+    .evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")));
+  assert.deepEqual(labels, RAIL);
+  const controls = await page
+    .locator(":is(#rail, #side, body > main) :is(a, button)")
+    .evaluateAll((found) =>
+      found.map((control) =>
+        [control.getAttribute("aria-label"), control.textContent, control.getAttribute("href")].join(" "),
+      ),
+    );
+  assert.deepEqual(
+    controls.filter((control) => /\b(invite|network)\b/i.test(control)),
+    [],
+  );
+}
+/** On a desktop the rail fills the left edge of the window. */
+async function railAtTheSide(page: Page) {
+  const box = await page.locator("#rail").boundingBox();
+  assert.deepEqual(box, { x: 0, y: 0, width: 64, height: DESKTOP.height });
+}
 
 test("each desktop chat keeps its place and unsent words, also when sending fails", options, async (t) => {
   const browser = await fixture(t, { "weekend trip": TRIP, "morning train": "There is one at nine." });
@@ -136,11 +186,15 @@ test("the desk and gallery show ideas, goals and files, and looking sends nothin
   await page.setViewportSize(DESKTOP);
   await openChat();
   writes.length = 0;
+  await forOneOwner(page);
+  await railAtTheSide(page);
 
   await rail(page, "Feed").click();
   await heading(page, "Feed");
   const update = page.locator("article", { hasText: FEED });
   await update.waitFor();
+  await forOneOwner(page);
+  await railAtTheSide(page);
   await usable(page);
   await snapshot(page, "feed");
   await update.getByRole("button", { name: "Discuss in chat" }).click();
@@ -176,8 +230,13 @@ test("the desk and gallery show ideas, goals and files, and looking sends nothin
   await usable(page);
   await snapshot(page, "goals");
 
+  // The tabs that are not on the rail are in the popup beside the heading.
   const tabs = page.getByRole("navigation", { name: "Desk" });
+  await morePages(page).locator("summary").click();
+  await tabs.waitFor();
+  await usable(page, "#pages");
   await tabs.getByRole("link", { name: "Activity", exact: true }).click();
+  await tabs.waitFor({ state: "hidden" });
   await heading(page, "Activity");
   await page.locator("article h2", { hasText: "Nightly review" }).waitFor();
   await usable(page);
@@ -194,6 +253,8 @@ test("the desk and gallery show ideas, goals and files, and looking sends nothin
   for (const title of Object.keys(PICTURES)) await cards.filter({ hasText: title }).waitFor();
   assert.equal(await cards.locator("img").count(), 2);
   for (const nth of [0, 1]) assert.ok((await width(`#cards .card img >> nth=${nth}`)) > 0);
+  await forOneOwner(page);
+  await railAtTheSide(page);
   await usable(page);
   await snapshot(page, "gallery");
 
@@ -317,6 +378,33 @@ test("on a phone the chat, drawer, panel, settings and approvals all fit", optio
   await page.getByText("Nothing waits for you.", { exact: true }).waitFor();
   assert.equal(await page.locator("#approval-inbox details").count(), 0);
   assert.deepEqual(await decisions(), { "smoke-0": "denied", "smoke-1": "denied" });
+
+  // The drawer has the rail. The desk has no room for one, so its popup leads to every tab and page.
+  await page.goto(origin);
+  await composer(page).waitFor();
+  await menu.click();
+  await side.waitFor();
+  await forOneOwner(page);
+  await rail(page, "Goals").click();
+  await heading(page, "Goals");
+  await page.locator("form h2", { hasText: "New goal" }).waitFor();
+  assert.equal(await page.locator("#rail").isVisible(), false);
+  const tabs = page.getByRole("navigation", { name: "Desk" });
+  const more = morePages(page).locator("summary");
+  await more.click();
+  await tabs.waitFor();
+  await usable(page, "#pages");
+  await snapshot(page, "phone-desk-pages");
+  await page.keyboard.press("Escape");
+  await tabs.waitFor({ state: "hidden" });
+  await page.locator("#more > summary:focus").waitFor();
+  await follow(page, "Watches");
+  await heading(page, "Watches");
+  await tabs.waitFor({ state: "hidden" });
+  await page.locator("form h2", { hasText: "Watch a page" }).waitFor();
+  await usable(page);
+  await page.getByRole("link", { name: "← Zorro chat" }).click();
+  await composer(page).waitFor();
 
   for (const [path, name, selector, ready] of [
     ["/desk#feed", "Feed", "article h2", "Nothing here yet"],

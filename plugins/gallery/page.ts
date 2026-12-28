@@ -1,24 +1,18 @@
-/** The markup of /gallery. Its script and styles are files of their own, so the page runs nothing inline. */
-
-const icon = (path: string) =>
-  `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
-
-const RAIL: [href: string, name: string, path: string][] = [
-  ["/", "Chat", "M4 5h16v11H9l-5 4z"],
-  ["/desk#feed", "Feed", "M4 6h16M4 12h16M4 18h10"],
-  ["/desk#goals", "Goals", "M12 3a9 9 0 1 0 9 9M12 8a4 4 0 1 0 4 4M12 12l8-8"],
-  ["/desk#ideas", "Ideas", "M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0l-1 2H9z"],
-  ["/gallery", "Gallery", "M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M15 8h.01"],
-  [
-    "/network",
-    "Network",
-    "M12 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM5 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 22a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM11 8l-5 8M13 8l5 8",
-  ],
-  ["/preferences", "Settings", "M4 7h9M17 7h3M15 5v4M4 17h3M11 17h9M9 15v4"],
-];
-const rail = RAIL.map(
-  ([href, name, path]) =>
-    `<a href="${href}"${href === "/gallery" ? ' aria-current="page"' : ""}>${icon(path)}<span>${name}</span></a>`,
+/**
+ * The markup of /gallery. Its scripts and styles are files of their own, so the page runs nothing inline.
+ *
+ * The rail is the one of the chat and the desk: the web client's shell.js draws it and shell.css styles it. A backend
+ * without the web client serves neither. The page then keeps these plain links to what plugins serve, without the chat
+ * and the desk, which are part of the client too. app.js hides those that lead nowhere.
+ */
+const PLUGIN_PAGES = [
+  ["/gallery", "Library"],
+  ["/spaces", "Spaces"],
+  ["/files", "Files"],
+  ["/preferences", "Settings"],
+] as const;
+const rail = PLUGIN_PAGES.map(
+  ([href, name]) => `<a href="${href}"${href === "/gallery" ? ' aria-current="page"' : ""}>${name}</a>`,
 ).join("");
 
 const section = (view: string, name: string) =>
@@ -32,10 +26,12 @@ export const PAGE = `<!doctype html>
 <meta name="color-scheme" content="dark">
 <title>Gallery · Zorro</title>
 <link rel="stylesheet" href="/gallery/style.css">
+<link rel="stylesheet" href="/shell.css">
 <script type="module" src="/gallery/app.js"></script>
+<script src="/shell.js" defer></script>
 </head>
 <body>
-<nav id="rail" aria-label="Zorro">${rail}</nav>
+<nav id="rail" aria-label="Main">${rail}</nav>
 <nav id="library" aria-label="Library">
   ${section("all", "Library")}
   <h2>Files</h2>

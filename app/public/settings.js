@@ -49,40 +49,10 @@
       }
     },
   };
-  const LOOK = { theme: "zorro.look.theme", size: "zorro.look.size", motion: "zorro.look.motion" };
   const SHORTCUT = "zorro.settings.shortcut";
   // Shared with voice.js, which reads them each time it needs them.
   const VOICE = { voice: "zorro.voice.voice", rate: "zorro.voice.rate", notify: "zorro.voice.notify",
     consent: "zorro.voice.consent", localConsent: "zorro.voice.localConsent" };
-
-  const THEMES = { "": "Page default", system: "Match this device", dark: "Dark", light: "Light" };
-  const SCHEMES = { system: "light dark", dark: "dark", light: "light" };
-  const SIZES = { "0.9": "Small", "": "Normal", "1.15": "Large", "1.3": "Extra large" };
-
-  const look = el("style", { id: "zorro-look" });
-  const scheme = (value) => `:root { color-scheme: ${value} !important; }`;
-  function applyLook() {
-    const theme = SCHEMES[local.get(LOOK.theme)], size = local.get(LOOK.size);
-    look.textContent = [
-      theme && scheme(theme),
-      size && Object.hasOwn(SIZES, size) && `#log > div, main > section:not([id]) { zoom: ${size}; }`,
-      local.get(LOOK.motion) === "less" &&
-        "*, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }",
-    ].filter(Boolean).join("\n");
-  }
-  /** Whether this page has a light and a dark look at all. Nothing is painted in between. */
-  function themable() {
-    const under = (value) => {
-      look.textContent = scheme(value);
-      return getComputedStyle(document.body).backgroundColor;
-    };
-    const differs = under("light") !== under("dark");
-    applyLook();
-    return differs;
-  }
-  document.head.append(look);
-  applyLook();
-  window.addEventListener("storage", applyLook);
 
   // ---- The server ----
 
@@ -500,18 +470,18 @@
       const model = state.models.find((choice) => choice.id === state.model)?.name ?? state.model;
       open(profile, "Model and thinking", `${model} · thinking ${(LEVELS[state.thinking] ?? state.thinking).toLowerCase()}`, editModel);
     } else unavailable(profile, "Name, personality and model", PLUGIN_OFF);
-    unavailable(profile, "Your account", "Zorro runs on your own machine. There is no account, plan or billing.");
 
-    const appearance = group(page, "Appearance", "Kept in this browser. This window is always dark.");
-    const choose = (key) => (value) => {
-      local.set(key, value);
-      applyLook();
-    };
-    if (themable()) row(appearance, "Theme", "", select(THEMES, local.get(LOOK.theme), choose(LOOK.theme)));
-    else unavailable(appearance, "Theme", "This page only has one look.");
-    row(appearance, "Text size", "For messages and the desk.", select(SIZES, local.get(LOOK.size), choose(LOOK.size)));
-    toggle(appearance, "Reduce motion", "Stops animations.", local.get(LOOK.motion) === "less",
-      (on) => choose(LOOK.motion)(on ? "less" : ""));
+    const appearance = group(page, "Appearance", "Kept in this browser, for the chat, the desk and this window. Spaces and other pages keep their own colours.");
+    const look = window.zorroAppearance; // appearance.js
+    if (look) {
+      const choice = (label, about, name) =>
+        row(appearance, label, about, select(look.choices[name], look.get(name), (value) => look.set(name, value)));
+      choice("Theme", "", "theme");
+      choice("Accent colour", "For links, buttons and what is selected.", "accent");
+      choice("Text size", "For messages and the desk.", "size");
+      toggle(appearance, "Reduce motion", "Stops animations, also when your device allows them.", look.get("motion") === "less",
+        (on) => look.set("motion", on ? "less" : ""));
+    } else unavailable(appearance, "Theme", "This page only has one look.");
 
     const language = group(page, "Language");
     unavailable(language, "Interface language", "The interface is only in English.");
@@ -597,13 +567,8 @@
 
   async function connectors(page) {
     const state = await optional("/connections/state");
-    const people = () => link(group(page, "Other people"), "Network",
-      "Share single items with someone else who runs Zorro. You carry the packages yourself: Zorro sends nothing", "/network");
     const box = group(page, "Apps", "Reading happens at once. Anything that changes something in an app asks you first.");
-    if (!state) {
-      unavailable(box, "Connected apps", PLUGIN_OFF);
-      return people();
-    }
+    if (!state) return unavailable(box, "Connected apps", PLUGIN_OFF);
     if (state.warning) note(box, state.warning, true);
     if (!state.apps.length) note(box, "No apps are listed in config.yaml.");
     for (const { toolkit, name, connected, managed, status: condition } of state.apps) {
@@ -624,7 +589,6 @@
         ...(connected ? (managed ? [disconnect] : []) : usable ? [connect] : []));
     }
     link(group(page, "Requests"), "Requests to connected apps", "Review what Zorro wants to change", "/connections");
-    people();
   }
 
   async function channels(page) {
@@ -949,14 +913,14 @@
 
   function reset() {
     if (!confirm("Forget the appearance, voice, notification and shortcut choices in this browser?")) return false;
-    for (const key of [...Object.values(LOOK), VOICE.notify, VOICE.consent, VOICE.localConsent, SHORTCUT]) local.set(key, "");
+    for (const key of [VOICE.notify, VOICE.consent, VOICE.localConsent, SHORTCUT]) local.set(key, "");
+    window.zorroAppearance?.reset();
     const client = window.zorroSpeech;
     client?.choose("");
     client?.setVoice("");
     client?.setMicrophone("");
     setVoice("");
     setRate("");
-    applyLook();
   }
   /** Ends sign-ins, after asking. The app wants the confirmation in the request too. */
   async function signOut(question, target) {
@@ -1058,7 +1022,8 @@
     location.assign("/");
   }
   function help(page) {
-    const box = group(page);
+    const box = group(page), none = "This installation has no help pages. The README explains the setup.";
+    link(box, "Help pages", "What Zorro can do, and how", "/help", none);
     row(box, "Ask Zorro", "Puts a question in the message box. You send it.",
       action("Write a question", () => draft("How do I "), { done: "" }));
     open(box, "Keyboard shortcuts", "What the keys do", shortcuts);
@@ -1088,6 +1053,7 @@
       pages: { name: editName, personality: editPersona, model: editModel, notifications, shortcuts },
       finds: [["Name", "profile rename assistant", "name"], ["Personality", "profile persona tone style answer language", "personality"],
         ["Model and thinking", "llm provider reasoning", "model"], ["Theme", "appearance dark light mode colour color"],
+        ["Accent colour", "appearance color highlight blue green purple orange pink"],
         ["Text size", "appearance font zoom larger"], ["Reduce motion", "appearance animation accessibility"],
         ["Interface language", "translation english"], ["Notifications", "alerts push", "notifications"],
         ["Proactive messages", "quiet pause interrupt initiative", "notifications"],
@@ -1103,8 +1069,7 @@
       finds: [["Allowed websites", "permissions sites revoke", "sites"], ["Logins and browsing data", "cookies clear history privacy"],
         ["Watch or take control", "live takeover import cookies"]] },
     { id: "connectors", label: "Connectors", render: connectors,
-      finds: [["Requests to connected apps", "gmail google calendar composio integrations connections approve"],
-        ["Network", "people share contacts invite package"]] },
+      finds: [["Requests to connected apps", "gmail google calendar composio integrations connections approve"]] },
     { id: "computer", label: "Computer use", render: computer,
       finds: [["App actions", "calendar reminders email open apps"], ["Workspace commands", "shell terminal"],
         ["Control of your screen", "desktop mouse keyboard"]] },
@@ -1127,7 +1092,7 @@
         ["Backup and restore from here", "archive move host"], ["Import from another assistant", "migrate memory facts paste"]] },
     { id: "voice", label: "Voice and avatar", render: voice,
       finds: [["Voice", "speak read aloud sound"], ["Speed", "rate faster slower"], ["Preview", "listen"], ["Picture or talking face", "avatar image"]] },
-    { id: "help", label: "Help", render: help, finds: [["Ask Zorro", "question how"], ["Connection", "status health online"], ["Activity", "background"]] },
+    { id: "help", label: "Help", render: help, finds: [["Help pages", "guide manual documentation"], ["Ask Zorro", "question how"], ["Connection", "status health online"], ["Activity", "background"]] },
     { id: "logout", label: "Log out", render: logout, finds: [["This browser", "sign out session"]] },
   ];
   /** Other names that links may use, and settings that are part of a larger page. */
@@ -1135,7 +1100,7 @@
     persona: "general/personality", personality: "general/personality", model: "general/model", notifications: "general/notifications",
     shortcuts: "general/shortcuts", keyboard: "general/shortcuts", health: "status", server: "status", operations: "status",
     usage: "status/usage", limits: "status/usage", diagnostics: "status/diagnostics", memory: "data", knowledge: "data", connections: "connectors", "computer-use": "computer",
-    "file-system": "files", filesystem: "files", workspace: "files", microphone: "dictation", payments: "wallet", billing: "wallet",
+    "file-system": "files", filesystem: "files", workspace: "files", microphone: "dictation", payments: "wallet",
     "messaging-channels": "channels", messaging: "channels", "data-controls": "data", privacy: "data", avatar: "voice",
     "voice-avatar": "voice", signout: "logout", "log-out": "logout" };
   function find(route) {

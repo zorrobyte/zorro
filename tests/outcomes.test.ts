@@ -409,7 +409,10 @@ async function desk(
     getItem: (key: string) => stored.get(key) ?? null,
     setItem: (key: string, value: string) => stored.set(key, value),
   };
-  const window: { zorroGoals?: (root: Element) => Promise<void>; zorroDraft?: (text: string) => void } = {};
+  const window: {
+    zorroGoals?: (root: Element, tools?: Element) => Promise<void>;
+    zorroDraft?: (text: string) => void;
+  } = {};
   if (draft) window.zorroDraft = (text) => drafts.push(text);
   const document = {
     body,
@@ -439,7 +442,7 @@ async function desk(
         ? Promise.resolve(Response.json(others[path]))
         : f.request(path, init.body === undefined ? undefined : JSON.parse(init.body)),
   });
-  const show = () => window.zorroGoals!(root);
+  const show = (tools?: Element) => window.zorroGoals!(root, tools);
   await show();
   await setTimeout(5);
   return {
@@ -478,6 +481,8 @@ async function desk(
 type DeskOptions = { hash?: string; others?: Record<string, unknown>; draft?: boolean };
 
 const titles = (part: Element) => part.all("article").map((card) => card.all("h2")[0]!.textContent);
+/** What holds the form for a new goal. */
+const newGoal = (root: Element) => root.all().find(({ id }) => id === "outcome-new")!;
 
 test("the form adds a goal to the list, and a problem keeps what was typed", async (t) => {
   const f = await fixture(t);
@@ -492,10 +497,85 @@ test("the form adds a goal to the list, and a problem keeps what was typed", asy
   assert.equal(d.root.field("Title").value, "");
   assert.equal(d.page.activeElement, d.root.get("button", "Learn to sail"));
 
+  await d.press(d.root.get("button", "New goal"));
   d.root.field("Title").value = "Learn to sail";
   await d.submit(d.root, "Save");
   assert.match(d.root.textContent, /already is a goal with this title/);
   assert.equal(d.root.field("Title").value, "Learn to sail");
+  assert.equal(newGoal(d.root).hidden, false);
+});
+
+test("the form shows by itself without goals, and then opens and closes with a button", async (t) => {
+  const f = await fixture(t);
+  const d = await desk(f);
+  const named = (name: string) => d.root.all("button").filter(({ textContent }) => textContent === name);
+  assert.equal(newGoal(d.root).hidden, false);
+  assert.deepEqual([named("New goal").length, named("Cancel")[0]!.hidden], [0, true]);
+  // Every field has a hint that a screen reader reads with it.
+  for (const name of ["Title", "Why it matters", "Next step"]) {
+    const id = d.root.field(name)["aria-describedby"];
+    assert.ok(id && d.root.all("small").some((hint) => hint.id === id && hint.textContent), name);
+  }
+  assert.equal(d.root.field("Title").required, true);
+
+  d.root.field("Title").value = "Learn to sail";
+  await d.submit(d.root, "Save");
+  const add = d.root.get("button", "New goal");
+  assert.deepEqual([newGoal(d.root).hidden, add["aria-expanded"]], [true, "false"]);
+  await d.press(add);
+  assert.deepEqual([newGoal(d.root).hidden, add["aria-expanded"]], [false, "true"]);
+  assert.equal(d.page.activeElement, d.root.field("Title"));
+
+  // What was typed stays while the list changes, and is forgotten with Cancel.
+  d.root.field("Title").value = "Half a title";
+  await d.check(d.root.get("input", "Complete Learn to sail"));
+  assert.equal(d.root.field("Title").value, "Half a title");
+  await d.press(named("Cancel")[0]!);
+  assert.deepEqual([newGoal(d.root).hidden, d.root.field("Title").value], [true, ""]);
+  assert.equal(d.page.activeElement, add);
+  assert.equal((await f.list()).length, 1);
+});
+
+test("the desk can say where the button for a new goal goes", async (t) => {
+  const f = await fixture(t);
+  await f.save({ title: "Run 5 km" });
+  const d = await desk(f);
+  d.root.replaceChildren();
+  const tools = new Element(d.page, "div");
+  await d.show(tools);
+  assert.deepEqual(
+    tools.all("button").map(({ textContent }) => textContent),
+    ["New goal"],
+  );
+  assert.ok(!d.root.all("button").some(({ textContent }) => textContent === "New goal"));
+});
+
+test("a dot shows which goals Zorro tracks, and the menu mutes, archives and reopens", async (t) => {
+  const f = await fixture(t);
+  const { id } = await f.save({ title: "Run 5 km" });
+  const d = await desk(f);
+  const card = () => d.root.all("article")[0]!;
+  const dot = () => card().children[0]!["aria-label"];
+  const menu = () => card().children.find(({ className }) => className === "menu")!;
+  const choose = (name: string) => d.press(menu().get("button", name));
+  const status = async () => (await f.list())[0]!.status;
+
+  assert.equal(dot(), "Tracked by Zorro");
+  await choose("Mute");
+  assert.deepEqual([(await f.list())[0]!.muted, dot()], [true, "Not tracked by Zorro"]);
+  assert.match(card().textContent, /Muted/);
+  assert.equal(d.page.activeElement, d.root.get("button", "Run 5 km"));
+  await choose("Unmute");
+  assert.deepEqual([(await f.list())[0]!.muted, dot()], [undefined, "Tracked by Zorro"]);
+
+  await choose("Archive");
+  assert.deepEqual([await status(), dot()], ["dropped", "Not tracked by Zorro"]);
+  await choose("Reopen");
+  assert.equal(await status(), "active");
+  assert.deepEqual(d.dialogs(), [], "the menu does not open the goal");
+
+  await choose("Work on this in chat");
+  assert.match(d.drafts[0]!, new RegExp(`Run 5 km.*${id}`));
 });
 
 test("the checkbox completes a goal without opening it, and the title opens it", async (t) => {
@@ -565,7 +645,10 @@ test("goals are sorted as chosen, and completed ones are grouped by month", asyn
 
   const month = (at: Date) => at.toLocaleDateString(undefined, { month: "long", year: "numeric" });
   assert.deepEqual(
-    d.root.all("details").map((part) => [part.all("summary")[0]!.textContent, titles(part)]),
+    d.root
+      .all("details")
+      .filter(({ className }) => className !== "menu")
+      .map((part) => [part.all("summary")[0]!.textContent, titles(part)]),
     [
       [`${month(new Date(2026, 11, 1))} · 2`, ["Newest", "Newer"]],
       [`${month(new Date(2026, 10, 1))} · 1`, ["Older"]],
@@ -573,6 +656,26 @@ test("goals are sorted as chosen, and completed ones are grouped by month", asyn
       ["Archived · 1", ["Given up"]],
     ],
   );
+});
+
+test("goals can be sorted by how much of them is done, without the archived parts", async (t) => {
+  const f = await fixture(t);
+  for (const [title, statuses] of [
+    ["Half", ["done", "active"]],
+    ["Nothing yet", ["active"]],
+    ["Nearly", ["done", "done", "active"]],
+    ["All but the archived one", ["done", "dropped"]],
+  ] as const) {
+    const { id: parent } = await f.save({ title });
+    for (const [index, status] of statuses.entries())
+      await f.save({ title: `${title} ${index}`, parent, status, create: true });
+  }
+  const d = await desk(f);
+  const sort = d.root.field("Sort by");
+  sort.value = "progress";
+  (sort.onchange as () => void)();
+  assert.deepEqual(titles(d.root), ["All but the archived one", "Nearly", "Half", "Nothing yet"]);
+  assert.equal(d.stored.get("zorro:goals:sort"), "progress");
 });
 
 test("a deep link opens the goal with its links and activity, and leaving closes it", async (t) => {

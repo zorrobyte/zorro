@@ -301,6 +301,8 @@ const script = readFileSync(join(import.meta.dirname, "../app/public/stream.js")
 /** Just enough of an element for the script to build its page. */
 class Element {
   [property: string]: unknown;
+  /** What was given the focus last, in any page. */
+  static focused: Element | undefined;
   readonly tag: string;
   children: Element[] = [];
   parent: Element | undefined;
@@ -345,7 +347,9 @@ class Element {
   setAttribute(name: string, value: string) {
     this[name] = value;
   }
-  focus() {}
+  focus() {
+    Element.focused = this;
+  }
   showModal() {
     this.open = true;
   }
@@ -411,12 +415,15 @@ async function show(
       return Response.json(answered(path, body) ?? body);
     },
   });
-  const stream = window.zorroStream as (root: Element, tab: string) => Promise<void>;
-  const render = () => stream(root, tab);
+  const stream = window.zorroStream as (root: Element, tab: string, tools?: Element) => Promise<void>;
+  const render = (tools?: Element) => stream(root, tab, tools);
   await render();
-  const find = (label: string, within = root) => {
-    const button = within.all("button").find((candidate) => candidate.textContent === label);
-    assert.ok(button, `There is no button ${label}`);
+  /** The button with this name, which is its label or else its text. */
+  const find = (name: string, within = root) => {
+    const button = within
+      .all("button")
+      .find((candidate) => (candidate["aria-label"] ?? candidate.textContent) === name);
+    assert.ok(button, `There is no button ${name}`);
     return button;
   };
   return {
@@ -429,10 +436,14 @@ async function show(
     timers,
     render,
     find,
+    /** The titles of updates, or the categories above the ideas. */
     headings: () => root.all("h2").map((heading) => heading.textContent),
+    ideas: () => root.all("h3").map((heading) => heading.textContent),
     press: (label: string, within = root) => (find(label, within).onclick as () => Promise<void>)(),
   };
 }
+const submit = (form: Element) =>
+  (form.onsubmit as (event: object) => Promise<void>)({ preventDefault() {} });
 
 const entry = (id: string, extra: object = {}) => ({
   id,
@@ -483,10 +494,11 @@ test("hearts, dismissals with undo, and removal act on one entry", async () => {
     { items: [entry("1"), entry("2")] },
     { answers: { "/intelligence/remove": { removed: ["1", "2"] } } },
   );
-  await press("♡ Like");
-  assert.equal(find("♥ Liked")["aria-pressed"], "true");
-  await press("♥ Liked");
-  assert.equal(find("♡ Like")["aria-pressed"], "false");
+  const heart = () => [find("Like").textContent, find("Like")["aria-pressed"]];
+  await press("Like");
+  assert.deepEqual(heart(), ["♥", "true"]);
+  await press("Like");
+  assert.deepEqual(heart(), ["♡", "false"]);
   await press("Dismiss");
   assert.deepEqual(headings(), ["Entry 2"]);
   await press("Undo");
@@ -503,21 +515,99 @@ test("hearts, dismissals with undo, and removal act on one entry", async () => {
   ]);
 });
 
+test("addresses in an update are links that show where they lead, and only secure ones", async () => {
+  const text = [
+    "See https://example.org/a_(b) (or https://example.org/c).",
+    "Not http://example.org/, javascript:alert(1) or https://bank.example@example.org/login.",
+  ].join("\n");
+  const { root } = await show("feed", { items: [entry("1", { text })] });
+  const links = root.all("a");
+  assert.deepEqual(
+    links.map(({ href, target, rel, textContent }) => [href, target, rel, textContent]),
+    [
+      ["https://example.org/a_(b)", "_blank", "noreferrer", "example.org/a_(b)"],
+      ["https://example.org/c", "_blank", "noreferrer", "example.org/c"],
+    ],
+  );
+  assert.equal(
+    links[0]!.parent!.children.map((child) => child.textContent).join(""),
+    text.replaceAll(/https:\/\/(?=example)/g, ""),
+    "nothing else changes",
+  );
+});
+
+test("an update looks like where it comes from, and a briefing offers to act on it", async () => {
+  const from = (href: string) => ({ sources: [{ label: "Source", href, quote: "a" }] });
+  const { root, press, drafts, sent } = await show("feed", {
+    items: [
+      entry("1", from("https://example.org/")),
+      entry("2", from("/#thread/main/message/4")),
+      entry("3"),
+      entry("4", { kind: "briefing", ...from("https://example.org/") }),
+    ],
+  });
+  const articles = root.all("article");
+  assert.deepEqual(
+    articles.map((article) => article.all("span")[0]!.className),
+    ["zs-look zs-web", "zs-look zs-chat", "zs-look zs-update", "zs-look zs-briefing"],
+  );
+  await press("Let's do it", articles[3]);
+  assert.match(drafts[0]!, /^Let's act on "Entry 4":\n\nText 4\n\n.*ask before you change or send anything/);
+  await press("Discuss in chat", articles[3]);
+  assert.match(drafts[1]!, /^Let's talk about "Entry 4":/);
+  assert.deepEqual(sent, []);
+});
+
+test("the buttons for the whole feed go where the desk wants them", async () => {
+  const { root, render } = await show("feed", { items: [] });
+  const names = (part: Element) => part.all("button").map((button) => button["aria-label"]);
+  assert.deepEqual(names(root), ["Search updates", "Feed settings"]);
+  root.replaceChildren();
+  const tools = new Element("div");
+  await render(tools);
+  assert.deepEqual([names(tools), names(root)], [["Search updates", "Feed settings"], []]);
+});
+
 test("the brief can be edited, also while the feed is empty", async () => {
   const saved = { brief: { text: "Short." } };
-  const { root, headings, sent } = await show(
+  const { root, headings, press, sent } = await show(
     "feed",
     { brief: { text: "Old." } },
     { answers: { "/intelligence/brief": saved } },
   );
   assert.deepEqual(headings(), ["Nothing here yet"]);
+  const dialogs = () => root.all("dialog");
+  await press("Feed settings");
+  assert.equal(dialogs()[0]!.open, true);
+  assert.match(root.textContent, /Entries you already have do not change/);
+  root.all("textarea")[0]!.value = "Forget this";
+  await press("Cancel");
+  assert.deepEqual([dialogs(), sent], [[], []]);
+
+  await press("Feed settings");
   const input = root.all("textarea")[0]!;
   assert.equal(input.value, "Old.");
-  assert.match(root.textContent, /Entries you already have do not change/);
   input.value = "Short.";
-  await (root.all("form")[0]!.onsubmit as (event: object) => Promise<void>)({ preventDefault() {} });
+  await submit(dialogs()[0]!.all("form")[0]!);
   assert.deepEqual(sent, [{ path: "/intelligence/brief", body: { text: "Short." } }]);
+  assert.deepEqual(dialogs(), []);
   assert.match(root.textContent, /saved for future reviews/);
+  await press("Feed settings");
+  assert.equal(root.all("textarea")[0]!.value, "Short.");
+});
+
+test("a brief that is refused stays in the dialog with the reason", async () => {
+  const refuse = () => {
+    throw Error("Leave passwords out.");
+  };
+  const { root, press } = await show("feed", {}, { answers: { "/intelligence/brief": refuse } });
+  await press("Feed settings");
+  const dialog = root.all("dialog")[0]!;
+  dialog.all("textarea")[0]!.value = "My password";
+  await submit(dialog.all("form")[0]!);
+  assert.equal(root.all("dialog")[0], dialog);
+  assert.match(dialog.textContent, /Leave passwords out\./);
+  assert.equal(dialog.all("textarea")[0]!.value, "My password");
 });
 
 const offer = (id: string, category: string) =>
@@ -527,7 +617,7 @@ test("an idea opens without starting anything, and only fills the chat box when 
   const page = { items: [offer("1", "home"), offer("2", "learning")] };
   const { root, press, sent, drafts, visited } = await show("ideas", page);
   assert.equal(root.all("textarea").length, 0);
-  await press("View idea");
+  await press("View idea: Entry 1");
   const dialog = root.all("dialog")[0]!;
   assert.equal(dialog.open, true);
   assert.match(
@@ -538,22 +628,44 @@ test("an idea opens without starting anything, and only fills the chat box when 
   await press("Close", dialog);
   assert.equal(root.all("dialog").length, 0);
 
-  await press("View idea");
+  await press("View idea: Entry 1");
   await press("Use this idea", root.all("dialog")[0]);
   assert.equal(drafts.length, 1);
   assert.match(drafts[0]!, /Entry 1[\s\S]*- A list/);
   assert.deepEqual([sent, visited], [[], []]);
 });
 
-test("ideas can be narrowed to a category", async () => {
-  const { headings, press, find } = await show("ideas", {
-    items: [offer("1", "home"), offer("2", "learning")],
-  });
-  await press("Learning");
-  assert.deepEqual(headings(), ["Entry 2"]);
-  assert.equal(find("Learning")["aria-pressed"], "true");
+test("ideas are grouped by category, can be narrowed to one, and look like it", async () => {
+  const { root, headings, ideas, press, find } = await show(
+    "ideas",
+    { items: [offer("1", "home"), offer("2", "learning"), offer("3", "home"), offer("4", "constructor")] },
+    { answers: { "/intelligence/remove": { removed: ["2"] } } },
+  );
+  const all = [
+    ["Learning", "Home", "Other"],
+    ["Entry 2", "Entry 1", "Entry 3", "Entry 4"],
+  ];
+  assert.deepEqual([headings(), ideas()], all);
+  assert.deepEqual(
+    root.all("article").map((article) => article.all("span")[0]!.className),
+    ["zs-look zs-learning", "zs-look zs-home", "zs-look zs-home", "zs-look zs-other"],
+  );
+  await press("Home");
+  assert.deepEqual([headings(), ideas()], [["Home"], ["Entry 1", "Entry 3"]]);
+  assert.equal(find("Home")["aria-pressed"], "true");
   await press("All");
-  assert.deepEqual(headings(), ["Entry 1", "Entry 2"]);
+  assert.deepEqual([headings(), ideas()], all);
+
+  // With its last idea the category goes too, and everything else is back.
+  await press("Learning");
+  await press("Remove");
+  assert.deepEqual(
+    [headings(), ideas()],
+    [
+      ["Home", "Other"],
+      ["Entry 1", "Entry 3", "Entry 4"],
+    ],
+  );
 });
 
 const prepared = {
@@ -569,7 +681,7 @@ const RUN = "/intelligence/idea/run?id=1";
 
 test("an idea is sent to the chat only by its own button, is followed, and is retired by the owner", async () => {
   let state = "queued";
-  const { root, press, find, headings, sent, drafts, timers } = await show(
+  const { root, press, find, ideas, sent, drafts, timers } = await show(
     "ideas",
     { items: [offer("1", "home")] },
     {
@@ -579,7 +691,7 @@ test("an idea is sent to the chat only by its own button, is followed, and is re
       },
     },
   );
-  await press("View idea");
+  await press("View idea: Entry 1");
   assert.deepEqual([sent, timers.length], [[], 0]);
   await press("Start in chat", root.all("dialog")[0]);
   assert.equal(root.all("dialog").length, 0);
@@ -603,9 +715,9 @@ test("an idea is sent to the chat only by its own button, is followed, and is re
   assert.match(root.textContent, /does not prove that anything was carried out/);
   assert.equal(timers.length, 0);
   await press("It worked, retire this idea");
-  assert.deepEqual(headings(), []);
+  assert.deepEqual(ideas(), []);
   await press("Undo");
-  assert.deepEqual(headings(), ["Entry 1"]);
+  assert.deepEqual(ideas(), ["Entry 1"]);
   assert.deepEqual(sent, [
     { path: COMPLETE, body: { id: "1", completed: true } },
     { path: COMPLETE, body: { id: "1", completed: false } },
@@ -627,7 +739,7 @@ test("a send whose answer was lost counts when the chat has the message, and can
       },
     },
   );
-  await press("View idea");
+  await press("View idea: Entry 1");
   await press("Start in chat", root.all("dialog")[0]);
   assert.match(root.textContent, /The connection was lost\.[\s\S]*Not sent to the chat yet/);
   state = "queued";
@@ -652,7 +764,7 @@ test("a failed idea can be tried again until it expires", async () => {
     items: [offer("1", "home")].map((item) => ({ ...item, run, expiresAt: Date.now() - 1 })),
   });
   assert.throws(() => expired.find("Try again"));
-  await expired.press("View idea");
+  await expired.press("View idea: Entry 1");
   assert.throws(() => expired.find("Start in chat"));
 });
 
@@ -668,7 +780,7 @@ test("new updates are marked and reported as seen, with their reason and the age
   });
   const [first, , third] = root.all("article");
   assert.match(first!.textContent, /New · Update[\s\S]*Why you see this: You asked for it\./);
-  assert.match(root.all("summary")[1]!.textContent, /Based on: Chat[\s\S]*1 minute ago/);
+  assert.match(first!.all("summary")[0]!.textContent, /Based on: Chat[\s\S]*1 minute ago/);
   assert.doesNotMatch(third!.textContent, /New ·|Why you see this/);
   assert.deepEqual(sent, [{ path: "/intelligence/seen", body: { tab: "feed", through: at } }]);
 });
@@ -684,21 +796,53 @@ test("the feed can be searched and turned off", async () => {
       },
     },
   );
-  const form = root.all("form")[1]!;
+  assert.equal(root.all("form").length, 0, "the search is folded away");
+  await press("Search updates");
+  const form = root.all("form")[0]!;
+  const input = root.all("input")[0]!;
+  assert.equal(Element.focused, input);
+  assert.equal(find("Search updates")["aria-expanded"], "true");
   const search = async (words: string) => {
-    root.all("input")[0]!.value = words;
-    await (form.onsubmit as (event: object) => Promise<void>)({ preventDefault() {} });
+    input.value = words;
+    await submit(form);
     return headings();
   };
   assert.deepEqual(await search(" red roses "), ["Entry 7"]);
   assert.deepEqual(await search("nothing"), ["Nothing found"]);
   assert.deepEqual(await search(""), ["Entry 1", "Entry 2"]);
 
-  await press("Turn feed off");
-  assert.match(root.textContent, /feed is off/);
-  find("Turn feed on");
+  // Closing it brings the whole feed back, by its button and with Escape.
+  const pressEscape = () =>
+    (form.onkeydown as (event: object) => Promise<void>)({ key: "Escape", preventDefault() {} });
+  for (const close of [() => press("Close search"), pressEscape]) {
+    assert.deepEqual(await search("red roses"), ["Entry 7"]);
+    await close();
+    assert.deepEqual([root.all("form").length, headings()], [0, ["Entry 1", "Entry 2"]]);
+    assert.equal(Element.focused, find("Search updates"));
+    assert.equal(find("Search updates")["aria-expanded"], "false");
+    await press("Search updates");
+    assert.equal(input.value, "");
+  }
+  await press("Close search");
+
+  const isOff = () => root.all("p").some(({ textContent }) => /feed is off/.test(textContent));
+  const setAdding = async (on: boolean) => {
+    await press("Feed settings");
+    const dialog = root.all("dialog")[0]!;
+    assert.equal(dialog.all("input")[0]!.checked, !on);
+    dialog.all("input")[0]!.checked = on;
+    await submit(dialog.all("form")[0]!);
+  };
+  assert.equal(isOff(), false);
+  await setAdding(false);
+  assert.equal(isOff(), true);
   assert.deepEqual(headings(), ["Entry 1", "Entry 2"]);
-  assert.deepEqual(sent, [{ path: "/intelligence/feed", body: { enabled: false } }]);
+  await setAdding(true);
+  assert.equal(isOff(), false);
+  assert.deepEqual(sent, [
+    { path: "/intelligence/feed", body: { enabled: false } },
+    { path: "/intelligence/feed", body: { enabled: true } },
+  ]);
 });
 
 test("without the chat box on the page, the draft waits for the chat to open", async () => {

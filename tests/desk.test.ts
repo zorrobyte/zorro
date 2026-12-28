@@ -19,6 +19,10 @@ class Element {
   href = "";
   hidden = false;
   isConnected = true;
+  open = false;
+  className = "";
+  /** How often it was given the focus. */
+  focused = 0;
   classList = { add() {} };
   constructor(tag: string, text = "") {
     this.tag = tag;
@@ -53,17 +57,33 @@ class Element {
     delete this[name];
   }
   scrollIntoView() {}
-  focus() {}
+  focus() {
+    this.focused++;
+  }
   all(tag: string): Element[] {
     return this.children.flatMap((child) => [...(child.tag === tag ? [child] : []), ...child.all(tag)]);
+  }
+  querySelector(tag: string) {
+    return this.all(tag)[0] ?? null;
   }
 }
 
 type Sent = { path: string; body: unknown };
+type Listener = (event: object) => void;
+const PARTS = ["main", "#tabs", "h1", "#tools", "#intro", "#status", "section"];
+const OPEN_MENUS = "details.menu[open]";
 
 /** Opens the desk at `hash`. A path without an answer is served by no plugin. */
-async function open(hash: string, answers: Record<string, unknown> = {}, offline: string[] = []) {
-  const parts = new Map(["nav", "h1", "#intro", "#status", "section"].map((tag) => [tag, new Element(tag)]));
+async function open(
+  hash: string,
+  answers: Record<string, unknown> = {},
+  offline: string[] = [],
+  globals: Record<string, unknown> = {},
+) {
+  const parts = new Map(PARTS.map((name) => [name, new Element(name)]));
+  /** The popups on the page. */
+  const menus: Element[] = [];
+  const listeners = new Map<string, Listener>();
   const pagesHtml = /<nav id="pages"[\s\S]*?<\/nav>/.exec(html)![0];
   const pages = Array.from(pagesHtml.matchAll(/href="([^"]+)"/g), ([, href]) => {
     const link = new Element("a");
@@ -81,16 +101,22 @@ async function open(hash: string, answers: Record<string, unknown> = {}, offline
     document: {
       title: "",
       hidden: false,
-      querySelector: part,
-      querySelectorAll: (selector: string) =>
-        selector === "#pages a" ? pages : [...part("nav").all("a"), ...pages],
+      querySelector: (selector: string) =>
+        selector === OPEN_MENUS ? (menus.find((menu) => menu.open) ?? null) : part(selector),
+      querySelectorAll: (selector: string) => {
+        if (selector === OPEN_MENUS) return menus.filter((menu) => menu.open);
+        if (selector === "#links a") return pages;
+        assert.equal(selector, "#tabs a");
+        return part("#tabs").all("a");
+      },
       getElementById: () => null,
       createElement: (tag: string) => new Element(tag),
       createTextNode: (text: string) => new Element("#text", text),
       createDocumentFragment: () => new Element("#fragment"),
     },
     location: { hash, protocol: "http:", replace: (to: string) => replaced.push(to) },
-    addEventListener() {},
+    addEventListener: (type: string, listener: Listener) => listeners.set(type, listener),
+    ...globals,
     // The script only uses this to look again later.
     setTimeout() {},
     confirm: () => true,
@@ -106,15 +132,22 @@ async function open(hash: string, answers: Record<string, unknown> = {}, offline
   await setTimeout(1);
   const section = part("section");
   return {
+    part,
+    menus,
+    tell: (type: string, event: object) => {
+      const listener = listeners.get(type);
+      assert.ok(listener, `The script does not listen for ${type}`);
+      listener(event);
+    },
     title: part("h1").textContent,
     status: part("#status").textContent,
     text: section.textContent,
     headings: section.all("h2").map((heading) => heading.textContent),
     links: section.all("a").map(({ href }) => href),
-    tabs: part("nav")
+    tabs: part("#tabs")
       .all("a")
       .map(({ href }) => href),
-    current: part("nav")
+    current: part("#tabs")
       .all("a")
       .filter((link) => link["aria-current"] === "page")
       .map(({ href }) => href),
@@ -254,6 +287,105 @@ test("every tab opens under its own name, and an unknown address opens the feed"
   assert.equal(new Set(tabs).size, tabs.length);
   for (const tab of tabs) assert.deepEqual((await open(tab)).current, [tab]);
   assert.deepEqual((await open("#constructor")).current, ["#feed"]);
+});
+
+test("Feed, Ideas and Goals are a narrow column beside the rail, without a second sidebar", async () => {
+  assert.ok(html.includes('<div id="rail"'));
+  assert.doesNotMatch(html, /<aside/);
+  const css = /<style>([\s\S]*?)<\/style>/.exec(html)![1]!;
+  const columns = /body\{[^}]*grid-template-columns:([^;]+);/.exec(css)![1];
+  assert.equal(columns, "var(--rail) minmax(0,1fr)");
+  const padding = Number(/main\{padding:\d+px (\d+)px/.exec(css)![1]);
+  const width = Number(/main\.reading\{max-width:(\d+)px\}/.exec(css)![1]) - 2 * padding;
+  assert.ok(width >= 520 && width <= 580, `the text is ${width}px wide`);
+
+  for (const [hash, look] of [
+    ["#feed", "reading"],
+    ["#ideas", "reading"],
+    ["#goals", "reading"],
+    ["#activity", ""],
+  ] as const)
+    assert.equal((await open(hash)).part("main").className, look, hash);
+});
+
+test("a tab's own script gets a place beside the heading, which is cleared when the tab fails", async () => {
+  const seen: unknown[] = [];
+  const draw =
+    (fail: boolean) =>
+    async (root: Element, ...rest: unknown[]) => {
+      const tools = rest.at(-1) as Element;
+      seen.push(rest.length);
+      tools.append(new Element("button", "Search"));
+      if (fail) throw Error("Lost");
+      root.append(new Element("p", "Drawn"));
+    };
+  const tools = (desk: Awaited<ReturnType<typeof open>>) => desk.part("#tools").all("button").length;
+
+  const feed = await open("#feed", {}, [], { zorroStream: draw(false) });
+  assert.deepEqual([feed.text, feed.status, tools(feed)], ["Drawn", "", 1]);
+  assert.equal((await open("#goals", {}, [], { zorroGoals: draw(false) })).text, "Drawn");
+  // The stream is also told which tab it draws.
+  assert.deepEqual(seen, [2, 1]);
+
+  const failed = await open("#feed", {}, [], { zorroStream: draw(true) });
+  assert.deepEqual([failed.status, tools(failed)], ["Lost", 0]);
+});
+
+test("a tab that could not be loaded can be tried again, unless its plugin is off", async () => {
+  const offline = ["/intelligence"];
+  const items = [{ id: "1", kind: "feed", title: "One feed", text: "Text", at: 1 }];
+  const desk = await open("#feed", { "/intelligence": { items } }, offline);
+  assert.equal(desk.status, "offline");
+  assert.equal(desk.part("section")["aria-busy"], "false");
+  offline.length = 0;
+  await desk.press("Try again");
+  assert.equal(desk.part("#status").textContent, "");
+  assert.deepEqual(
+    desk
+      .part("section")
+      .all("h2")
+      .map((heading) => heading.textContent),
+    ["One feed"],
+  );
+  assert.equal(desk.part("h1").focused, 1);
+
+  const off = await open("#feed");
+  assert.equal(off.status, "This plugin is disabled.");
+  assert.equal(off.part("section").all("button").length, 0);
+});
+
+test("a popup closes with Escape, with a click elsewhere and once something in it is chosen", async () => {
+  const desk = await open("#feed");
+  const [first, second] = [new Element("details"), new Element("details")];
+  for (const menu of [first, second]) menu.append(new Element("summary"));
+  desk.menus.push(first, second);
+  const summary = first.all("summary")[0]!;
+  /** Something with this tag, in this popup or in none. */
+  const target = (tag: string, menu: Element | null = null) => ({
+    closest: (selector: string) =>
+      selector === "details.menu" ? menu : selector.split(",").includes(tag) ? {} : null,
+  });
+
+  first.open = true;
+  desk.tell("keydown", { key: "a" });
+  assert.equal(first.open, true);
+  desk.tell("keydown", { key: "Escape" });
+  assert.deepEqual([first.open, summary.focused], [false, 1]);
+
+  first.open = second.open = true;
+  desk.tell("focusin", { target: target("summary", second) });
+  assert.deepEqual([first.open, second.open], [false, true], "only one is open");
+  desk.tell("click", { target: target("p") });
+  assert.equal(second.open, false);
+
+  first.open = true;
+  desk.tell("click", { target: target("div", first) });
+  assert.equal(first.open, true, "nothing was chosen");
+  desk.tell("click", { target: target("button", first) });
+  assert.deepEqual([first.open, summary.focused], [false, 2]);
+  first.open = true;
+  desk.tell("click", { target: target("a", first) });
+  assert.deepEqual([first.open, summary.focused, desk.part("h1").focused], [false, 2, 1]);
 });
 
 test("the desk only asks for addresses that a plugin serves", () => {

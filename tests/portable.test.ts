@@ -143,8 +143,8 @@ const pending = (home: string) => column(home, "pending", "task");
 /** Stands for when that work is due. */
 const deadlines = (home: string) => column(home, "deadlines", "due");
 const DUE = "2027-01-05T09:00:00.000Z";
-/** Stands for the private keys of Network connections, which are in the same database. */
-const networkKeys = (home: string) => column(home, "network", "secret");
+/** Stands for any sensitive data in the same database, also what no plugin reads any more. */
+const sensitiveRows = (home: string) => column(home, "sensitive", "secret");
 
 /** SQLite's own copy of a database has the same rows but not the same bytes. The lease file only comes and goes. */
 const VARIES = /^([^/]+\.sqlite(-\w+)?|zorro\.lock)$/;
@@ -169,7 +169,7 @@ function operational(home: string) {
   database.exec("PRAGMA journal_mode = WAL; CREATE TABLE pending (task TEXT)");
   database.exec("INSERT INTO pending VALUES ('approve'), ('remind')");
   database.exec(`CREATE TABLE deadlines (due TEXT); INSERT INTO deadlines VALUES ('${DUE}')`);
-  database.exec(`CREATE TABLE network (secret TEXT); INSERT INTO network VALUES ('${SENSITIVE}')`);
+  database.exec(`CREATE TABLE sensitive (secret TEXT); INSERT INTO sensitive VALUES ('${SENSITIVE}')`);
   database.close();
 }
 
@@ -236,7 +236,7 @@ test("a portable backup has chats, memory, files, settings and pending work, but
   for (const [path, content] of Object.entries(MOVES))
     assert.equal(readFileSync(join(data, path), "utf8"), content);
   assert.deepEqual(pending(data), ["approve", "remind"]);
-  assert.deepEqual(networkKeys(data), [SENSITIVE]);
+  assert.deepEqual(sensitiveRows(data), [SENSITIVE]);
   for (const item of readdirSync(output, { recursive: true, withFileTypes: true }))
     if (item.isFile()) {
       const bytes = readFileSync(join(item.parentPath, item.name));
@@ -281,7 +281,7 @@ test("a portable backup restores on another kind of system, and names the settin
   assert.deepEqual(check, ["providers.local.baseUrl", "plugins.computer.executable"]);
   assert.deepEqual(pending(target), ["approve", "remind"]);
   assert.deepEqual(deadlines(target), [DUE]);
-  assert.deepEqual(networkKeys(target), [SENSITIVE]);
+  assert.deepEqual(sensitiveRows(target), [SENSITIVE]);
   for (const [path, content] of Object.entries(MOVES))
     assert.equal(readFileSync(join(target, path), "utf8"), content);
   for (const path of OMITTED) assert.ok(!existsSync(join(target, path)), path);

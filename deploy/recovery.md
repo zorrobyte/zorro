@@ -79,7 +79,7 @@ Make a portable backup, as described next. If the old host is gone and a complet
 
 A portable backup leaves out what only works on the old host, the env files of Zorro's services and the logs. **It is not a complete backup.** Keep the old home, or a complete backup of it, until the new host works.
 
-**It is not free of secrets either. Keep it private, and protect it as strictly as a complete backup.** It still has your chats and files, the private keys of your Network connections in `zorro.sqlite`, and any password or key in `config.yaml`, a chat or your own files, including `.env` files in the workspace. Nothing searches for secrets or removes them.
+**It is not free of secrets either. Keep it private, and protect it as strictly as a complete backup.** It still has your chats and files, all of `zorro.sqlite`, where data that earlier versions left behind can include private keys, and any password or key in `config.yaml`, a chat or your own files, including `.env` files in the workspace. Nothing searches for secrets or removes them.
 
 | Left out | What to do |
 | --- | --- |
@@ -89,7 +89,7 @@ A portable backup leaves out what only works on the old host, the env files of Z
 | A folder with a `PG_VERSION` file | Nothing. It is [an old memory database](#an-old-memory-database), which stays in the old home |
 | Logs, `render/`, unfinished uploads and other temporary files | Nothing |
 
-Everything else moves: chats, memory, tasks, deadlines, schedules, approvals, Network connections, files with their trash and versions, attachments that are not sent yet, `config.yaml`, `IDENTITY.md`, `SOUL.md`, an older `persona.md` and `preferences.json`.
+Everything else moves: chats, memory, tasks, deadlines, schedules, approvals, files with their trash and versions, attachments that are not sent yet, `config.yaml`, `IDENTITY.md`, `SOUL.md`, an older `persona.md` and `preferences.json`.
 
 1. On the Mac, check the pending tasks and schedules, `/approvals` and `/renders`, and settle what should not go on elsewhere. Do this before the backup: the new host shows them only once it has started. Pending work moves with the database and **goes on when Zorro first starts on the new host**. A picture that is being made at that moment is not carried over, and a waiting action that needs a Mac app cannot run on Linux.
 2. Stop Zorro and the action relay, and leave Zorro stopped.

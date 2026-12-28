@@ -8,7 +8,8 @@
  *   window.zorroCall()               call.js
  *
  * Load this last: what a missing file would have offered then gets a plain replacement, and a key that another part
- * already handled is left alone.
+ * already handled is left alone. A plugin's page can load it too. The links in its #rail are for when this file is not
+ * served, and give way to the real rail.
  */
 (() => {
   "use strict";
@@ -24,14 +25,12 @@
     feed: '<rect x="4" y="4.5" width="16" height="6" rx="2"/><path d="M4 15h16M4 19h10"/>',
     ideas: '<path d="M10 20.5h4M8.5 14.5a6 6 0 1 1 7 0c-.6.5-.9 1.2-.9 3H9.4c0-1.8-.3-2.5-.9-3z"/>',
     goals: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".6" fill="currentColor"/>',
-    network: '<circle cx="12" cy="5.5" r="2.5"/><circle cx="5.5" cy="17.5" r="2.5"/><circle cx="18.5" cy="17.5" r="2.5"/><path d="M10.8 7.7l-4 7.6M13.2 7.7l4 7.6M8 17.5h8"/>',
     library: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="M4.5 17L9 13l3.5 3 3-2.5 4 3.5"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
     settings: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.5"/>',
     keys: '<rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M17.5 10h.01M8 14h8"/>',
     side: '<rect x="4" y="5" width="16" height="14" rx="3"/><path d="M9.5 5v14"/>',
     call: '<path d="M6.5 4h2.8l1.5 4-2 1.5a11 11 0 0 0 5.7 5.7l1.5-2 4 1.5v2.8a2 2 0 0 1-2.2 2A15.5 15.5 0 0 1 4.5 6.2 2 2 0 0 1 6.5 4z"/>',
-    invite: '<circle cx="10" cy="8" r="3.5"/><path d="M3.5 19.5a6.5 6.5 0 0 1 13 0M18.5 8v6M15.5 11h6"/>',
   };
   const icon = (name) =>
     `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
@@ -41,6 +40,17 @@
   // ---- What the parts offer each other ----
 
   const DRAFT = "zorro:draft";
+  const SEARCH = "zorro:search";
+  /** What another page left for this one, once. */
+  function take(key) {
+    try {
+      const waiting = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+      return waiting;
+    } catch {
+      return null; // Storage is blocked, so nothing can be waiting.
+    }
+  }
   /** The chat's message box, on the page that has one. */
   const composer = () => byId("form") && byId("text");
   window.zorroDraft = (draft) => {
@@ -58,22 +68,18 @@
     box.focus();
     box.setSelectionRange(box.value.length, box.value.length);
   };
-  function takeDraft() {
-    if (!composer()) return;
-    let waiting;
-    try {
-      waiting = sessionStorage.getItem(DRAFT);
-      sessionStorage.removeItem(DRAFT);
-    } catch {
-      return; // Storage is blocked, so nothing can be waiting.
-    }
-    window.zorroDraft(waiting);
-  }
 
-  /** The search box of the chat list. */
+  /** The search box of the chat list. A page without one goes to the chat, where the search then opens. */
   window.zorroSearch ??= () => {
     const words = byId("words");
-    if (!words) return location.assign("/");
+    if (!words) {
+      try {
+        sessionStorage.setItem(SEARCH, "open");
+      } catch {
+        // Storage is blocked: the owner opens the search there.
+      }
+      return location.assign("/");
+    }
     if (byId("menu").offsetParent && !document.body.classList.contains("browsing")) byId("menu").click();
     fold(false);
     words.focus();
@@ -173,10 +179,12 @@
   const rail = byId("rail");
   const links = []; // { href, element }
   const tabOf = (hash) => /^#([\w-]+)/.exec(hash)?.[1] ?? "feed";
-  /** `/desk#goals?goal=7` is still the goals tab. */
+  /** `/desk#goals?goal=7` is still the goals tab, and every view and file of the gallery is still the library. */
   function isCurrent(href) {
     const url = new URL(href, location.href);
-    if (url.pathname !== location.pathname || url.search !== location.search) return false;
+    if (url.pathname !== location.pathname) return false;
+    if (url.pathname === "/gallery") return true;
+    if (url.search !== location.search) return false;
     return url.pathname !== "/desk" || tabOf(url.hash) === tabOf(location.hash);
   }
   function mark() {
@@ -229,14 +237,13 @@
       event.preventDefault();
       location.hash = "#thread/main";
     });
-    rail.append(
+    rail.replaceChildren(
       avatar,
       chat,
       draw(railButton("Search", () => window.zorroSearch()), "search"),
       needs("/intelligence", draw(railLink("Feed", "/desk#feed"), "feed")),
       needs("/intelligence", draw(railLink("Ideas", "/desk#ideas"), "ideas")),
       needs("/goals", draw(railLink("Goals", "/desk#goals"), "goals")),
-      needs("/network", draw(railLink("Network", "/network"), "network")),
       needs("/gallery", draw(railLink("Library", "/gallery"), "library")),
       needs("/spaces", make("div", { className: "group spaces" }, spaces, draw(railLink("Add a space", "/spaces"), "plus"))),
       make("div", { className: "group last" },
@@ -273,14 +280,13 @@
 
   // ---- The header of the chat ----
 
-  const agent = byId("agent"), call = byId("call"), invite = byId("invite");
+  const agent = byId("agent"), call = byId("call");
   // agent.js makes this button open and close its panel. Without that file it leads to the desk.
   if (agent) agent.onclick ??= () => window.zorroPanel();
   if (call) {
     call.hidden = !canCall();
     call.onclick = () => window.zorroCall();
   }
-  if (invite) needs("/network", invite).href = "/network";
 
   async function loadName() {
     const saved = await fetch("/preferences/state").then((response) => (response.ok ? response.json() : undefined), () => undefined);
@@ -299,5 +305,6 @@
   refresh();
   document.addEventListener("visibilitychange", refresh);
   void loadName();
-  takeDraft();
+  if (composer()) window.zorroDraft(take(DRAFT));
+  if (byId("words") && take(SEARCH)) window.zorroSearch();
 })();

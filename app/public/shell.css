@@ -18,6 +18,8 @@
 #rail .item:hover { color: var(--fg); background: color-mix(in srgb, var(--mine) 60%, transparent); }
 #rail .item[aria-current] { color: var(--fg); background: var(--mine); }
 #rail .item:focus-visible { outline: 2px solid var(--go); outline-offset: -2px; }
+/* Links a plugin's page has for when shell.js is not served. They would flash up before it replaces them. */
+#rail > a:not(.item) { display: none; }
 #rail .avatar { margin-bottom: 6px; }
 #rail .avatar img { display: block; width: 34px; height: 34px; border-radius: 50%; }
 #rail .group { display: flex; flex-direction: column; align-items: center; gap: 4px; }

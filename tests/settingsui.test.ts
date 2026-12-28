@@ -23,6 +23,7 @@ import type { Plugin } from "../src/plugin.ts";
 const ROOT = join(import.meta.dirname, "..");
 const SCRIPT = join(ROOT, "app/public/settings.js");
 const script = readFileSync(SCRIPT, "utf8");
+const appearance = readFileSync(join(ROOT, "app/public/appearance.js"), "utf8");
 const servicePages = readFileSync(join(ROOT, "app/public/service-settings.js"), "utf8");
 
 interface Happening {
@@ -160,8 +161,8 @@ interface Options {
   stored?: Record<string, string>;
   protocol?: string;
   phone?: boolean;
-  /** The page has a dark look only. */
-  darkOnly?: boolean;
+  /** The page does not load appearance.js, so it has one look only. */
+  plain?: boolean;
   /** What the owner says when asked. */
   agrees?: boolean;
   window?: Record<string, unknown>;
@@ -169,7 +170,7 @@ interface Options {
 }
 
 function start(options: Options = {}) {
-  const { answers = {}, stored = {}, protocol = "http:", phone = false, darkOnly = false } = options;
+  const { answers = {}, stored = {}, protocol = "http:", phone = false, plain = false } = options;
   focused = undefined;
   const storage = new Map(Object.entries(stored));
   const session = new Map<string, string>();
@@ -183,8 +184,19 @@ function start(options: Options = {}) {
   const head = new Element("head");
   const body = new Element("body");
   html.append(head, body);
-  const look = () => head.children.find((child) => child.id === "zorro-look")!.textContent;
+  const root = {
+    dataset: html.dataset,
+    style: {
+      setProperty: (name: string, value: string) => {
+        html.style[name] = value;
+      },
+    },
+  };
+  /** What appearance.css goes by. */
+  const look = () => ({ ...html.dataset, ...html.style });
   const document = {
+    documentElement: root,
+    querySelector: () => null,
     head,
     body,
     get activeElement() {
@@ -205,10 +217,7 @@ function start(options: Options = {}) {
     },
     sessionStorage: { setItem: (key: string, value: string) => session.set(key, value) },
     addEventListener() {},
-    matchMedia: () => ({ matches: phone }),
-    getComputedStyle: () => ({
-      backgroundColor: !darkOnly && look().includes("color-scheme: light ") ? "white" : "black",
-    }),
+    matchMedia: (query: string) => ({ matches: phone && query.includes("max-width") }),
     confirm: (question: string) => {
       asked.push(question);
       return options.agrees ?? true;
@@ -249,6 +258,8 @@ function start(options: Options = {}) {
     ...options.window,
   };
   context.window = context;
+  // The pages load it first, in their head.
+  if (!plain) runInNewContext(appearance, context);
   // With its real address, so that it finds the file it imports as a browser would.
   runInNewContext(script, context, {
     filename: SCRIPT,
@@ -400,6 +411,8 @@ test("the window is a labelled dialog with every category, and opens at the one 
     ["connections", "Connectors"],
     ["general/shortcuts", "Keyboard shortcuts"],
     ["general/constructor", "General"],
+    ["payments", "Wallet"],
+    ["billing", "General"],
     ["nonsense", "General"],
   ] as const) {
     await page.settings(route);
@@ -442,7 +455,6 @@ test("every category opens with all plugins off, and has no control that does no
 test("what has no feature behind it is marked as unavailable", async () => {
   const page = start({ answers: { "/preferences/state": preferences } });
   for (const [route, label] of [
-    ["general", "Your account"],
     ["general", "Interface language"],
     ["wallet", "Wallet and payments"],
     ["passwords", "Saved passwords"],
@@ -455,6 +467,42 @@ test("what has no feature behind it is marked as unavailable", async () => {
     await page.settings(route);
     assert.match(page.row(label).textContent, /Unavailable/, label);
     assert.equal(page.row(label).all(({ tagName }) => tagName === "BUTTON").length, 0, label);
+  }
+});
+
+test("settings are for one owner, without an account, plan, invitation or network", async () => {
+  for (const phone of [false, true]) {
+    const page = start({
+      phone,
+      answers: {
+        "/preferences/state": preferences,
+        "/connections/state": { apps: [], requests: [] },
+        // Even a server that has this page gets no link to it.
+        "/network": {},
+      },
+    });
+    await page.settings();
+    for (const [index, label] of CATEGORIES.entries()) {
+      await page.categories().children[index]!.click();
+      await sleep(1);
+      assert.equal(page.title(), label);
+      assert.doesNotMatch(
+        page.content().textContent,
+        /\binvit|\bnetwork\b|other people|your account|subscri|billing|\bplans?\b|upgrade/i,
+        label,
+      );
+      const links = page.content().all(({ tagName }) => tagName === "A");
+      assert.ok(!links.some(({ href }) => String(href).startsWith("/network")), label);
+    }
+    assert.ok(!page.requests.some((request) => request.includes("/network")), "it is not even looked for");
+    for (const words of ["invite", "network", "billing", "subscribe", "account"]) {
+      await page.search(words);
+      assert.match(page.results().textContent, /No settings found/, words);
+    }
+    // General begins with real settings.
+    await page.settings("general");
+    assert.match(page.row("Name").textContent, /Zorro/);
+    assert.match(page.row("Model and thinking").textContent, /Small/);
   }
 });
 
@@ -695,25 +743,81 @@ test("another model brings its own thinking levels", async () => {
   assert.deepEqual(page.sent, [{ path: "/preferences", body: { model: "local/large", thinking: "high" } }]);
 });
 
-test("appearance is applied with CSS, kept in the browser and restored on the next page", async () => {
+test("appearance is applied at once, kept in the browser, restored on the next page and reset", async () => {
+  const defaults = {
+    zorroTheme: "dark",
+    zorroAccent: "blue",
+    zorroMotion: "full",
+    zorroSize: "1",
+    "--zorro-size": "1",
+  };
   const page = start();
-  assert.equal(page.look(), "");
+  assert.deepEqual(page.look(), defaults);
   await page.settings();
-  assert.equal(page.look(), "", "trying the looks leaves nothing behind");
-  await page.choose("Theme", "dark");
+  assert.deepEqual(page.look(), defaults, "opening the settings changes nothing");
+  assert.deepEqual(
+    ["Theme", "Accent colour", "Text size"].map((label) => page.control(label, "SELECT").value),
+    ["dark", "blue", ""],
+  );
+  assert.deepEqual(
+    page.control("Accent colour", "SELECT").children.map(({ textContent }) => textContent),
+    ["Blue", "Green", "Purple", "Orange", "Pink"],
+    "every accent has a name, not only a colour",
+  );
+  await page.choose("Theme", "light");
+  assert.equal(page.look().zorroTheme, "light");
+  assert.equal(page.status(), "Saved.");
+  await page.choose("Accent colour", "green");
   await page.choose("Text size", "1.15");
   await page.control("Reduce motion").click();
   assert.equal(page.control("Reduce motion").getAttribute("aria-checked"), "true");
-  for (const rule of [/color-scheme: dark !important/, /zoom: 1\.15/, /animation: none/])
-    assert.match(page.look(), rule);
-  const next = start({ stored: Object.fromEntries(page.storage) });
-  assert.equal(next.look(), page.look());
+  const chosen = {
+    zorroTheme: "light",
+    zorroAccent: "green",
+    zorroMotion: "less",
+    zorroSize: "1.15",
+    "--zorro-size": "1.15",
+  };
+  assert.deepEqual(page.look(), chosen);
 
-  const dark = start({ darkOnly: true });
-  await dark.settings();
-  assert.match(dark.row("Theme").textContent, /Unavailable/);
-  const odd = start({ stored: { "zorro.look.size": "9} body {display:none", "zorro.look.theme": "odd" } });
-  assert.equal(odd.look(), "");
+  const next = start({ stored: Object.fromEntries(page.storage) });
+  assert.deepEqual(next.look(), chosen);
+  await next.settings();
+  assert.equal(next.control("Theme", "SELECT").value, "light");
+  assert.equal(next.control("Reduce motion").getAttribute("aria-checked"), "true");
+  await next.settings("devices");
+  await next.control("Choices kept in this browser").click();
+  assert.deepEqual(next.look(), defaults);
+  // The look is a matter of this browser alone.
+  assert.deepEqual([page.sent, next.sent], [[], []]);
+
+  const plain = start({ plain: true });
+  await plain.settings();
+  assert.match(plain.row("Theme").textContent, /Unavailable/);
+  assert.equal(plain.row("Theme").all(({ tagName }) => tagName === "SELECT").length, 0);
+});
+
+test("Help leads to the help pages where they are served, and says so where they are not", async () => {
+  const page = start({ answers: { "/help": {} } });
+  await page.settings("help");
+  await sleep(1);
+  const link = page.control("Help pages", "A");
+  assert.equal(link.href, "/help");
+  assert.doesNotMatch(page.row("Help pages").textContent, /Unavailable/);
+  assert.deepEqual(
+    page.requests.filter((request) => request.endsWith(" /help")),
+    ["HEAD /help"],
+    "asking whether they are there does not open them",
+  );
+  await link.click();
+  assert.equal(page.dialog().open, false);
+  assert.deepEqual(page.sent, []);
+
+  const off = start();
+  await off.settings("help");
+  await sleep(1);
+  assert.match(off.row("Help pages").textContent, /has no help pages.*Unavailable/);
+  assert.equal(off.row("Help pages").all(({ tagName }) => tagName === "A").length, 0);
 });
 
 test("permission scopes: unattended work is never looser, and allowing asks first", async () => {
@@ -1307,20 +1411,15 @@ test("a blocked microphone in the desktop app points to its own menu", async () 
   assert.match(page.status(), /Allow it in the desktop app’s Options menu/);
 });
 
-test("Network and Gallery are linked where their plugins are on", async () => {
-  const page = start({ answers: { "/network": {}, "/gallery": {} } });
-  for (const [route, label, href] of [
-    ["connectors", "Network", "/network"],
-    ["files", "Gallery", "/gallery"],
-  ] as const) {
-    await page.settings(route);
-    await sleep(1);
-    assert.equal(page.control(label, "A").href, href);
-    const off = start();
-    await off.settings(route);
-    await sleep(1);
-    assert.match(off.row(label).textContent, /Unavailable/);
-  }
+test("Gallery is linked where its plugin is on", async () => {
+  const page = start({ answers: { "/gallery": {} } });
+  await page.settings("files");
+  await sleep(1);
+  assert.equal(page.control("Gallery", "A").href, "/gallery");
+  const off = start();
+  await off.settings("files");
+  await sleep(1);
+  assert.match(off.row("Gallery").textContent, /Unavailable/);
 });
 
 test("a question is drafted, never sent", async () => {

@@ -311,7 +311,11 @@ test("desk tabs load, a new goal and file are kept, and old desk links still wor
   const { clean, openChat, origin, page } = await fixture(t);
   await openChat();
   await page.goto(`${origin}/desk`);
+  // The tabs are in the popup beside the heading, which stays closed until the owner opens it.
   const tabs = page.getByRole("navigation", { name: "Desk" });
+  await tabs.waitFor({ state: "hidden" });
+  await morePages(page).locator("summary").click();
+  await tabs.waitFor();
   const names = await tabs.getByRole("link").allTextContents();
   assert.deepEqual(names, [
     "Feed",
@@ -324,18 +328,26 @@ test("desk tabs load, a new goal and file are kept, and old desk links still wor
     "Activity",
     "Settings",
   ]);
+  const reading = ["Feed", "Ideas", "Goals"];
   for (const name of names) {
-    await tabs.getByRole("link", { name, exact: true }).click();
+    await follow(page, name);
     await heading(page, name);
+    // Choosing a tab closes the popup, and the keyboard goes on from the new heading.
+    await tabs.waitFor({ state: "hidden" });
+    await page.locator("h1:focus", { hasText: name }).waitFor();
+    assert.deepEqual(await page.locator("#tabs a[aria-current=page]").allTextContents(), [name]);
     await page.locator("#status", { hasText: "Loading…" }).waitFor({ state: "detached" });
     await page.locator("section > *").first().waitFor();
     assert.equal(await page.locator("#status").textContent(), "", name);
+    const column = await page.locator("body > main").boundingBox();
+    assert.equal(column?.width, reading.includes(name) ? 600 : 800, `the width of ${name}`);
   }
   // Preferences still links to this tab by its old name.
   await page.goto(`${origin}/desk#memory`);
   await heading(page, "Reflections and skills");
 
-  await tabs.getByRole("link", { name: "Goals" }).click();
+  await follow(page, "Goals");
+  await heading(page, "Goals");
   await page.getByLabel("Title", { exact: true }).fill("Learn to sail");
   await page.getByRole("button", { name: "Save" }).click();
   const goal = page.locator("article h2", { hasText: "Learn to sail" });

@@ -1,6 +1,7 @@
 /**
- * The goals on the desk. `await zorroGoals(root)` puts them in `root`, which may still be a fragment, and rejects when
- * they cannot be loaded. "/desk#goals?goal=<id>" also opens that goal.
+ * The goals on the desk. `await zorroGoals(root, tools)` puts them in `root`, which may still be a fragment, and rejects
+ * when they cannot be loaded. Buttons for all goals go in `tools`, or above the goals without it. The desk has the styles
+ * for `.tools` and `.menu`, and closes the menus. "/desk#goals?goal=<id>" also opens that goal.
  */
 (() => {
   const DRAFT = "zorro:draft";
@@ -8,13 +9,30 @@
   const CSS = `
 .outcomes,.outcome-dialog{--blue:#6ea8fe;--blue-fill:#2563eb}
 .outcomes [hidden],.outcome-dialog [hidden]{display:none!important}
-.outcomes .bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin:28px 0 8px}
+.outcomes .bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin:20px 0 4px}
+.outcomes .bar h2{font-size:15px}
 .outcomes .bar h2:focus{outline:none}
 .outcomes .bar label{display:flex;align-items:center;gap:8px;margin:0}
-.outcomes .bar select{margin:0}
-.outcomes article{margin:10px 0}
+.outcomes .bar select{margin:0;min-height:36px;padding:4px 10px;font-size:14px}
+.outcomes .part{margin:24px 0 4px;font-size:15px}
+.outcomes article{position:relative;margin:0;padding:14px 10px;border:0;border-radius:14px;background:none}
+.outcomes article:hover{background:var(--paper,#1c1d21)}
+.outcomes article h2{font-size:16px;line-height:1.4}
+.outcomes article p{margin:4px 0}
+.outcomes article small{margin:2px 0}
+.outcomes article h2 .open::after{content:"";position:absolute;inset:0;border-radius:14px}
+.outcomes article .tick,.outcomes article ul{position:relative;z-index:1}
+.outcomes article ul{width:fit-content;max-width:100%}
+.outcomes .menu{margin:-6px -4px 0 0}
+.outcomes .about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.outcomes .dot,.outcome-dialog .dot{display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:var(--dim,#8b8f98);vertical-align:1px}
+.outcomes .dot.tracked,.outcome-dialog .dot.tracked{background:#4fd08a;box-shadow:0 0 0 3px #4fd08a33}
+.outcomes .line>.dot{flex:none;margin:8px 0 0}
+.outcomes form{margin:12px 0 24px;padding:18px}
+.outcomes form label{margin:14px 0 0;color:var(--fg,#ececf1)}
+.outcomes form small{margin:4px 0 0}
 .outcomes .line,.outcome-dialog .line{display:flex;align-items:flex-start;gap:12px}
-.outcomes .line>:last-child,.outcome-dialog .line>:last-child{flex:1;min-width:0}
+.outcomes .line>.words,.outcome-dialog .line>.words{flex:1;min-width:0}
 .outcomes .tick,.outcome-dialog .tick{appearance:none;flex:none;width:24px;height:24px;margin:0;padding:0;border:2px solid var(--dim,#8b8f98);border-radius:50%;background:none;cursor:pointer;display:grid;place-items:center}
 .outcomes .tick:checked,.outcome-dialog .tick:checked{background:var(--blue-fill);border-color:var(--blue-fill)}
 .outcomes .tick:checked::after,.outcome-dialog .tick:checked::after{content:"";width:5px;height:10px;margin-top:-3px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
@@ -27,7 +45,7 @@
 .outcomes button.finished,.outcome-dialog button.finished{color:var(--dim,#8b8f98);text-decoration:line-through}
 .outcomes button.primary,.outcome-dialog button.primary{background:var(--blue-fill);border-color:var(--blue-fill);color:#fff}
 .outcomes .problem:not(:empty),.outcome-dialog .problem:not(:empty){color:var(--blue);margin:10px 0}
-.outcome-dialog{width:min(720px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);padding:0 24px 24px;overflow:auto;border:1px solid var(--line,#2e3036);border-radius:20px;background:var(--paper,#1c1d21);color:var(--fg,#ececf1)}
+.outcome-dialog{width:min(580px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);padding:0 24px 24px;overflow:auto;border:1px solid var(--line,#2e3036);border-radius:20px;background:var(--paper,#1c1d21);color:var(--fg,#ececf1)}
 .outcome-dialog::backdrop{background:#000a}
 .outcome-dialog header{position:sticky;top:0;z-index:1;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:20px 0 12px;background:inherit}
 .outcome-dialog header h2:focus{outline:none}
@@ -41,9 +59,12 @@
 .outcome-dialog a{color:var(--blue)}
 @media(max-width:720px){.outcome-dialog{padding:0 16px 16px}}
 `;
+  const byUpdate = (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+  /** `share` tells how much of a goal is done, from 0 to 1. */
   const SORTS = {
-    updated: ["Recently updated", (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)],
+    updated: ["Recently updated", byUpdate],
     created: ["Newest first", (a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)],
+    progress: ["Closest to done", (a, b, share) => share(b) - share(a) || byUpdate(a, b)],
     title: ["Title", (a, b) => a.title.localeCompare(b.title)],
   };
   const STATUS = { active: "Active", done: "Completed", dropped: "Archived" };
@@ -189,27 +210,36 @@
     }
   }
 
-  /** `fields` are [name, label, value, kind], with the kind "area", "required" or nothing. */
+  /** `fields` are [name, label, value, kind, hint], with the kind "area", "required" or nothing. */
   function buildForm({ key, fields, submit, status, save, keep }) {
-    const inputs = fields.map(([name, , value = "", kind]) => {
-      const input = el(kind === "area" ? "textarea" : "input", { name, value, required: kind === "required" });
+    const hintId = (name) => "outcome-" + key + "-" + name + "-hint";
+    const inputs = fields.map(([name, , value = "", kind, hint]) => {
+      const input = el(kind === "area" ? "textarea" : "input", {
+        name,
+        value,
+        required: kind === "required",
+        "aria-describedby": hint && hintId(name),
+      });
       keep?.add(key + ":" + name, input);
       return input;
     });
     const read = () => Object.fromEntries(inputs.map((input) => [input.name, input.value.trim()]));
     const button = el("button", { type: "submit", className: "primary", textContent: submit });
-    const labels = fields.map(([, label], index) => el("label", {}, label, inputs[index]));
+    const labels = fields.map(([name, label, , , hint], index) => [
+      el("label", {}, label, inputs[index]),
+      hint && el("small", { id: hintId(name), textContent: hint }),
+    ]);
     const form = el("form", {}, labels, button);
     form.onsubmit = (event) => {
       event.preventDefault();
       return run(button, status, () => save(read()));
     };
-    return { form, read };
+    return { form, read, first: inputs[0] };
   }
 
   let closeOpened;
 
-  window.zorroGoals = async (root) => {
+  window.zorroGoals = async (root, place) => {
     addStyle();
     closeOpened?.();
     let goals = [];
@@ -219,8 +249,23 @@
     };
     const byId = (id) => goals.find((goal) => goal.id === id);
     const partsOf = (goal) => goals.filter((other) => other.parent === goal.id);
+    /** The parts that count, and how many of them are done. */
+    const progressOf = (goal) => {
+      const parts = partsOf(goal).filter((part) => part.status !== "dropped");
+      return { parts, finished: parts.filter((part) => part.status === "done").length };
+    };
+    const shareDone = (goal) => {
+      const { parts, finished } = progressOf(goal);
+      return parts.length ? finished / parts.length : 0;
+    };
     const mutedBy = (goal) =>
       goal.muted ? "Muted" : goal.parent && byId(goal.parent)?.muted ? "Muted with its main goal" : "";
+    /** Whether Zorro keeps the goal in mind: it does so for active goals that are not muted. */
+    const dot = (goal) => {
+      const tracked = goal.status === "active" && !mutedBy(goal);
+      const label = tracked ? "Tracked by Zorro" : "Not tracked by Zorro";
+      return el("span", { className: tracked ? "dot tracked" : "dot", role: "img", "aria-label": label, title: label });
+    };
     /** An active part of a goal that is over stands on its own, so it stays in view. */
     const isMain = (goal) => {
       const parent = goal.parent && byId(goal.parent);
@@ -278,16 +323,43 @@
           : tick(goal, keep, prefix + "tick:" + goal.id, problem, after),
         el(
           "div",
-          {},
+          { className: "words" },
           opener(goal, keep, prefix + "open:" + goal.id),
           goal.status === "dropped" && el("small", { textContent: "Archived" }),
         ),
       );
     const afterTick = (key) => listMemory.focus(key, listTitle);
 
+    /** What can be done without opening the goal. Completing it has the checkbox. */
+    function overflow(goal) {
+      const choice = (label, work) => {
+        const node = el("button", { type: "button", textContent: label });
+        node.onclick = () => run(node, status, work);
+        return node;
+      };
+      const change = async (path, values) => {
+        await call(path, { id: goal.id, ...values });
+        await refresh();
+        listMemory.focus("open:" + goal.id, listTitle);
+      };
+      return el(
+        "details",
+        { className: "menu" },
+        el("summary", { textContent: "⋯", "aria-label": "More for " + goal.title }),
+        el(
+          "div",
+          {},
+          choice("Work on this in chat", () => draft(talkPrompt(goal))),
+          choice(goal.muted ? "Unmute" : "Mute", () => change("/goals/mute", { muted: !goal.muted })),
+          goal.status === "dropped"
+            ? choice("Reopen", () => change("/goals", { status: "active" }))
+            : choice("Archive", () => change("/goals", { status: "dropped" })),
+        ),
+      );
+    }
+
     function card(goal) {
-      const parts = partsOf(goal).filter((part) => part.status !== "dropped");
-      const finished = parts.filter((part) => part.status === "done").length;
+      const { parts, finished } = progressOf(goal);
       // An active part of a finished goal has a card of its own.
       const shown = parts.filter((part) => !isMain(part));
       const facts = [
@@ -302,13 +374,14 @@
       return el(
         "article",
         { className: "line" },
+        dot(goal),
         goal.status !== "dropped" && tick(goal, listMemory, "tick:" + goal.id, status, afterTick),
         el(
           "div",
-          {},
+          { className: "words" },
           el("h2", {}, opener(goal, listMemory, "open:" + goal.id)),
           facts.length > 0 && el("small", { textContent: facts.join(" · ") }),
-          about && el("p", { textContent: about }),
+          about && el("p", { className: "about", textContent: about }),
           goal.status === "active" && goal.next && el("p", { textContent: "Next · " + goal.next }),
           shown.length > 0 &&
             el(
@@ -317,6 +390,7 @@
               shown.map((part) => partRow(part, listMemory, "", status, afterTick)),
             ),
         ),
+        overflow(goal),
       );
     }
 
@@ -346,10 +420,83 @@
       } catch {}
       drawList();
     };
+    const sorting = el("label", {}, "Sort by", sort);
+
+    const tools = place ?? el("div", { className: "tools" });
+    /** Not drawn again with the list, so a half-typed goal stays. */
+    const newGoal = el("div", { id: "outcome-new" });
+    let adding = false;
+    let firstField;
+    const add = el("button", {
+      type: "button",
+      className: "main",
+      textContent: "New goal",
+      "aria-controls": "outcome-new",
+      onclick: () => {
+        adding = !adding;
+        showNew();
+        if (adding) firstField.focus();
+      },
+    });
+    const cancel = el("button", {
+      type: "button",
+      textContent: "Cancel",
+      onclick: () => {
+        adding = false;
+        drawNew();
+        add.focus();
+      },
+    });
+    /** Without any goal the form is what there is to do, so it needs no button that opens it. */
+    function showNew() {
+      newGoal.hidden = !adding && goals.length > 0;
+      cancel.hidden = !goals.length;
+      add.setAttribute("aria-expanded", String(adding));
+      if (!goals.length) add.remove();
+      // Moving it to where it already is would take the focus from it.
+      else if (add.parentNode !== tools) tools.append(add);
+    }
+    function drawNew() {
+      const { form, read, first } = buildForm({
+        key: "new",
+        submit: "Save",
+        fields: [
+          ["title", "Title", "", "required", "What do you want to achieve? A few words are enough."],
+          ["why", "Why it matters", "", undefined, "Optional. What will be different once you are there?"],
+          ["next", "Next step", "", undefined, "Optional. The smallest thing that gets you going."],
+        ],
+        status,
+        save: async (values) => {
+          const { goal } = await call("/goals", { ...values, create: true });
+          adding = false;
+          drawNew();
+          await refresh();
+          listMemory.focus("open:" + goal.id, listTitle);
+        },
+      });
+      firstField = first;
+      form.prepend(
+        el("h2", { textContent: "New goal" }),
+        el("p", { textContent: "Fill it in here, or let Zorro ask you one question at a time in the chat." }),
+      );
+      form.append(
+        el("button", {
+          type: "button",
+          textContent: "Set up in chat",
+          onclick: () => draft(setupPrompt(read().title)),
+        }),
+        cancel,
+      );
+      newGoal.replaceChildren(form);
+      showNew();
+    }
 
     function drawList() {
+      showNew();
+      sorting.hidden = goals.length < 2;
       listMemory.redraw(() => {
-        const main = goals.filter(isMain).sort(SORTS[sort.value][1]);
+        const compare = SORTS[sort.value][1];
+        const main = goals.filter(isMain).sort((a, b) => compare(a, b, shareDone));
         const having = (wanted) => main.filter((goal) => goal.status === wanted);
         const active = having("active");
         const completed = having("done");
@@ -358,7 +505,7 @@
           ...(active.length
             ? active.map(card)
             : [el("p", { textContent: goals.length ? "No active goals." : "No goals yet." })]),
-          ...(completed.length ? [el("h2", { textContent: "Completed" })] : []),
+          ...(completed.length ? [el("h2", { className: "part", textContent: "Completed" })] : []),
           ...[...months(completed)].map(([month, group]) =>
             fold("month:" + month, month + " · " + group.length, group.map(card)),
           ),
@@ -684,6 +831,7 @@
               el(
                 "small",
                 {},
+                dot(goal),
                 STATUS[goal.status],
                 goal.completedAt && " · ",
                 goal.completedAt && date(goal.completedAt),
@@ -764,45 +912,16 @@
     }
 
     await load();
-    drawList();
-
-    /** The form is not drawn again with the list, so a half-typed goal stays. */
-    const newGoal = el("div");
-    const drawNew = () => {
-      const { form, read } = buildForm({
-        key: "new",
-        submit: "Save",
-        fields: [
-          ["title", "Title", "", "required"],
-          ["why", "Why it matters"],
-          ["next", "Next step"],
-        ],
-        status,
-        save: async (values) => {
-          const { goal } = await call("/goals", { ...values, create: true });
-          drawNew();
-          await refresh();
-          listMemory.focus("open:" + goal.id, listTitle);
-        },
-      });
-      form.prepend(el("h2", { textContent: "New goal" }));
-      form.append(
-        el("button", {
-          type: "button",
-          textContent: "Set up in chat",
-          onclick: () => draft(setupPrompt(read().title)),
-        }),
-      );
-      newGoal.replaceChildren(form);
-    };
     drawNew();
+    drawList();
     root.append(
       el(
         "div",
         { className: "outcomes" },
+        !place && tools,
         newGoal,
         status,
-        el("div", { className: "bar" }, listTitle, el("label", {}, "Sort by", sort)),
+        el("div", { className: "bar" }, listTitle, sorting),
         list,
       ),
     );

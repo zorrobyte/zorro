@@ -1,39 +1,83 @@
-// Feed and Ideas for the desk: `await window.zorroStream(root, "feed" | "ideas")` fills `root`, or throws when the
-// entries cannot be loaded. Only "Start in chat" and the buttons that repeat it send anything. The other buttons that
-// lead to the chat prepare a message, which the owner sends or discards.
+// Feed and Ideas for the desk: `await window.zorroStream(root, "feed" | "ideas", tools)` fills `root`, or throws when
+// the entries cannot be loaded. Buttons for the whole tab go in `tools`, or above the entries without it. Only "Start in
+// chat" and the buttons that repeat it send anything. The other buttons that lead to the chat prepare a message, which
+// the owner sends or discards. The desk has the styles for `.tools`, `.icon` and `.menu`, and closes the menus.
 (() => {
+  /** A colour and a drawing for each kind of update and each category of ideas. */
+  const LOOKS = {
+    update: ["#f5b942", '<path d="M12 3.5l2.2 6.3 6.3 2.2-6.3 2.2L12 20.500l-2.2-6.300L3.500 12l6.300-2.200z" fill="currentColor" fill-opacity=".3"/>'],
+    chat: ["#5cc8ff", '<path d="M20 11.500a7.500 7.500 0 0 1-7.500 7.500H5l1.400-2.900A7.500 7.500 0 1 1 20 11.500z" fill="currentColor" fill-opacity=".25"/><path d="M9 10h7M9 13.500h4.500"/>'],
+    web: ["#7aa2ff", '<circle cx="12" cy="12" r="8.500" fill="currentColor" fill-opacity=".22"/><path d="M3.500 12h17M12 3.500c5 5.500 5 11.500 0 17M12 3.500c-5 5.500-5 11.500 0 17"/>'],
+    briefing: ["#ff8a65", '<circle cx="11.500" cy="12.500" r="8" fill="currentColor" fill-opacity=".22"/><circle cx="11.500" cy="12.500" r="3.500"/><path d="M11.500 12.500L20 4M17 4h3v3"/>'],
+    productivity: ["#4fd08a", '<rect x="4.500" y="4" width="15" height="16" rx="3" fill="currentColor" fill-opacity=".22"/><path d="M8 9l1.300 1.300L11.500 8M8 15l1.300 1.300 2.200-2.300M14 9.500h2.500M14 15.500h2.500"/>'],
+    learning: ["#a78bfa", '<path d="M12 7c-2-1.700-4.700-2-8-2v13c3.300 0 6 .3 8 2 2-1.700 4.700-2 8-2V5c-3.300 0-6 .3-8 2z" fill="currentColor" fill-opacity=".25"/><path d="M12 7v13"/>'],
+    creative: ["#f472b6", '<path d="M12 4a8 8 0 1 0 0 16c1.600 0 2-1 1.600-2.200-.5-1.600.4-2.800 2-2.800H18c1.300 0 2-1.200 2-3a8 8 0 0 0-8-8z" fill="currentColor" fill-opacity=".25"/><path d="M8 10h.01M12 8h.01M16 10h.01M8 14h.01" stroke-width="2.600"/>'],
+    wellbeing: ["#fb7185", '<path d="M12 20C5 15.500 3.500 12 3.500 9A4.500 4.500 0 0 1 12 7a4.500 4.500 0 0 1 8.500 2c0 3-1.500 6.500-8.500 11z" fill="currentColor" fill-opacity=".28"/>'],
+    home: ["#fbbf24", '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z" fill="currentColor" fill-opacity=".25"/><path d="M10 20v-5.500h4V20"/>'],
+    money: ["#34d399", '<ellipse cx="12" cy="7" rx="7.500" ry="3" fill="currentColor" fill-opacity=".35"/><path d="M4.500 7v5c0 1.700 3.300 3 7.500 3s7.500-1.300 7.500-3V7M4.500 12v5c0 1.700 3.300 3 7.500 3s7.500-1.300 7.500-3v-5"/>'],
+    people: ["#38bdf8", '<circle cx="9" cy="8.500" r="3.500" fill="currentColor" fill-opacity=".3"/><path d="M2.500 19.500a6.500 6.500 0 0 1 13 0zM15.500 5.500a3.300 3.300 0 0 1 0 6.200M18 14.500a6 6 0 0 1 3.500 5"/>'],
+    other: ["#facc15", '<path d="M8.500 14.500a6 6 0 1 1 7 0c-.6.5-.9 1.200-.9 3H9.400c0-1.800-.3-2.500-.9-3z" fill="currentColor" fill-opacity=".28"/><path d="M10 20.500h4"/>'],
+  };
+  const SIGNS = {
+    search: '<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4 4"/>',
+    sliders: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/>',
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  };
+  const svg = (drawing, size) =>
+    `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${drawing}</svg>`;
+
   const CSS = `
-.zstream{--zs-card:#1b1b1d;--zs-raised:#262629;--zs-line:#343438;--zs-fg:#ececee;--zs-dim:#a3a3ab;--zs-blue:#2563eb;--zs-link:#7fb0ff;color:var(--zs-fg)}
-.zstream [hidden]{display:none!important}
-.zstream article,.zstream .zs-brief{background:var(--zs-card);color:var(--zs-fg);border:1px solid var(--zs-line);border-radius:18px;padding:20px;margin:0;overflow-wrap:anywhere}
-.zstream .zs-brief{margin:0 0 16px;padding:12px 20px}
-.zstream .zs-brief form{background:none;border:0;padding:0;margin:8px 0}
-.zstream .zs-list{display:grid;gap:14px}
-.zstream small,.zstream summary,.zstream label{color:var(--zs-dim)}
-.zstream a{color:var(--zs-link)}
-.zstream blockquote{border-left-color:var(--zs-line)}
-.zstream button{background:var(--zs-raised);color:var(--zs-fg);border:1px solid var(--zs-line);border-radius:999px;min-height:42px;padding:8px 16px}
-.zstream button:hover{border-color:var(--zs-dim)}
-.zstream button.main,.zstream button[type=submit]{background:var(--zs-blue);border-color:var(--zs-blue);color:#fff}
-.zstream button[aria-pressed=true]{border-color:var(--zs-link);color:var(--zs-link)}
-.zstream :focus-visible{outline:2px solid var(--zs-link);outline-offset:2px}
-.zstream textarea{background:#111113;color:var(--zs-fg);border:1px solid var(--zs-line);border-radius:12px}
-.zstream .zs-actions,.zstream .zs-filters{display:flex;flex-wrap:wrap;gap:8px}
-.zstream .zs-actions{margin-top:14px}
-.zstream .zs-filters{margin:0 0 16px}
-.zstream .zs-actions button,.zstream .zs-filters button{margin:0}
-.zstream .zs-source{margin:12px 0}
-.zstream .zs-run{margin-top:14px;padding-top:12px;border-top:1px solid var(--zs-line)}
-.zstream .zs-search{display:flex;flex-wrap:wrap;align-items:end;gap:8px;background:none;border:0;padding:0;margin:0 0 16px}
-.zstream .zs-search label{flex:1 1 200px}
-.zstream input{background:#111113;color:var(--zs-fg);border:1px solid var(--zs-line);border-radius:12px}
-.zstream .zs-notice:not(:empty){margin:0 0 14px;color:var(--zs-dim)}
-.zstream dialog{background:var(--zs-card);color:var(--zs-fg);border:1px solid var(--zs-line);border-radius:22px;padding:26px;width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - 48px);overflow:auto;overflow-wrap:anywhere}
-.zstream dialog::backdrop{background:rgb(0 0 0/.65)}
-.zstream dialog h3{margin:20px 0 6px}
+.zstream{--zs-heart:#fb7185}
+.zstream article{position:relative;display:flex;align-items:flex-start;gap:12px;margin:0;padding:18px 0;border:0;border-radius:0;background:none}
+.zstream .zs-list>div+div>article{border-top:1px solid var(--line)}
+.zstream article.zs-row{padding:12px;border-radius:14px}
+.zstream .zs-list>div+div>article.zs-row{border-top:0}
+.zstream article.zs-row:hover{background:var(--paper)}
+.zstream article.zs-empty{display:block;padding:32px 0;text-align:center}
+.zstream article.zs-gone{align-items:center;justify-content:space-between}
+.zstream .zs-look{flex:none;display:grid;place-items:center;width:38px;height:38px;border-radius:12px;color:var(--zs-look);background:color-mix(in srgb,var(--zs-look) 16%,transparent)}
+.zstream .zs-main{flex:1;min-width:0}
+.zstream h2,.zstream h3{font-size:16px;line-height:1.35;letter-spacing:-.1px;overflow-wrap:anywhere}
+.zstream p{margin:4px 0}
+.zstream small{margin:0;font-size:13px}
+.zstream .zs-group{margin-top:22px}
+.zstream .zs-group>h2{margin:0 0 4px 12px;color:var(--dim);font-size:13px;font-weight:600}
+.zstream .zs-row p{color:var(--dim);font-size:14px;line-height:1.45}
+.zstream .zs-row .zs-main>p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.zstream button.zs-open{all:unset;cursor:pointer;overflow-wrap:anywhere}
+.zstream button.zs-open::after{content:"";position:absolute;inset:0;border-radius:14px}
+.zstream button.zs-open:focus-visible::after{outline:2px solid var(--accent);outline-offset:-2px}
+.zstream .zs-side,.zstream .zs-run{position:relative}
+.zstream .zs-side{display:flex;flex:none;margin:-4px -6px 0 0}
+.zstream .zs-heart[aria-pressed=true]{color:var(--zs-heart)}
+.zstream .zs-actions,.zstream .zs-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.zstream .zs-actions{margin-top:10px}
+.zstream .zs-filters{margin:4px 0 0}
+.zstream .zs-actions>button:not(.icon),.zstream .zs-filters button,.zstream .zs-gone button{margin:0;min-height:36px;padding:6px 14px;border-radius:999px}
+.zstream .zs-filters button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+.zstream .zs-from{margin:6px 0 0}
+.zstream .zs-from>summary{font-size:13px}
+.zstream .zs-source{margin:10px 0}
+.zstream .zs-run{margin-top:8px}
+.zstream .zs-search{display:flex;align-items:flex-end;gap:8px;margin:0 0 8px;padding:0;border:0;background:none}
+.zstream .zs-search label{flex:1;min-width:0;margin:0}
+.zstream .zs-search button{margin:0}
+.zstream .zs-notice:empty{display:none}
+.zstream .zs-notice,.zstream .zs-off{color:var(--dim);font-size:14px}
+.zstream .zs-problem{color:var(--bad)}
+.zstream .zs-problem:empty{display:none}
+.zstream dialog{width:min(520px,calc(100vw - 24px));max-height:calc(100dvh - 48px);padding:24px;overflow:auto;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:22px;background:var(--paper);color:var(--fg)}
+.zstream dialog::backdrop{background:rgb(0 0 0/.6)}
+.zstream dialog h2{margin:12px 0 6px;font-size:20px}
+.zstream dialog h3{margin:20px 0 4px;font-size:15px}
 .zstream dialog ul{margin:0;padding-left:20px}
-@media(min-width:1000px){.zstream .zs-ideas{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:720px){.zstream article{padding:16px}.zstream dialog{padding:18px}}`;
+.zstream dialog form{margin:0;padding:0;border:0;background:none}
+.zstream dialog .zs-cta{position:sticky;bottom:-24px;margin:20px -24px -24px;padding:14px 24px;border-top:1px solid var(--line);background:var(--paper)}
+@media(max-width:720px){.zstream dialog{padding:18px}.zstream dialog .zs-cta{bottom:-18px;margin:18px -18px -18px;padding:12px 18px}}
+@media(pointer:coarse){.zstream .zs-actions>button:not(.icon),.zstream .zs-filters button,.zstream .zs-gone button{min-height:44px}}
+${Object.entries(LOOKS)
+  .map(([name, [colour]]) => `.zs-${name}{--zs-look:${colour}}`)
+  .join("\n")}`;
 
   const kinds = { feed: "Update", briefing: "Goal briefing" };
   const categories = {
@@ -46,7 +90,15 @@
     people: "People",
     other: "Other",
   };
-  const categoryName = (key) => (Object.hasOwn(categories, key) ? categories[key] : categories.other);
+  const categoryOf = ({ category }) => (Object.hasOwn(categories, category) ? category : "other");
+  /** Ideas look like their category, and updates like where they come from. */
+  function lookOf(item) {
+    if (item.kind === "idea") return categoryOf(item);
+    if (item.kind === "briefing") return "briefing";
+    const href = item.sources[0]?.href ?? "";
+    if (href.startsWith("https://")) return "web";
+    return href.startsWith("/#thread/") ? "chat" : "update";
+  }
 
   function node(parent, tag, text, className) {
     const el = document.createElement(tag);
@@ -54,6 +106,12 @@
     if (className) el.className = className;
     parent.append(el);
     return el;
+  }
+  /** Only drawings from this file become markup. */
+  function look(parent, name) {
+    const el = node(parent, "span", undefined, `zs-look zs-${name}`);
+    el.setAttribute("aria-hidden", "true");
+    el.innerHTML = svg(LOOKS[name][1], 22);
   }
 
   async function api(path, body) {
@@ -92,19 +150,56 @@
     el.title = new Date(at).toLocaleString();
   }
 
+  function outward(link, href) {
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+  }
+  /** Without the punctuation of the sentence around it. A closing bracket stays when the address opens it. */
+  function addressIn(raw) {
+    let address = raw;
+    while (/[.,;:!?)\]}*]$/.test(address)) {
+      if (address.endsWith(")") && address.split("(").length === address.split(")").length) break;
+      address = address.slice(0, -1);
+    }
+    return address;
+  }
+  /** "https://bank.example@elsewhere.example" leads elsewhere, so an address with a user name is only text. */
+  function isPlain(address) {
+    if (!URL.canParse(address)) return false;
+    const { protocol, username, password } = new URL(address);
+    return protocol === "https:" && !username && !password;
+  }
+  /** A paragraph in which secure addresses are links. They show where they lead, and all else stays text. */
+  function prose(parent, text) {
+    const el = node(parent, "p");
+    let from = 0;
+    for (const { 0: raw, index } of text.matchAll(/https:\/\/[^\s<>"'`]+/g)) {
+      const address = addressIn(raw);
+      if (!isPlain(address)) continue;
+      if (index > from) node(el, "span", text.slice(from, index));
+      outward(node(el, "a", address.slice("https://".length)), address);
+      from = index + address.length;
+    }
+    if (!from) el.textContent = text;
+    else if (from < text.length) node(el, "span", text.slice(from));
+  }
+
   /** Hands a message to the chat box. The owner reads it there and decides whether to send it. */
   function draft(text) {
     if (typeof window.zorroDraft === "function") return window.zorroDraft(text);
     sessionStorage.setItem("zorro:draft", text);
     location.assign("/");
   }
+  const CAREFULLY = "Tell me what you would do first, and ask before you change or send anything.";
   const discussText = ({ title, text }) => `Let's talk about "${title}":\n\n${text}\n\n`;
+  const doText = ({ title, text }) => `Let's act on "${title}":\n\n${text}\n\n${CAREFULLY}`;
   const ideaText = ({ title, text, includes }) =>
     [
       `I'd like to try this idea: ${title}`,
       text,
       ...(includes.length ? [includes.map((entry) => `- ${entry}`).join("\n")] : []),
-      "Tell me what you would do first, and ask before you change or send anything.",
+      CAREFULLY,
     ].join("\n\n");
 
   /** An answer in the chat is Zorro's word. Only the owner can tell whether the work was really done. */
@@ -147,8 +242,9 @@
   }
 
   /** One rendering of a tab. It keeps its own container, since the desk may pass a fragment that it empties later. */
-  function view(root, tab) {
+  function view(root, tab, place) {
     const box = node(root, "div", undefined, "zstream");
+    const tools = place ?? node(box, "div", undefined, "tools");
     const notice = node(box, "p", undefined, "zs-notice");
     notice.setAttribute("role", "status");
     const tell = (text) => {
@@ -174,21 +270,31 @@
       };
       return el;
     }
+    /** A round button with only a sign, so its name is a label. */
+    function signButton(parent, sign, label, act) {
+      const el = button(parent, "", act, "icon");
+      el.innerHTML = svg(sign, 20);
+      el.setAttribute("aria-label", label);
+      el.title = label;
+      return el;
+    }
+
+    /** Closing it, also with Escape, removes it. The browser then gives the focus back to what opened it. */
+    function modal(label) {
+      const dialog = node(box, "dialog");
+      dialog.setAttribute("aria-label", label);
+      dialog.onclose = () => dialog.remove();
+      return dialog;
+    }
 
     function sources(parent, item) {
       for (const { label, href, at, quote } of item.sources) {
         const block = node(parent, "div", undefined, "zs-source");
         const line = node(block, "small");
         // Only this site and secure pages. "//host" would be another site.
-        const web = href?.startsWith("https://");
-        if (web || (href?.startsWith("/") && !href.startsWith("//"))) {
-          const link = node(line, "a", label);
-          link.href = href;
-          if (web) {
-            link.target = "_blank";
-            link.rel = "noreferrer";
-          }
-        } else node(line, "span", label);
+        if (href?.startsWith("https://")) outward(node(line, "a", label), href);
+        else if (href?.startsWith("/") && !href.startsWith("//")) node(line, "a", label).href = href;
+        else node(line, "span", label);
         if (at) {
           node(line, "span", " · ");
           time(line, at);
@@ -196,22 +302,39 @@
         node(block, "blockquote", quote);
       }
     }
+    function versions(parent, { previous }) {
+      if (!previous.length) return;
+      const old = node(parent, "details");
+      node(old, "summary", "Earlier versions");
+      for (const version of previous) {
+        time(node(old, "small"), version.at);
+        prose(old, version.text);
+      }
+    }
 
     function heart(parent, item) {
-      const el = button(parent, "", async () => {
-        const { hearted } = await api("/intelligence/heart", { id: item.id, hearted: !item.hearted });
-        item.hearted = hearted;
-        show();
-      });
+      const el = button(
+        parent,
+        "",
+        async () => {
+          const { hearted } = await api("/intelligence/heart", { id: item.id, hearted: !item.hearted });
+          item.hearted = hearted;
+          show();
+        },
+        "icon zs-heart",
+      );
+      el.setAttribute("aria-label", "Like");
+      el.title = "Like";
       const show = () => {
-        el.textContent = item.hearted ? "♥ Liked" : "♡ Like";
+        el.textContent = item.hearted ? "♥" : "♡";
         el.setAttribute("aria-pressed", String(item.hearted));
       };
       show();
     }
 
-    function provenance(parent, item, remove) {
-      const block = node(parent, "details");
+    /** Where an update comes from, folded to one line. */
+    function provenance(parent, item) {
+      const block = node(parent, "details", undefined, "zs-from");
       const from = [...new Set(item.sources.map(({ label }) => label))].join(", ");
       const summary = node(block, "summary", `Based on: ${from || "no recorded source"}`);
       const newest = Math.max(0, ...item.sources.map(({ at }) => at ?? 0));
@@ -219,87 +342,117 @@
         node(summary, "span", " · ");
         time(summary, newest);
       }
+      if (item.reason) node(block, "p", `Why you see this: ${item.reason}`);
       sources(block, item);
-      if (item.previous.length) {
-        const old = node(block, "details");
-        node(old, "summary", "Earlier versions");
-        for (const version of item.previous) {
-          time(node(old, "small"), version.at);
-          node(old, "p", version.text);
-        }
-      }
-      button(block, "Remove", async () => {
-        if (!confirm("Remove this entry and related insights based on the same evidence?")) return;
-        const { removed } = await api("/intelligence/remove", { id: item.id });
-        remove(removed);
+      versions(block, item);
+    }
+
+    /** The brief and the switch of the feed. Nothing changes before Save, which sends only what is different. */
+    function preferences(saved, nextReviewAt, enabled) {
+      let brief = saved?.text ?? "";
+      const off = node(
+        box,
+        "p",
+        "The feed is off. What is here stays, and nothing new is added.",
+        "zs-off",
+      );
+      off.hidden = enabled;
+
+      signButton(tools, SIGNS.sliders, "Feed settings", () => {
+        const dialog = modal("Feed settings");
+        node(dialog, "h2", "Feed settings");
+        const form = node(dialog, "form");
+        const input = node(node(form, "label", "What should your feed cover?"), "textarea");
+        input.maxLength = 2000;
+        input.value = brief;
+        input.placeholder = "For example: progress on my projects, in two sentences each. No small talk.";
+        const next = nextReviewAt ? ` The next one is planned for ${new Date(nextReviewAt).toLocaleString()}.` : "";
+        node(form, "small", `Used from the next nightly review on. Entries you already have do not change.${next}`);
+        const holder = node(form, "label");
+        const adding = node(holder, "input");
+        adding.type = "checkbox";
+        adding.checked = enabled;
+        node(holder, "span", "Add new entries to the feed");
+        const problem = node(form, "p", undefined, "zs-problem");
+        problem.setAttribute("role", "alert");
+        const actions = node(form, "div", undefined, "zs-actions");
+        button(actions, "Cancel", () => dialog.close());
+        const save = node(actions, "button", "Save", "main");
+        save.type = "submit";
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          save.disabled = true;
+          problem.textContent = "";
+          const news = [];
+          try {
+            if (input.value.trim() !== brief) {
+              const result = await api("/intelligence/brief", { text: input.value });
+              brief = result.brief?.text ?? "";
+              news.push(brief ? "Brief saved for future reviews." : "Brief cleared.");
+            }
+            if (adding.checked !== enabled) {
+              ({ enabled } = await api("/intelligence/feed", { enabled: adding.checked }));
+              off.hidden = enabled;
+              if (enabled) news.push("The feed is on again.");
+            }
+            dialog.close();
+            tell(news.join(" "));
+          } catch (error) {
+            problem.textContent = error.message;
+          } finally {
+            save.disabled = false;
+          }
+        };
+        dialog.showModal();
       });
     }
 
-    function brief(saved, nextReviewAt, enabled) {
-      const block = node(box, "details", undefined, "zs-brief");
-      const summary = node(block, "summary");
-      let isSet = Boolean(saved);
-      const label = () => {
-        summary.textContent = `Feed brief${isSet ? "" : " · not set"}${enabled ? "" : " · feed is off"}`;
-      };
-      label();
-      const form = node(block, "form");
-      const field = node(form, "label", "What should your feed cover?");
-      const input = node(field, "textarea");
-      input.maxLength = 2000;
-      input.value = saved?.text ?? "";
-      input.placeholder = "For example: progress on my projects, in two sentences each. No small talk.";
-      const next = nextReviewAt ? ` The next one is planned for ${new Date(nextReviewAt).toLocaleString()}.` : "";
-      node(form, "small", `Used from the next nightly review on. Entries you already have do not change.${next}`);
-      const save = node(form, "button", "Save brief");
-      save.type = "submit";
-      form.onsubmit = async (event) => {
-        event.preventDefault();
-        save.disabled = true;
-        try {
-          const result = await api("/intelligence/brief", { text: input.value });
-          input.value = result.brief?.text ?? "";
-          isSet = Boolean(result.brief);
-          label();
-          tell(result.brief ? "Brief saved for future reviews." : "Brief cleared.");
-        } catch (error) {
-          tell(error.message);
-        } finally {
-          save.disabled = false;
-        }
-      };
-      const toggle = button(block, "", async () => {
-        ({ enabled } = await api("/intelligence/feed", { enabled: !enabled }));
-        show();
-        tell(enabled ? "The feed is on again." : "The feed is off. What is here stays, and nothing new is added.");
-      });
-      const show = () => {
-        toggle.textContent = enabled ? "Turn feed off" : "Turn feed on";
-        label();
-      };
-      show();
-    }
-
-    /** Searches everything in the feed, also earlier versions of an entry. Without words, the whole feed is back. */
+    /** Searches everything in the feed, also earlier versions of an entry. Closing it brings the whole feed back. */
     function search(show) {
       const form = node(box, "form", undefined, "zs-search");
+      form.setAttribute("role", "search");
+      form.hidden = true;
       const input = node(node(form, "label", "Search earlier updates"), "input");
       input.type = "search";
       input.maxLength = 200;
       node(form, "button", "Search").type = "submit";
       let latest = 0;
-      form.onsubmit = async (event) => {
-        event.preventDefault();
+      let narrowed = false;
+      const find = async (words) => {
         const turn = ++latest;
         tell("");
         try {
-          const words = input.value.trim();
           const query = words ? `&q=${encodeURIComponent(words)}` : "";
           const { items } = await api(`/intelligence/stream?tab=feed${query}`);
-          if (turn === latest) show(items, words !== "");
+          if (turn !== latest) return;
+          narrowed = words !== "";
+          show(items, narrowed);
         } catch (error) {
           if (turn === latest) tell(error.message);
         }
+      };
+      const open = (shown) => {
+        form.hidden = !shown;
+        toggle.setAttribute("aria-expanded", String(shown));
+        (shown ? input : toggle).focus();
+      };
+      const close = async () => {
+        open(false);
+        input.value = "";
+        latest++; // What was still being looked for is not wanted any more.
+        if (narrowed) await find("");
+      };
+      const toggle = signButton(tools, SIGNS.search, "Search updates", () => (form.hidden ? open(true) : close()));
+      toggle.setAttribute("aria-expanded", "false");
+      signButton(form, SIGNS.close, "Close search", close);
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        return find(input.value.trim());
+      };
+      form.onkeydown = (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        return close();
       };
     }
 
@@ -326,11 +479,11 @@
     }
 
     function openIdea(item, act) {
-      const dialog = node(box, "dialog");
-      dialog.setAttribute("aria-label", item.title);
-      node(dialog, "small", categoryName(item.category));
+      const dialog = modal(item.title);
+      look(dialog, lookOf(item));
       node(dialog, "h2", item.title);
-      node(dialog, "p", item.text);
+      node(dialog, "small", categories[categoryOf(item)]);
+      prose(dialog, item.text);
       if (item.includes.length) {
         node(dialog, "h3", "What's included");
         const list = node(dialog, "ul");
@@ -349,7 +502,8 @@
       }
       node(dialog, "h3", "Where it comes from");
       sources(dialog, item);
-      const actions = node(dialog, "div", undefined, "zs-actions");
+      versions(dialog, item);
+      const actions = node(dialog, "div", undefined, "zs-actions zs-cta");
       if (canStart(item))
         button(
           actions,
@@ -369,12 +523,11 @@
       dialog.onclick = (event) => {
         if (event.target === dialog) dialog.close();
       };
-      dialog.onclose = () => dialog.remove();
       dialog.showModal();
     }
 
     function empty(parent, found) {
-      const block = node(parent, "article");
+      const block = node(parent, "article", undefined, "zs-empty");
       node(block, "h2", found ? "Nothing found" : "Nothing here yet");
       node(
         block,
@@ -385,12 +538,42 @@
       );
     }
 
+    /** An update in full. Returns its main button, which only fills the chat box. */
+    function update(parent, item) {
+      time(node(parent, "small", `${item.unread ? "New · " : ""}${kinds[item.kind]} · `), item.at);
+      node(parent, "h2", item.title);
+      prose(parent, item.text);
+      const actions = node(parent, "div", undefined, "zs-actions");
+      // A briefing on a goal suggests what to do next, and an update is something to talk about.
+      const main =
+        item.kind === "briefing"
+          ? button(actions, "Let's do it", () => draft(doText(item)), "main")
+          : button(actions, "Discuss", () => draft(discussText(item)), "main");
+      if (item.kind !== "briefing") main.setAttribute("aria-label", "Discuss in chat");
+      heart(actions, item);
+      provenance(parent, item);
+      return main;
+    }
+    /** An idea in short. Its title opens it, and so does the rest of the row. */
+    function row(parent, item, act) {
+      const open = button(node(parent, "h3"), item.title, () => openIdea(item, act), "zs-open");
+      open.setAttribute("aria-label", `View idea: ${item.title}`);
+      open.setAttribute("aria-haspopup", "dialog");
+      node(parent, "p", item.text);
+      const meta = node(parent, "small", item.unread ? "New · " : "");
+      time(meta, item.at);
+      if (item.expiresAt)
+        node(meta, "span", ` · Offered until ${new Date(item.expiresAt).toLocaleDateString()}`);
+      return open;
+    }
+
     let body;
     /** Lists these entries in place of the ones before. `found` says that they are search results. */
     function entries(items, found = false) {
       body?.remove();
       body = node(box, "div");
       const slots = new Map();
+      const groups = new Map();
       const watched = new Set();
       let selected;
       let filters;
@@ -398,7 +581,7 @@
       const mark = () => {
         for (const { key, chip } of chips) chip.setAttribute("aria-pressed", String(key === selected));
       };
-      const list = node(body, "div", undefined, tab === "ideas" ? "zs-list zs-ideas" : "zs-list");
+      const list = node(body, "div", undefined, "zs-list");
       const refresh = () => {
         if (!slots.size) {
           filters?.remove();
@@ -406,10 +589,11 @@
           empty(list, found);
           return;
         }
+        const left = new Set([...slots.values()].map(({ item }) => categoryOf(item)));
         // The last entry of the chosen category may just have been removed.
-        if (![...slots.values()].some(({ item }) => item.category === selected)) selected = undefined;
-        for (const { el, item } of slots.values())
-          el.hidden = selected !== undefined && item.category !== selected;
+        if (!left.has(selected)) selected = undefined;
+        for (const [key, group] of groups)
+          group.hidden = !left.has(key) || (selected !== undefined && key !== selected);
         mark();
       };
       const remove = (ids) => {
@@ -426,7 +610,7 @@
       function fold(el, item, text, undo) {
         item.folded = true;
         el.replaceChildren();
-        const gone = node(el, "article");
+        const gone = node(el, "article", undefined, "zs-gone");
         node(gone, "small", text);
         button(gone, "Undo", async () => {
           await undo();
@@ -448,20 +632,31 @@
         }, 3000);
       }
 
+      function overflow(parent, el, item) {
+        const menu = node(parent, "details", undefined, "menu");
+        node(menu, "summary", "⋯").setAttribute("aria-label", `More for ${item.title}`);
+        const choices = node(menu, "div");
+        if (item.kind === "briefing") button(choices, "Discuss in chat", () => draft(discussText(item)));
+        const setDismissed = (dismissed) => api("/intelligence/dismiss", { id: item.id, dismissed });
+        button(choices, "Dismiss", async () => {
+          await setDismissed(true);
+          fold(el, item, `Dismissed “${item.title}”`, () => setDismissed(false));
+        });
+        button(choices, "Remove", async () => {
+          if (!confirm("Remove this entry and related insights based on the same evidence?")) return;
+          const { removed } = await api("/intelligence/remove", { id: item.id });
+          remove(removed);
+        });
+      }
+
       /** Shows an entry in its place in the list and returns its main button. */
       function fill(el, item) {
         item.folded = false;
         el.replaceChildren();
-        const card = node(el, "article");
-        const kind = tab === "ideas" ? categoryName(item.category) : kinds[item.kind];
-        const meta = node(card, "small", `${item.unread ? "New · " : ""}${kind} · `);
-        time(meta, item.at);
-        node(card, "h2", item.title);
-        node(card, "p", item.text);
-        if (item.reason) node(card, "p", `Why you see this: ${item.reason}`);
-        if (item.expiresAt)
-          node(card, "small", `Offered until ${new Date(item.expiresAt).toLocaleDateString()}`);
-        const actions = node(card, "div", undefined, "zs-actions");
+        const isIdea = item.kind === "idea";
+        const card = node(el, "article", undefined, isIdea ? "zs-row" : "zs-entry");
+        look(card, lookOf(item));
+        const text = node(card, "div", undefined, "zs-main");
         /** Does something about a started idea and shows how far it is then, also when that failed. */
         const act = async (work) => {
           try {
@@ -470,34 +665,32 @@
             fill(el, item).focus();
           }
         };
-        const main =
-          tab === "ideas"
-            ? button(actions, "View idea", () => openIdea(item, act), "main")
-            : button(actions, "Discuss in chat", () => draft(discussText(item)), "main");
-        heart(actions, item);
-        const setDismissed = (dismissed) => api("/intelligence/dismiss", { id: item.id, dismissed });
-        button(actions, "Dismiss", async () => {
-          await setDismissed(true);
-          fold(el, item, `Dismissed “${item.title}”`, () => setDismissed(false));
-        });
+        const main = isIdea ? row(text, item, act) : update(text, item);
         const setCompleted = (completed) => api("/intelligence/idea/complete", { id: item.id, completed });
-        follow(card, item, act, async () => {
+        follow(text, item, act, async () => {
           await setCompleted(true);
           fold(el, item, `Retired “${item.title}”`, () => setCompleted(false));
         });
-        provenance(card, item, remove);
+        const side = node(card, "div", undefined, "zs-side");
+        if (isIdea) heart(side, item);
+        overflow(side, el, item);
         watch(el, item);
         return main;
       }
 
+      const used = tab === "ideas" ? Object.keys(categories).filter((key) => items.some((item) => categoryOf(item) === key)) : [];
+      for (const key of used) {
+        const group = node(list, "div", undefined, "zs-group");
+        node(group, "h2", categories[key]);
+        groups.set(key, group);
+      }
       for (const item of items) {
-        const el = node(list, "div");
+        const el = node(groups.get(categoryOf(item)) ?? list, "div");
         slots.set(item.id, { el, item });
         fill(el, item);
       }
 
-      const used = Object.keys(categories).filter((key) => items.some((item) => item.category === key));
-      if (tab === "ideas" && used.length > 1) {
+      if (used.length > 1) {
         filters = node(body, "div", undefined, "zs-filters");
         filters.setAttribute("role", "group");
         filters.setAttribute("aria-label", "Categories");
@@ -514,7 +707,7 @@
       refresh();
     }
 
-    return { brief, search, entries };
+    return { preferences, search, entries };
   }
 
   /** Tells the server how far the owner has seen a tab, so that nothing counts as new again on another device. */
@@ -523,14 +716,14 @@
     if (fresh.length) api("/intelligence/seen", { tab, through: Math.max(...fresh) }).catch(() => {});
   }
 
-  window.zorroStream = async (root, tab) => {
+  window.zorroStream = async (root, tab, tools) => {
     if (tab !== "feed" && tab !== "ideas") throw Error("Unknown tab.");
     const { items, brief, nextReviewAt, enabled = true } = await api(`/intelligence/stream?tab=${tab}`);
     styles();
-    const page = view(root, tab);
+    const page = view(root, tab, tools);
     if (tab === "feed") {
-      page.brief(brief, nextReviewAt, enabled);
       page.search(page.entries);
+      page.preferences(brief, nextReviewAt, enabled);
     }
     page.entries(items);
     markSeen(tab, items);

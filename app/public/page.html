@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0e0e10">
 <title>Zorro</title>
+<script src="/appearance.js"></script>
 <link rel="stylesheet" href="/shell.css">
+<link rel="stylesheet" href="/appearance.css">
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -82,8 +84,7 @@
   #agent { display: flex; align-items: center; gap: 10px; flex: none; padding: 4px 12px 4px 4px; border-radius: 26px; text-align: left; line-height: 1.25; }
   #agent img { width: 36px; height: 36px; border-radius: 50%; }
   #agent-name { display: block; max-width: 160px; font-size: 15px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  #call, #invite { flex: none; min-height: 44px; padding: 0 12px; border-radius: 22px; font-size: 14px; color: var(--fg); text-decoration: none; }
-  #invite:hover { background: var(--mine); }
+  #call { flex: none; min-height: 44px; padding: 0 12px; border-radius: 22px; font-size: 14px; }
   #status { font-size: 13px; color: var(--dim); } #status[data-state=idle]::before { background: var(--dim); }
   #status::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--go); margin-right: 6px; }
   #menu { display: none; }
@@ -208,13 +209,13 @@
     #menu { display: inline-block; }
     #collapse { display: none; }
     #bar { gap: 2px; padding: 6px; }
-    :is(#call, #invite) span { display: none; }
+    #call span { display: none; }
   }
   /* On a narrow phone the chat's title gets the room that is left, on two lines when it needs them. */
   @media (max-width: 480px) {
     #agent { gap: 8px; padding-right: 4px; }
     #agent-name { max-width: 72px; }
-    #call, #invite { min-width: 44px; padding: 0; }
+    #call { min-width: 44px; padding: 0; }
     #bar h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: 1.25; color: var(--fg);
       white-space: normal; overflow-wrap: anywhere; }
   }
@@ -267,7 +268,6 @@
     <button type="button" id="agent" class="plain"><img src="/mark.svg" alt=""><span><span id="agent-name">Zorro</span> <span id="status" data-state="idle">Idle</span></span></button>
     <h1 id="title">Main chat</h1>
     <button type="button" id="call" class="plain" data-icon="call" aria-label="Call" title="Call" hidden><span>Call</span></button>
-    <a id="invite" data-icon="invite" aria-label="Invite" title="Invite" hidden><span>Invite</span></a>
     <button type="button" id="options" class="plain icon" aria-label="Chat options">⋯</button>
   </div>
   <div id="log" role="log" aria-live="polite"><button type="button" id="older" class="plain" hidden>Earlier messages</button><section id="welcome" hidden><h2>What’s on your mind?</h2><button>Plan my day</button><button>Set a reminder</button><button>Start a goal</button></section><div id="live" class="zorro"></div><div id="state"></div></div>

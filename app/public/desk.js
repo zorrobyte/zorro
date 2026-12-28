@@ -142,15 +142,16 @@ const provided=async name=>{
   return globalThis[name];
 };
 // Scripts of their own draw these tabs. The root is no longer connected once the owner has opened another tab.
-async function goals(root){
+// `tools` is the place beside the heading for what can be done on the whole tab.
+async function goals(root,tab,tools){
   const render=await provided("zorroGoals");
   if(!render) throw Error("Goals could not be loaded. Reload the page to try again.");
-  if(root.isConnected) await render(root);
+  if(root.isConnected) await render(root,tools);
 }
-async function stream(root,tab){
+async function stream(root,tab,tools){
   // Without its script, the feed is still readable as a plain list.
   const render=(await provided("zorroStream"))??insights;
-  if(root.isConnected) await render(root,tab);
+  if(root.isConnected) await render(root,tab,tools);
 }
 const delegated={goals,feed:stream,ideas:stream};
 const kinds={calendar_create:"Create calendar events",reminder_create:"Create reminders",email_draft:"Save email drafts",email_send:"Send email",browser_open:"Open web pages",app_open:"Open apps"};
@@ -387,20 +388,27 @@ async function load(){
   $("h1").textContent=title;
   $("#intro").textContent=intro;
   document.title=title+" · Zorro";
-  for(const a of document.querySelectorAll("nav a")){
-    if(a.hash==="#"+tab){a.setAttribute("aria-current","page");a.scrollIntoView({inline:"nearest",block:"nearest"})}
+  for(const a of document.querySelectorAll("#tabs a")){
+    if(a.hash==="#"+tab)a.setAttribute("aria-current","page");
     else a.removeAttribute("aria-current");
   }
-  $("section").replaceChildren();
-  $("#status").textContent="Loading…";
   const own=delegated[tab];
+  $("main").className=own?"reading":"";
+  $("section").replaceChildren();
+  $("section").setAttribute("aria-busy","true");
+  $("#status").textContent="Loading…";
+  // New for every load, so a tab that answers late cannot put its buttons beside another heading.
+  $("#tools").replaceChildren();
+  const tools=node($("#tools"),"div");
+  tools.className="tools";
   // A delegated tab keeps updating its root, so that is an element on the page. The others appear once complete.
   const root=own?node($("section"),"div"):document.createDocumentFragment();
   try{
     const render=own??({actions,permissions,watches,settings,activity})[tab]??insights;
-    await render(root,tab);
+    await render(root,tab,tools);
     if(stamp!==revision)return;
     if(!own) $("section").replaceChildren(root);
+    $("section").setAttribute("aria-busy","false");
     $("#status").textContent="";
     const request=target && document.getElementById("action-"+target);
     if(request)request.classList.add("focus");
@@ -411,11 +419,42 @@ async function load(){
     opened=location.hash;
   }catch(e){
     if(stamp!==revision)return;
+    $("#tools").replaceChildren();
     $("section").replaceChildren();
+    $("section").setAttribute("aria-busy","false");
     $("#status").textContent=e.message;
+    if(e.message===disabled)return;
+    const again=node($("section"),"button","Try again");
+    again.type="button";
+    again.onclick=async()=>{
+      await load();
+      $("h1").focus();
+    };
   }
 }
-for(const [key,[label]] of Object.entries(tabs)) link($("nav"),label,"#"+key);
-for(const a of document.querySelectorAll("#pages a")) checkPage(a);
+// Every popup on the page is a `details.menu`, also those that the tabs' own scripts make. Only one is open.
+function closeMenus(except){
+  for(const menu of document.querySelectorAll("details.menu[open]")) if(menu!==except) menu.open=false;
+}
+const menuAround=target=>target?.closest?.("details.menu");
+addEventListener("focusin",e=>closeMenus(menuAround(e.target)));
+addEventListener("click",e=>{
+  const menu=menuAround(e.target);
+  closeMenus(menu);
+  if(!menu?.open || !e.target.closest("a,button"))return;
+  menu.open=false;
+  // What was chosen is hidden now. After a link the heading of the new tab comes next.
+  if(e.target.closest("a")) $("h1").focus();
+  else menu.querySelector("summary").focus();
+});
+addEventListener("keydown",e=>{
+  if(e.key!=="Escape")return;
+  const menu=document.querySelector("details.menu[open]");
+  if(!menu)return;
+  menu.open=false;
+  menu.querySelector("summary").focus();
+});
+for(const [key,[label]] of Object.entries(tabs)) link($("#tabs"),label,"#"+key);
+for(const a of document.querySelectorAll("#links a")) checkPage(a);
 addEventListener("hashchange",load);
 load();

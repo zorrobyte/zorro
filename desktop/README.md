@@ -35,7 +35,7 @@ The address must be only an origin, without a path. It must use HTTPS, except on
 | Keys | Action |
 | --- | --- |
 | `Ctrl+K` | Search |
-| `Ctrl+1` to `Ctrl+6` | Chat, Goals, Feed, Ideas, Gallery, Network |
+| `Ctrl+1` to `Ctrl+5` | Chat, Goals, Feed, Ideas, Gallery |
 | `Ctrl+Shift+A` | Activity panel |
 | `Ctrl+,` | Settings |
 | `Alt+Left`, `Alt+Right` (macOS `Cmd+[`, `Cmd+]`) | Back, forward |

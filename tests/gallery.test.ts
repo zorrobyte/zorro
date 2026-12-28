@@ -9,6 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { createModels, fauxProvider } from "@earendil-works/pi-ai";
+import type { Page } from "playwright-core";
 import gallery from "../plugins/gallery/index.ts";
 import library from "../plugins/library/index.ts";
 import workspace from "../plugins/workspace/index.ts";
@@ -16,6 +17,7 @@ import type { Config } from "../src/config.ts";
 import { openZorro } from "../src/kernel.ts";
 import type { Plugin } from "../src/plugin.ts";
 import { serve } from "../src/server.ts";
+import { PHONE, usable } from "./fixtures/ui-smoke.ts";
 
 const FOLDER = join(import.meta.dirname, "../plugins/gallery");
 // The page's own module. The address is computed, because plain JavaScript has no types to check against.
@@ -342,6 +344,42 @@ test("the page and its files are served, and it runs only its own scripts", asyn
   }
 });
 
+/** Starts what comes after it as a backend without the web client, until the test ends. */
+function withoutClient(t: TestContext) {
+  const inherited = process.env.ZORRO_API_ONLY;
+  t.after(() => {
+    if (inherited === undefined) delete process.env.ZORRO_API_ONLY;
+    else process.env.ZORRO_API_ONLY = inherited;
+  });
+  process.env.ZORRO_API_ONLY = "1";
+}
+
+test("the page asks for the shared rail, and has only plugin pages in case there is none", async (t) => {
+  const { get } = await fixture(t);
+  const html = await (await get("/gallery")).text();
+  const loaded = [...html.matchAll(/<(?:link|script)\b[^>]*(?:href|src)="([^"]+)"/g)].map(
+    ([, path]) => path!,
+  );
+  // The shared colours win over the page's own, and shell.js expects to run last.
+  assert.deepEqual(loaded, ["/gallery/style.css", "/shell.css", "/gallery/app.js", "/shell.js"]);
+  for (const path of loaded) {
+    const file = await get(path);
+    assert.equal(file.status, 200, path);
+    await file.body?.cancel();
+  }
+  assert.doesNotMatch(html, /<svg/, "the icons are those of shell.js");
+  const rail = /<nav id="rail"[\s\S]*?<\/nav>/.exec(html)![0];
+  const links = [...rail.matchAll(/href="([^"]+)"/g)].map(([, href]) => href);
+  assert.deepEqual(links, ["/gallery", "/spaces", "/files", "/preferences"]);
+});
+
+test("a backend without the web client serves the gallery, but no shared rail", async (t) => {
+  withoutClient(t);
+  const { get } = await fixture(t, { library });
+  assert.equal((await get("/gallery")).status, 200);
+  for (const path of ["/shell.js", "/shell.css"]) assert.equal((await get(path)).status, 404, path);
+});
+
 test("the page changes nothing but the trash and image requests, and publishes nothing", async () => {
   const { routes, extension, start } = await gallery({} as Parameters<Plugin>[0], {});
   assert.ok(Object.keys(routes ?? {}).every((route) => /^GET \/gallery(\/|$)/.test(route)));
@@ -407,8 +445,6 @@ test("the owner browses, searches and switches the layout", inBrowser, async (t)
   for (const title of ["Garden plan", "Kite", "Trip to Oslo", "episode.mp3"]) await card(title).waitFor();
   await card("Garden plan").locator(".excerpt", { hasText: "rhubarb" }).waitFor();
   assert.equal(await card("Trip to Oslo").locator("a").getAttribute("href"), "/spaces?id=s1");
-  // No plugin serves the network page here.
-  await page.locator('#rail a[href="/network"]').waitFor({ state: "hidden" });
 
   const nav = page.locator("#library");
   await nav.getByRole("link", { name: "Podcasts" }).click();
@@ -433,6 +469,130 @@ test("the owner browses, searches and switches the layout", inBrowser, async (t)
   await page.locator("#cards.list").waitFor();
   await page.reload();
   await page.locator("#cards.list").waitFor();
+  assert.deepEqual(errors, []);
+});
+
+/** Has a page at /spaces too, so that the rail shows the spaces. */
+const withSpaces: Plugin = () => ({
+  routes: { "GET /spaces": () => new Response("Spaces", { headers: { "content-type": "text/plain" } }) },
+});
+/** Something at the address of the network of people, which Zorro no longer has. The rail must not lead there. */
+const withNetwork: Plugin = () => ({
+  routes: { "GET /network": () => new Response("Network", { headers: { "content-type": "text/plain" } }) },
+});
+const networkLinks = (page: Page) => page.locator('a[href^="/network"]').count();
+
+test("the gallery has the rail of the chat, with its spaces, shortcuts and place", inBrowser, async (t) => {
+  const { card, errors, open, origin, page, save } = await browse(t, {
+    neighbours,
+    library,
+    workspace,
+    withSpaces,
+    withNetwork,
+  });
+  await save("Garden plan", "text", "Rhubarb");
+  await open("/gallery?view=documents");
+  const items = page.locator("#rail .item:visible");
+  await page.locator("#rail").getByRole("link", { name: "Trip to Oslo" }).waitFor();
+  // Until the server has said what it has, the rail shows everything.
+  await page.locator('#rail a[href="/desk#feed"]').waitFor({ state: "hidden" });
+  await page.locator('#rail a[href="/desk#goals"]').waitFor({ state: "hidden" });
+  const labels = await items.evaluateAll((all) => all.map((item) => item.getAttribute("aria-label")));
+  assert.deepEqual(labels, [
+    "Zorro",
+    "Chat",
+    "Search",
+    "Library",
+    "Trip to Oslo",
+    "Add a space",
+    "Settings",
+    "Shortcuts",
+  ]);
+  assert.equal(await networkLinks(page), 0);
+  assert.equal(await page.locator("#rail > a:not(.item)").count(), 0, "the plain links are gone");
+  assert.equal(await page.locator("#rail .avatar img").count(), 1);
+
+  // A view and a file are both in the library.
+  const here = page.locator("#rail [aria-current]");
+  assert.equal(await here.getAttribute("aria-label"), "Library");
+  await card("Garden plan").locator("a").click();
+  await page.locator("#title", { hasText: "Garden plan" }).waitFor();
+  assert.equal(await here.getAttribute("aria-label"), "Library");
+  await usable(page);
+
+  // The dialog's Escape is its own: the file stays open.
+  const address = page.url();
+  await page.locator("#rail").getByRole("button", { name: "Shortcuts" }).click();
+  const shortcuts = page.getByRole("dialog", { name: "Shortcuts" });
+  await shortcuts.getByRole("button", { name: /^Search/ }).waitFor();
+  assert.equal(await shortcuts.count(), 1);
+  await page.keyboard.press("Escape");
+  await shortcuts.waitFor({ state: "hidden" });
+  assert.equal(page.url(), address);
+
+  // One press is one step in the history, and the page is not loaded again.
+  const steps = await page.evaluate(() => {
+    document.body.dataset.same = "yes";
+    return history.length;
+  });
+  await page.locator("#rail").getByRole("link", { name: "Library" }).click();
+  await page.waitForURL(`${origin}/gallery`);
+  const after = await page.evaluate(() => [history.length, document.body.dataset.same]);
+  assert.deepEqual(after, [steps + 1, "yes"]);
+
+  await page.locator("#rail").getByRole("button", { name: "Search" }).click();
+  await page.waitForURL(`${origin}/`);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("zorro:search")), "open");
+  assert.deepEqual(errors, []);
+});
+
+test("the search in the gallery's rail opens the one of the chat, once", inBrowser, async (t) => {
+  const { errors, open, page } = await browse(t, { library });
+  await open("/gallery");
+  await page.locator("#rail .avatar img").waitFor();
+  // The chat itself has no server part here, so what it says about that does not count.
+  assert.deepEqual(errors, []);
+  await page.locator("#rail").getByRole("button", { name: "Search" }).click();
+  const search = page.getByRole("dialog", { name: "Search" });
+  await search.waitFor();
+  await page.keyboard.press("Escape");
+  await search.waitFor({ state: "hidden" });
+  await page.reload();
+  await page.locator("#rail .avatar img").waitFor();
+  assert.equal(await search.isVisible(), false);
+});
+
+test("on a phone the shared rail lies along the bottom, and everything fits", inBrowser, async (t) => {
+  const { card, errors, open, page } = await browse(t, { neighbours, library, workspace, withNetwork });
+  await page.setViewportSize(PHONE);
+  await open("/gallery");
+  await page.locator("#rail .avatar img").waitFor();
+  await card("Trip to Oslo").waitFor();
+  assert.equal(await networkLinks(page), 0);
+  const box = (await page.locator("#rail").boundingBox())!;
+  assert.ok(Math.abs(box.y + box.height - PHONE.height) <= 1, "it ends where the window ends");
+  assert.ok(box.width <= PHONE.width && box.height < 80, `${box.width} by ${box.height}`);
+  await page.locator("#library").getByRole("link", { name: "Images" }).click();
+  await page.locator("#heading", { hasText: "Images" }).waitFor();
+  await usable(page);
+  assert.deepEqual(errors, []);
+});
+
+test("without the web client plain links lead to the other plugins", inBrowser, async (t) => {
+  withoutClient(t);
+  const { card, errors, open, page, save } = await browse(t, { library, withNetwork });
+  await save("Garden plan", "text", "Rhubarb");
+  await open("/gallery");
+  await card("Garden plan").waitFor();
+  for (const path of ["/spaces", "/preferences"])
+    await page.locator(`#rail a[href="${path}"]`).waitFor({ state: "hidden" });
+  assert.equal(await networkLinks(page), 0);
+  assert.deepEqual(await page.locator("#rail a:visible").allTextContents(), ["Library", "Files"]);
+  await usable(page);
+  await page.setViewportSize(PHONE);
+  await usable(page);
+  await page.locator("#rail").getByRole("link", { name: "Files" }).click();
+  await page.waitForURL("**/files");
   assert.deepEqual(errors, []);
 });
 

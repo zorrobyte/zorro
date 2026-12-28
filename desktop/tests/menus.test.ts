@@ -53,6 +53,26 @@ test("every place is reachable from the menu bar, without a key used twice", () 
   }
 });
 
+test("the places are those of one owner, with keys in order and no network of people", () => {
+  for (const mac of [true, false]) {
+    const { actions } = recorder();
+    const state = { ...STATE, mac };
+    const items = [...flat(appMenu(state, actions)), ...flat(trayMenu(state, actions))];
+    const numbered = items.flatMap(({ label, accelerator }) =>
+      /^CmdOrCtrl\+\d$/.test(String(accelerator)) ? [[label, accelerator]] : [],
+    );
+    assert.deepEqual(numbered, [
+      ["Chat", "CmdOrCtrl+1"],
+      ["Goals", "CmdOrCtrl+2"],
+      ["Feed", "CmdOrCtrl+3"],
+      ["Ideas", "CmdOrCtrl+4"],
+      ["Gallery", "CmdOrCtrl+5"],
+    ]);
+    for (const { label } of items) assert.doesNotMatch(label ?? "", /network|invit|account|subscri|billing/i);
+  }
+  for (const { path } of Object.values(COMMANDS)) assert.doesNotMatch(path, /^\/network/);
+});
+
 test("the page keeps its own search key", () => {
   const items = flat(appMenu(STATE, recorder().actions));
   assert.equal(items.find(({ label }) => label === COMMANDS.search.label)?.registerAccelerator, false);

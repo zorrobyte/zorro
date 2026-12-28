@@ -47,7 +47,7 @@ export function appMenu(state: MenuState, actions: MenuActions): MenuItemConstru
   const { mac } = state;
   const quit: MenuItemConstructorOptions = { role: "quit", label: "Quit Zorro", accelerator: "CmdOrCtrl+Q" };
   const settings = command("settings", actions);
-  const places: CommandId[] = ["chat", "goals", "feed", "ideas", "gallery", "network"];
+  const places: CommandId[] = ["chat", "goals", "feed", "ideas", "gallery"];
   // macOS always keeps the app in the Dock, so the tray choice means nothing there.
   const toggles: Toggle[] = [
     ...(mac ? [] : (["closeToTray"] as const)),

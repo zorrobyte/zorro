@@ -17,7 +17,6 @@ export const COMMANDS = {
   feed: { label: "Feed", path: "/desk#feed", accelerator: "CmdOrCtrl+3" },
   ideas: { label: "Ideas", path: "/desk#ideas", accelerator: "CmdOrCtrl+4" },
   gallery: { label: "Gallery", path: "/gallery", accelerator: "CmdOrCtrl+5" },
-  network: { label: "Network", path: "/network", accelerator: "CmdOrCtrl+6" },
   activity: { label: "Activity Panel", path: "/desk", call: "zorroPanel", accelerator: "CmdOrCtrl+Shift+A" },
   settings: { label: "Settings…", path: "/preferences", call: "zorroSettings", accelerator: "CmdOrCtrl+," },
 } as const satisfies Record<string, Command>;

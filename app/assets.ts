@@ -19,6 +19,8 @@ const FILES: Record<string, string> = {
   "/voice.js": "voice.js",
   "/shell.js": "shell.js",
   "/shell.css": "shell.css",
+  "/appearance.js": "appearance.js",
+  "/appearance.css": "appearance.css",
   "/manifest.webmanifest": "manifest.webmanifest",
   "/mark.svg": "mark.svg",
 };

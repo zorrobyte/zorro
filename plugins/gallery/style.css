@@ -1,3 +1,7 @@
+/*
+ * The web client's shell.css comes after this file, with the colours and the rail that all pages share. What it also sets
+ * here is for a backend without it. So a rule that has to win over it, on a phone, needs a stronger selector.
+ */
 :root {
   color-scheme: dark;
   --bg: #0b0b0c;
@@ -6,7 +10,8 @@
   --line: #2b2b30;
   --fg: #ededf0;
   --dim: #a0a0a8;
-  --go: #2563eb;
+  --go: #4c9dff;
+  --main: #2563eb; /* behind white text, for which --go is too light */
   --link: #7ab0ff;
   --bad: #ff8a80;
 }
@@ -16,7 +21,7 @@ body {
   margin: 0;
   height: 100dvh;
   display: grid;
-  grid-template: minmax(0, 1fr) auto / 76px 200px minmax(0, 1fr) auto;
+  grid-template: minmax(0, 1fr) auto / var(--rail, 92px) 200px minmax(0, 1fr) auto;
   background: var(--bg);
   color: var(--fg);
   font: 15px/1.5 system-ui, sans-serif;
@@ -38,7 +43,7 @@ button, .button {
   font-weight: 600;
   cursor: pointer;
 }
-button.main { background: var(--go); color: #fff; }
+button.main { background: var(--main); color: #fff; }
 button.bad { color: var(--bad); }
 button:disabled { opacity: .45; cursor: default; }
 input, select, textarea {
@@ -64,18 +69,10 @@ summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
 .jobs p { margin: 2px 0; font-size: 14px; }
 .jobs small { display: block; color: var(--dim); font-size: 12.5px; }
 
-#rail { display: flex; flex-direction: column; gap: 4px; padding: 12px 6px; border-right: 1px solid var(--line); overflow-y: auto; }
-#rail a {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 8px 0;
-  border-radius: 12px;
-  color: var(--dim);
-  font-size: 11px;
-}
-#rail a:hover, #rail a[aria-current] { background: var(--raised); color: var(--fg); }
+/* Beside the note too, because the shared rail is as high as the window. */
+#rail { grid-area: 1 / 1 / 3 / 2; display: flex; flex-direction: column; gap: 4px; padding: 12px 6px; border-right: 1px solid var(--line); overflow-y: auto; }
+#rail > a { padding: 8px; border-radius: 12px; color: var(--dim); font-size: 13px; text-align: center; }
+#rail > a:hover, #rail > a[aria-current] { background: var(--raised); color: var(--fg); }
 
 #library { display: flex; flex-direction: column; gap: 2px; padding: 16px 10px; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; }
 #library h2 { margin: 16px 10px 4px; color: var(--dim); font-size: 12px; font-weight: 600; }
@@ -90,7 +87,7 @@ main { min-width: 0; min-height: 0; display: flex; }
 .switch { display: inline-flex; padding: 3px; border-radius: 13px; background: var(--panel); border: 1px solid var(--line); }
 .switch button { min-height: 30px; padding: 0 12px; border-radius: 10px; background: none; color: var(--dim); }
 .switch button[aria-pressed=true] { background: var(--raised); color: var(--fg); }
-#select[aria-pressed=true] { background: var(--go); color: #fff; }
+#select[aria-pressed=true] { background: var(--main); color: #fff; }
 #picked { padding: 8px 12px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line); }
 #crumbs button { background: none; padding: 0 6px; min-height: 30px; color: var(--link); }
 #problem, #empty { margin: 0; }
@@ -156,7 +153,7 @@ main { min-width: 0; min-height: 0; display: flex; }
 #composerForm { display: flex; flex-direction: column; gap: 10px; padding: 16px; border-top: 1px solid var(--line); }
 #composerForm textarea { width: 100%; resize: vertical; background: var(--bg); }
 
-#note { grid-column: 1 / -1; margin: 0; padding: 6px 16px calc(6px + env(safe-area-inset-bottom)); font-size: 14px; color: var(--dim); border-top: 1px solid var(--line); }
+#note { grid-area: 2 / 2 / 3 / -1; margin: 0; padding: 6px 16px calc(6px + env(safe-area-inset-bottom)); font-size: 14px; color: var(--dim); border-top: 1px solid var(--line); }
 #note:empty { display: none; }
 #note.bad { color: var(--bad); }
 dialog { width: min(440px, calc(100vw - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: 20px; background: var(--panel); color: var(--fg); }
@@ -173,9 +170,16 @@ dialog p { margin: 0; overflow-wrap: anywhere; }
   #library { grid-row: 1; flex-direction: row; padding: 8px; border: 0; border-bottom: 1px solid var(--line); overflow-x: auto; }
   #library h2 { display: none; }
   main { grid-row: 2; }
-  #note { grid-row: 3; }
-  #rail { grid-row: 4; flex-direction: row; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line); overflow-x: auto; }
-  #rail a { flex: 1; min-width: 52px; }
+  #note { grid-area: 3 / 1; }
+  /* The rail lies along the bottom, where it scrolls sideways. */
+  body > #rail { grid-area: 4 / 1; flex-direction: row; width: auto; height: auto; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line); overflow: auto hidden; }
+  body > #rail > a:not(.item) { flex: 1; padding: 11px 8px; }
+  body > #rail .group { flex-direction: row; }
+  body > #rail .avatar { margin: 0 6px 0 0; }
+  body > #rail .spaces { margin: 0 0 0 4px; padding: 0 0 0 8px; border: 0; border-left: 1px solid var(--line); }
+  body > #rail .last { margin: 0 0 0 auto; padding: 0 0 0 8px; }
+  /* It names an item to its right, which here is the next item. */
+  body > #tip { display: none; }
   #browse, #reader { padding: 14px; }
   #cards.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   #composer { width: 100vw; }

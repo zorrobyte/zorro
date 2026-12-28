@@ -18,25 +18,27 @@ async function save(app: App, path: string, body: object) {
   return response.json();
 }
 
+/** Everything in the rail when there are no spaces yet. */
+const RAIL = [
+  "Zorro",
+  "Chat",
+  "Search",
+  "Feed",
+  "Ideas",
+  "Goals",
+  "Library",
+  "Add a space",
+  "Settings",
+  "Shortcuts",
+];
+
 test("the rail leads through the app, and the side chats fold away", options, async (t) => {
   const { clean, openChat, page } = await fixture(t);
   await openChat();
   const items = page.locator("#rail .item:visible");
   await items.last().waitFor();
   const labels = await items.evaluateAll((all) => all.map((item) => item.getAttribute("aria-label")));
-  assert.deepEqual(labels, [
-    "Zorro",
-    "Chat",
-    "Search",
-    "Feed",
-    "Ideas",
-    "Goals",
-    "Network",
-    "Library",
-    "Add a space",
-    "Settings",
-    "Shortcuts",
-  ]);
+  assert.deepEqual(labels, RAIL);
   const here = page.locator("#rail [aria-current]");
   assert.equal(await here.getAttribute("aria-label"), "Chat");
 
@@ -52,6 +54,39 @@ test("the rail leads through the app, and the side chats fold away", options, as
   await page.locator("#rail").getByRole("link", { name: "Goals" }).click();
   await heading(page, "Goals");
   assert.equal(await here.getAttribute("aria-label"), "Goals");
+  clean();
+});
+
+test("the header offers a call on a desktop and a phone, and no invitation", options, async (t) => {
+  const { clean, openChat, page } = await fixture(t);
+  await openChat();
+  const call = page.getByRole("button", { name: "Call", exact: true });
+  const panel = page.getByRole("group", { name: "Call with Zorro" });
+  const items = page.locator("#rail .item:visible");
+  for (const { phone, ...size } of [
+    { phone: false, width: 1280, height: 800 },
+    { phone: true, width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(size);
+    await page.reload();
+    await composer(page).waitFor();
+    await call.waitFor();
+    const box = (await call.boundingBox())!;
+    assert.ok(box.width >= 43.5 && box.height >= 43.5, `${box.width} by ${box.height}`);
+    await call.click();
+    await panel.waitFor();
+    await page.getByRole("button", { name: "Close call" }).click();
+    await panel.waitFor({ state: "hidden" });
+    await page.locator("#call:focus").waitFor();
+
+    // On a phone the rail is in the drawer.
+    if (phone) await page.getByRole("button", { name: "Chats and pages" }).click();
+    await items.last().waitFor();
+    const labels = await items.evaluateAll((all) => all.map((item) => item.getAttribute("aria-label")));
+    assert.deepEqual(labels, RAIL);
+    // Hidden ones count too.
+    assert.equal(await page.locator('a[href^="/network"], #invite, [aria-label="Invite"]').count(), 0);
+  }
   clean();
 });
 

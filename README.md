@@ -180,7 +180,6 @@ The app does not read `config.yaml` or `secrets.env`. Its variables come from it
 | `watches` | On. Needs `proactive` | [README](plugins/watches/README.md) |
 | `spaces` | On | [README](plugins/spaces/README.md) |
 | `gallery` | On. Shows files from `library`, `workspace` and `spaces` | [The interface](#the-interface) |
-| `network` | On. Makes no network requests | [README](plugins/network/README.md) |
 | `mail` | Off. The Inbox needs `enabled: true` and Gmail connected through `connections` | [Inbox](#inbox) |
 | `specialists` | On. 3 at once, 20 an hour, 10 minutes each | Below |
 | `web` | On. Uses DuckDuckGo unless you set `searxng` | Below |
@@ -250,7 +249,6 @@ curl -fsS http://127.0.0.1:7800/api/initiative/events \
 | `/gallery` | Documents, images, videos, audio, Spaces and workspace files |
 | `/files`, `/workspace` | Finished documents, and the shared working folder |
 | `/spaces` | Small interactive pages with saved data |
-| `/network` | Sharing single items with someone else who runs Zorro, by copy and paste |
 | `/import-memory` | Bringing facts over from another assistant. Also under Data controls in the settings window |
 | `/knowledge`, `/computer`, `/connections`, `/channels`, `/preferences`, `/feedback` | See the sections and plugin pages for each |
 
@@ -486,7 +484,7 @@ This packs the backend, the app and their guides into one archive for another ho
 
 `docs/coverage.md` has the full picture. The main limits:
 
-- One owner. There are no accounts or roles, and nothing is shared between people except what you pass on by hand in Network.
+- One owner. There are no accounts or roles.
 - Images and podcasts need your own services, see [Voice and images](#voice-and-images). Videos cannot be made: the gallery only writes a request for the chat.
 - No wallet, payments or saved passwords. You enter those yourself in Zorro's browser.
 - Zorro cannot see or control your desktop. It can only run the action kinds you list, and use a browser of its own.

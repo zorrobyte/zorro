@@ -1,6 +1,6 @@
 /** The frame around the app's pages: what they load, the rail, drafts, and messages that are on their way. */
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
@@ -119,6 +119,7 @@ async function open(
   const elements = new Map(["rail", ...ids].map((id) => [id, new Element()]));
   const url = new URL(address, "http://localhost");
   const went: string[] = [];
+  const asked: string[] = [];
   const window: Record<string, unknown> = { addEventListener() {}, ...globals };
   const document = {
     hidden: false,
@@ -139,8 +140,10 @@ async function open(
     navigator: { platform: "MacIntel" },
     URL,
     Event: CustomEvent,
-    fetch: async (path: string) =>
-      Object.hasOwn(served, path) ? Response.json(served[path]) : new Response(null, { status: 404 }),
+    fetch: async (path: string) => {
+      asked.push(path);
+      return Object.hasOwn(served, path) ? Response.json(served[path]) : new Response(null, { status: 404 });
+    },
   });
   await setTimeout(5);
   const items = () =>
@@ -156,6 +159,7 @@ async function open(
   return {
     get: (id: string) => elements.get(id)!,
     went,
+    asked,
     session,
     call: (name: string, ...args: unknown[]) => (window[name] as (...args: unknown[]) => void)(...args),
     shown: () => items().flatMap(({ hidden, label }) => (hidden ? [] : [label])),
@@ -168,6 +172,7 @@ async function open(
 const everything = {
   "/intelligence": {},
   "/goals": {},
+  // Not a part of Zorro any more: even a server that has it gets no link to it.
   "/network": {},
   "/gallery": {},
   "/spaces": {},
@@ -228,7 +233,6 @@ test("the rail shows what the server has, with the spaces, and marks where the o
     "Feed",
     "Ideas",
     "Goals",
-    "Network",
     "Library",
     "Garden",
     "trips",
@@ -237,6 +241,7 @@ test("the rail shows what the server has, with the spaces, and marks where the o
     "Shortcuts",
   ]);
   assert.deepEqual(full.current(), ["Goals"]);
+  assert.ok(full.asked.includes("/goals") && !full.asked.includes("/network"), full.asked.join(" "));
   assert.equal(full.item("Library").href, "/gallery");
   assert.equal(full.item("Garden").href, "/spaces?id=a%26b");
   // The name of an icon is not a sign to show.
@@ -248,16 +253,29 @@ test("the rail shows what the server has, with the spaces, and marks where the o
   assert.deepEqual((await open("/#thread/4", { served: everything })).current(), ["Chat"]);
 });
 
-test("the header offers a call and an invitation only when there is something behind them", async () => {
-  const ids = ["call", "invite", "agent", "agent-name"];
+test("no page or script of the client offers an invitation or leads to a network of people", () => {
+  const files = readdirSync(PUBLIC).filter((file) => /\.(?:html|js|css)$/.test(file));
+  assert.ok(files.includes("page.html") && files.includes("shell.js") && files.includes("settings.js"));
+  for (const file of files) assert.doesNotMatch(read(file), /\binvit(?:e|ation)|["'`]\/network\b/i, file);
+});
+
+test("the call button has a name and a finger's size on every screen", () => {
+  assert.match(page, /<button [^>]*id="call"[^>]* aria-label="Call"[^>]*><span>Call<\/span><\/button>/);
+  assert.match(page, /\n {2}#call \{[^}]*min-height: 44px/);
+  // Only the icon is left on a phone, so the button gets a width of its own.
+  assert.match(page, /@media \(max-width: 820px\) \{[^@]*#call span \{ display: none; \}/);
+  assert.match(page, /@media \(max-width: 480px\) \{[^@]*#call \{ min-width: 44px; padding: 0; \}/);
+});
+
+test("the header offers a call only when there is something behind it", async () => {
+  const ids = ["call", "agent", "agent-name"];
   const without = await open("/", { ids });
-  assert.deepEqual([without.get("call").hidden, without.get("invite").hidden], [true, true]);
+  assert.equal(without.get("call").hidden, true);
 
   let calls = 0;
   const served = { ...everything, "/preferences/state": { name: "Nova" } };
   const shell = await open("/", { ids, served, globals: { zorroCall: () => calls++ } });
-  assert.deepEqual([shell.get("call").hidden, shell.get("invite").hidden], [false, false]);
-  assert.equal(shell.get("invite").href, "/network");
+  assert.equal(shell.get("call").hidden, false);
   (shell.get("call").onclick as () => void)();
   assert.equal(calls, 1);
   assert.equal(shell.get("agent-name").textContent, "Nova");
