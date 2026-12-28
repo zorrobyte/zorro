@@ -288,6 +288,23 @@
     byId("side-list").hidden = folded;
     Object.assign(byId("side-unread"), showUnread(unread), { hidden: !folded || !unread });
   }
+  /** How much is unread in the archive: in the menu that leads there, and above the archived chats. */
+  const archiveBadges = [];
+  /** Archived chats are in no other count. The badges are made for the first unread message, and stay the same elements. */
+  function showArchiveUnread() {
+    const unread = unreadIn(chats.filter((chat) => chat.archived));
+    if (unread && !archiveBadges.length) {
+      const badge = (edge) => make("span", { className: "badge", style: `flex: none; margin: 0 ${edge} 0 auto; padding: 0 7px;
+        border-radius: 9px; color: #fff; background: var(--edge); font-size: 12px; font-weight: 600; line-height: 18px` });
+      archiveBadges.push(badge("0"), badge("12px"));
+      // language.js leaves the text of an element with children alone, so the words need an element of their own.
+      const words = make("span", { textContent: t("chats.archived.region", "Archived chats") });
+      words.setAttribute("data-t", "chats.archived.region");
+      byId("show-archived").replaceChildren(words, archiveBadges[0]);
+      byId("back").parentElement?.append(archiveBadges[1]);
+    }
+    for (const badge of archiveBadges) Object.assign(badge, showUnread(unread), { hidden: !unread });
+  }
   function fold(closed) {
     folded = closed;
     remember(FOLDED, closed ? "yes" : "");
@@ -343,6 +360,11 @@
     if (!target || document.activeElement !== target) byId(inArchive ? "back" : "side-chats").focus();
   }
 
+  /**
+   * "yes" when the owner wants the name of the open chat in the title of the page. Otherwise it stays out, because the
+   * browser keeps titles in its history, may sync them, and shows them in tabs and windows that others can see.
+   */
+  const TITLED = "zorro:title-chat";
   let manage; // the channel's chat for which the page to manage channels was looked for
   function showChats() {
     const shown = chats.filter((chat) => !chat.archived);
@@ -353,6 +375,7 @@
     byId("archived").replaceChildren(...chats.filter((chat) => chat.archived).map(chatRow));
     arrange();
     showFold();
+    showArchiveUnread();
     if (place) focusInList(place);
     const current = chats.find((chat) => chat.id === thread);
     byId("title").textContent = current ? nameOf(current) : "";
@@ -361,7 +384,8 @@
     if (channel && channel !== manage) checkPage(byId("channel-link"));
     manage = channel;
     const unread = unreadIn(shown);
-    document.title = unread ? `(${unread}) Zorro` : "Zorro";
+    const name = current && recall(TITLED) === "yes" ? `${nameOf(current)} · Zorro` : "Zorro";
+    document.title = unread ? `(${unread}) ${name}` : name;
   }
 
   /**

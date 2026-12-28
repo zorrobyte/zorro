@@ -347,6 +347,15 @@ test("archived chats have a view of their own, which search and a new chat leave
   assert.deepEqual([shown(), get("show-archived").hidden], [["threads"], false]);
   get("show-archived").click();
   assert.deepEqual([shown(), page.names("archived")], [["archive"], ["Garden"]]);
+  // An unread message in it changes the badge of its row and the menu, not which view shows or the count of side chats.
+  page.receive(chats.map((chat) => ({ ...chat, unread: chat.archived ? 2 : 0 })));
+  assert.deepEqual([shown(), page.of("archived", "badge spoken")], [["archive"], ["2"]]);
+  assert.deepEqual(
+    get("show-archived").children.map(({ textContent }) => textContent),
+    ["Archived chats", "2"],
+  );
+  assert.equal(get("side-unread").textContent, "0");
+  page.receive(chats);
   get("back").click();
   assert.deepEqual(shown(), ["threads"]);
 
