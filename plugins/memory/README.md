@@ -74,6 +74,16 @@ Matching facts, at most 12, go along with each owner message in `<memory>`. Othe
 | `memory_get` | Explains the fact at a URI: status, date, quote, source, and what replaced it |
 | `memory_forget` | Offers to forget facts, then does so once the owner agreed |
 
+With the chat plugin on, `memory_search` may end with "Past conversations": up to five messages from the owner's other chats, newest first, each with a link and the ids `chat_read` takes.
+
+- They come from the search behind `chat_search`, through `zorro.services.pastChats`. There is no index of them, and they are never added to a message unasked.
+- They appear only while Zorro answers the owner's own message from the app. Reminders, mail, channels and background work get facts alone.
+- A message has to hold every meaningful word of the query, or of one of its other phrasings.
+- The current chat, archived and deleted chats, and hidden or deleted messages are left out. So are messages that look like a secret or ask not to be remembered.
+- They are not facts, so `memory_forget` does not take their ids.
+
+Without the chat plugin, or when that search fails, the answer has facts only.
+
 `memory_forget` accepts a yes only when all of this holds:
 
 - it is for exactly the facts that were offered, in the same chat, within ten minutes, and their wording has not changed

@@ -6,10 +6,41 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineTool, LiveDoc, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { ChatMessage } from "../../src/history.ts";
-import { type PluginParts, say, type Zorro } from "../../src/plugin.ts";
+import { type PluginParts, type Services, say, type Zorro } from "../../src/plugin.ts";
 import { APP, ChatError, entryId, type ThreadStore } from "./threads.ts";
 
-/** Characters of one message in one answer. A longer one is cut, and says where it goes on. */
+/** A message that a search found, as Zorro gets it. `chat` and `id` are what chat_read takes. */
+export interface FoundMessage {
+  chat: string;
+  title: string;
+  id: string;
+  speaker: string;
+  time?: string;
+  link: string;
+  excerpt: string;
+}
+
+declare module "../../src/plugin.ts" {
+  interface Services {
+    /**
+     * A few messages of the owner's other chats that hold every word of one of the queries, the newest first. Found the
+     * way chat_search finds them, and nothing unless the owner's own message from the app started the run of `api`.
+     * `leaveOut` gets the whole text of a message and of the one before it, and the title of its chat.
+     */
+    pastChats(
+      api: ToolExecutionApi,
+      ctx: Context,
+      queries: readonly string[],
+      leaveOut: (text: string, before: string) => boolean,
+    ): Promise<FoundMessage[]>;
+  }
+}
+
+/** Characters of a search. */
+const MAX_QUERY = 200;
+/** Bounds of `pastChats`: chats searched, latest first, messages looked at, and messages given. */
+const PAST = { chats: 50, checked: 20, given: 5 };
+/** Characters of one message. A longer one is cut, and says so. */
 const MAX_TEXT = 8_000;
 /** Bytes those may take as JSON. Only text full of control characters, at six bytes each, is cut sooner for it. */
 const MAX_TEXT_BYTES = 24_000;
@@ -86,14 +117,65 @@ export function createTranscripts(
   zorro: Zorro,
   threads: ThreadStore,
   isChat: (conversationId: number) => boolean,
-): NonNullable<PluginParts["extension"]> {
+): NonNullable<PluginParts["extension"]> & Pick<Services, "pastChats"> {
   const { owner } = zorro.config;
   const speaker = (role: ChatMessage["role"]) => (role === "owner" ? owner : "Zorro");
   const named = (title: string) => title || "Untitled chat";
 
+  /** Whether the owner asks, in one of their chats. */
+  const mayLook = async (api: ToolExecutionApi, ctx: Context) =>
+    isChat(api.conversationId) && (await isOwnerTurn(api, ctx));
+
+  /** The one search over chats: what Zorro may see of them, with the names it may know. */
+  const find = async (query: string, only: string | undefined, before: number | undefined, limit: number) => {
+    const { results, more } = await threads.search(query, only, before, limit, true);
+    const titles = new Map<string, string>();
+    for (const { thread } of results)
+      if (!titles.has(thread)) titles.set(thread, await threads.titleForZorro(await threads.open(thread)));
+    const found = results.map(
+      ({ thread, id, role, at, text }): FoundMessage => ({
+        chat: thread,
+        title: named(titles.get(thread)!),
+        id,
+        speaker: speaker(role),
+        ...time(at),
+        link: messageLink(thread, id),
+        excerpt: text,
+      }),
+    );
+    return { found, more };
+  };
+
+  const pastChats: Services["pastChats"] = async (api, ctx, queries, leaveOut) => {
+    const wanted = [...new Set(queries)].filter((query) => query.trim() && query.length <= MAX_QUERY);
+    if (!wanted.length || !(await mayLook(api, ctx))) return [];
+    // This chat is left out as a whole, and with it the message being answered.
+    const here = threads.threadId({ id: api.conversationId });
+    const others = (await threads.chatsForZorro())
+      .filter(({ id, archived }) => !archived && id !== here)
+      .slice(0, PAST.chats);
+    // Each chat by itself, so matches in this one cannot crowd out the others.
+    const pages = await Promise.all(
+      others.flatMap(({ id }) => wanted.map((query) => find(query, id, undefined, PAST.checked))),
+    );
+    const unique = new Map(pages.flatMap(({ found }) => found.map((item) => [item.id, item] as const)));
+    const newest = [...unique.values()].sort((a, b) => Number(b.id) - Number(a.id)).slice(0, PAST.checked);
+    const given: FoundMessage[] = [];
+    for (const item of newest) {
+      if (given.length === PAST.given) break;
+      // An excerpt can stop short of what makes a message one to leave out, so the whole text is judged.
+      const at = { before: Number(item.id) + 1 };
+      const { messages } = await threads.page(await threads.open(item.chat), 2, at, true);
+      const message = messages.at(-1);
+      if (message?.id !== item.id || leaveOut(message.text, messages.at(-2)?.text ?? "")) continue;
+      given.push(leaveOut(item.title, "") ? { ...item, title: named("") } : item);
+    }
+    return given;
+  };
+
   /** Runs a lookup if the owner asked for it in one of their chats. */
   const lookUp = async (api: ToolExecutionApi, ctx: Context, work: () => Promise<object>) => {
-    if (!isChat(api.conversationId) || !(await isOwnerTurn(api, ctx)))
+    if (!(await mayLook(api, ctx)))
       return refuse(`Chats can only be looked up while you answer ${owner} in the app.`);
     try {
       return say(`${NOTICE}\n${JSON.stringify(await work())}`);
@@ -122,6 +204,7 @@ export function createTranscripts(
   const chat = str({ description: 'Chat id from chat_list or chat_search; "main" is the main chat' });
 
   return {
+    pastChats,
     sections: [
       section("other_chats", ({ conversationId }) =>
         isChat(conversationId)
@@ -167,7 +250,11 @@ export function createTranscripts(
         name: "chat_search",
         description: `Find messages in ${owner}'s chats with you that contain every given word, the newest first. Gives shortened excerpts; read the message itself with chat_read. Archived chats are searched only when named.`,
         parameters: obj({
-          query: str({ minLength: 1, maxLength: 200, description: "A few words, as they were written" }),
+          query: str({
+            minLength: 1,
+            maxLength: MAX_QUERY,
+            description: "A few words, as they were written",
+          }),
           chat: opt(chat),
           before: opt(str({ description: "Only messages older than this message id" })),
           limit: opt(int({ minimum: 1, maximum: 30, description: "Default: 10" })),
@@ -176,23 +263,8 @@ export function createTranscripts(
         execute: ({ query, chat: only, before, limit = 10 }, api, ctx) =>
           lookUp(api, ctx, async () => {
             if (!query.trim()) throw new ChatError(400, "Give at least one word");
-            const { results, more } = await threads.search(query, only, optionalId(before), limit, true);
-            const titles = new Map<string, string>();
-            for (const { thread } of results)
-              if (!titles.has(thread))
-                titles.set(thread, await threads.titleForZorro(await threads.open(thread)));
-            return {
-              results: results.map(({ thread, id, role, at, text }) => ({
-                chat: thread,
-                title: named(titles.get(thread)!),
-                id,
-                speaker: speaker(role),
-                ...time(at),
-                link: messageLink(thread, id),
-                excerpt: text,
-              })),
-              ...(more ? { older: { before: results.at(-1)!.id } } : {}),
-            };
+            const { found, more } = await find(query, only, optionalId(before), limit);
+            return { results: found, ...(more ? { older: { before: found.at(-1)!.id } } : {}) };
           }),
       }),
       defineTool({

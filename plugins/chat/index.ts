@@ -73,6 +73,7 @@ const plugin: Plugin = (zorro) => {
 
   const isChat = (id: number) => id === zorro.main.id || threads.isThread(id);
   const transcripts = createTranscripts(zorro, threads, isChat);
+  zorro.services.pastChats = transcripts.pastChats;
 
   /** Sends the thread list to every open page, once a burst of changes is over. */
   const announce = () => {
