@@ -1,6 +1,7 @@
 /** What the chat gets: tools to hand over a task, see how it goes and stop it. */
-import { defineTool, type Extension, section } from "@earendil-works/pi-durable";
+import { defineTool, type Extension } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
+import { liveSection } from "../../src/live-section.ts";
 import { type PluginParts, say, type Zorro } from "../../src/plugin.ts";
 import type { Desk } from "./desk.ts";
 import { failure } from "./results.ts";
@@ -26,8 +27,8 @@ export function chatExtension(options: {
   const { owner } = zorro.config;
   const instructions = workerInstructions(owner);
   return {
-    sections: [
-      section("computer", async ({ read }, context) => {
+    hooks: [
+      liveSection(zorro, "computer", async ({ read }, context) => {
         const running = (await read.snapshot(Computer, context))?.tasks.find(
           (task) => task.status === "running",
         );

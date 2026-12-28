@@ -5,6 +5,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, section, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
 import { bool, num, obj, opt, str } from "@earendil-works/pi-schema";
 import { readJson, sendJson } from "../../src/http.ts";
+import { liveSection } from "../../src/live-section.ts";
 import { type Plugin, type PluginParts, say } from "../../src/plugin.ts";
 import { openFiles } from "../library/files.ts";
 import { fileName } from "../library/formats.ts";
@@ -409,12 +410,21 @@ const plugin: Plugin = (zorro, options) => {
   return {
     extension: {
       sections: [
-        section("spaces", async ({ read }, ctx) => {
+        section(
+          "spaces_guide",
+          () =>
+            `Spaces are small interactive pages for ${owner}, such as a tracker, checklist, calculator or dashboard, that remember what ${owner} does in them. Make one with space_save when something is better used than read. ${owner} opens them at /spaces, and only ${owner} can publish a snapshot.`,
+        ),
+      ],
+      hooks: [
+        // Not a section: Pi stores those and sends old texts again, so a title would outlive a rename or deletion.
+        // The key is the one earlier versions stored their list under, so that is taken out as well.
+        liveSection(zorro, "spaces", async ({ read }, ctx) => {
           const items = Object.values((await read.snapshot(Index, ctx))?.items ?? {})
             .filter((item) => item.deletedAt === undefined)
             .sort((a, b) => b.updatedAt - a.updatedAt);
           const more = items.length > 10 ? `\n(${items.length - 10} more: space_list)` : "";
-          return `Spaces are small interactive pages for ${owner}, such as a tracker, checklist, calculator or dashboard, that remember what ${owner} does in them. Make one with space_save when something is better used than read. ${owner} opens them at /spaces, and only ${owner} can publish a snapshot. Most recent:\n${items.slice(0, 10).map(line).join("\n") || "(none)"}${more}`;
+          return `Most recent Spaces:\n${items.slice(0, 10).map(line).join("\n") || "(none)"}${more}`;
         }),
       ],
       tools: [

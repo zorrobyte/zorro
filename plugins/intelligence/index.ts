@@ -12,12 +12,12 @@ import {
   defineTask,
   defineTool,
   type EntryId,
-  section,
   type TaskId,
   type TaskRuntime,
 } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { CronExpressionParser } from "cron-parser";
+import { liveSection } from "../../src/live-section.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { Marks, marksView } from "../chat/threads.ts";
 import { type Goal, Goals } from "../goals/index.ts";
@@ -642,8 +642,8 @@ export function createIntelligence(readPage: typeof readWatchPage = readWatchPag
     return {
       extension: {
         tasks: [cycle],
-        sections: [
-          section("intelligence", async ({ read, conversationId }, ctx) => {
+        hooks: [
+          liveSection(zorro, "intelligence", async ({ read, conversationId }, ctx) => {
             if (conversationId !== zorro.main.id) return undefined;
             const [state, goals, removed] = await Promise.all([
               read.snapshot(Library, ctx),

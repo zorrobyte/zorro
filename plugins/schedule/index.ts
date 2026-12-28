@@ -2,8 +2,9 @@
  * Reminders and recurring jobs. A due job lands in the chat as a message to Zorro, who then acts on it.
  * The owner manages them at /tasks, next to what Zorro did, what is running now and what it used.
  */
-import { defineDoc, defineTool, section } from "@earendil-works/pi-durable";
+import { defineDoc, defineTool } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
+import { liveSection } from "../../src/live-section.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { createControls } from "./controls.ts";
 import { addJob } from "./create.ts";
@@ -74,8 +75,9 @@ const plugin: Plugin = (zorro, options) => {
     },
     extension: {
       tasks: [delivery.task],
-      sections: [
-        section("schedule", async ({ read }, ctx) => {
+      hooks: [
+        // Not a stored section: a job that was changed or deleted must not stay in later requests.
+        liveSection(zorro, "schedule", async ({ read }, ctx) => {
           const jobs = sortedJobs(await read.snapshot(Schedule, ctx))
             .filter((job) => job.cron || !job.sent)
             .map((job) => {

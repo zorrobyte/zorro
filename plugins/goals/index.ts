@@ -1,7 +1,8 @@
 /** What the owner is working towards, always in view of the assistant. */
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, defineTool, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
+import { defineDoc, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { liveSection } from "../../src/live-section.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { deleteGoal, planDeletion } from "./deletion.ts";
 import {
@@ -176,8 +177,9 @@ const plugin: Plugin = (zorro) => {
       },
     },
     extension: {
-      sections: [
-        section("goals", async ({ read }, ctx) => {
+      hooks: [
+        // Not a stored section: a goal that was changed or deleted must not stay in later requests.
+        liveSection(zorro, "goals", async ({ read }, ctx) => {
           const goals = viewGoals((await read.snapshot(Goals, ctx))?.goals);
           const quiet = mutedIds(goals).size
             ? " Do not bring up muted goals yourself; help with one when they do. Only they can mute or unmute, on the Goals page."

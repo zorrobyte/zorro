@@ -9,6 +9,7 @@ import {
   readBytes,
   readJsonObject,
 } from "../../src/http.ts";
+import { liveSection } from "../../src/live-section.ts";
 import { type Plugin, say } from "../../src/plugin.ts";
 import { makeFile } from "./create.ts";
 import { openFiles } from "./files.ts";
@@ -323,12 +324,21 @@ const plugin: Plugin = (zorro, options) => {
   return {
     extension: {
       sections: [
-        section("library", async ({ read }, ctx) => {
+        section(
+          "library_guide",
+          () =>
+            `${owner}'s library keeps files worth returning to. When they ask for a document, plan, report or page, save it with library_save rather than writing it all in the chat. When they ask for a PDF, Word document, spreadsheet, slide deck or image, make the real file with library_create. ${owner} sees it all at /library/ui.`,
+        ),
+      ],
+      hooks: [
+        // Not a section: Pi stores those and sends old texts again, so a title would outlive a rename or deletion.
+        // The key is the one earlier versions stored their list under, so that is taken out as well.
+        liveSection(zorro, "library", async ({ read }, ctx) => {
           const items = Object.values((await read.snapshot(Index, ctx))?.items ?? {}).sort(
             (a, b) => b.at - a.at,
           );
           const more = items.length > 15 ? `\n(${items.length - 15} more: library_list)` : "";
-          return `${owner}'s library keeps files worth returning to. When they ask for a document, plan, report or page, save it with library_save rather than writing it all in the chat. When they ask for a PDF, Word document, spreadsheet, slide deck or image, make the real file with library_create. ${owner} sees it all at /library/ui. Most recent:\n${items.slice(0, 15).map(line).join("\n") || "(empty)"}${more}`;
+          return `Most recent files in the library:\n${items.slice(0, 15).map(line).join("\n") || "(empty)"}${more}`;
         }),
       ],
       tools: [
