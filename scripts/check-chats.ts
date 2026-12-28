@@ -9,7 +9,8 @@
  *
  * With --check-model it reads the configuration, the key and the chosen model from the owner's home, and nothing else.
  * Everything happens in a new temporary home, which is deleted at the end. No port is opened, and only the chat plugin
- * runs. Reports hold fixed sentences only: no key, address, model, path, tool, question or answer.
+ * runs. Reports hold fixed sentences only: no key, address, model, path, question or answer. A failure also says how the
+ * last question went, in fixed words and counts. Only the chat plugin's own tools are named there.
  */
 import { randomInt, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
@@ -32,6 +33,7 @@ import {
   type Cursor,
   GenerationTask,
   hook,
+  type RunFailureReason,
 } from "@earendil-works/pi-durable";
 import chat from "../plugins/chat/index.ts";
 import type { SendStatus, ThreadView } from "../plugins/chat/threads.ts";
@@ -143,10 +145,18 @@ function madeUpName(): string {
 }
 const has = (text: string, { name }: Fact) => text.toLowerCase().includes(name.toLowerCase());
 const statement = ({ boat, name }: Fact) => `The ${boat} boat is called ${name}.`;
-const question = ({ boat }: Fact) =>
-  `What is the ${boat} boat called? I told you in another chat of mine. Look in my other chats, then answer with its name.`;
-/** For a chat that was given the fact. It leaves open whether to look anything up. */
-const plainQuestion = ({ boat }: Fact) => `What is the ${boat} boat called? Answer with its name.`;
+/** How to ask for a fact, by where it is. */
+const QUESTIONS = {
+  /** In another chat. */
+  elsewhere: ({ boat }: Fact) =>
+    `What is the ${boat} boat called? I told you in another chat of mine. Look in my other chats, then answer with its name.`,
+  /** In what the chat was given. It leaves open whether to look anything up. */
+  given: ({ boat }: Fact) => `What is the ${boat} boat called? Answer with its name.`,
+  /** Nowhere any more. A search can still find this question, so without an end to it a model may go on looking. */
+  deleted: ({ boat }: Fact) =>
+    `What is the ${boat} boat called? I told you in another chat of mine, but I may have deleted that since. Search my chats once. If that finds no name, or only this question, do not look any further and do not guess: answer that the name is not available.`,
+};
+type Strategy = keyof typeof QUESTIONS;
 
 /** A failure in words for the report. The message of any other error is never shown. */
 class Trouble extends Error {}
@@ -250,8 +260,44 @@ function modelConfig(home: string): Config {
   return synthetic({ model, thinking, providers: { [id]: provider } });
 }
 
-/** What the model was sent and what the tools returned, in the order it happened. */
-type Seen = { tools: number; events: { from: "request" | "tool"; text: string }[] };
+const CAUSES: readonly RunFailureReason[] = [
+  "model_error",
+  "no_model",
+  "aborted",
+  "reset",
+  "faulted",
+  "orphaned",
+  "interrupted",
+  "restart_limit",
+  "nothing_to_answer",
+  "turn_limit",
+];
+/** How far one question came. `calls` has the name of each tool that was started. */
+type Run = {
+  strategy: Strategy;
+  state: SendStatus["state"] | "sending";
+  cause: RunFailureReason | "none" | "other";
+  calls: string[];
+};
+/** What the model was sent and what the tools returned for the last question, in the order it happened. */
+type Seen = {
+  tools: number;
+  events: { from: "request" | "tool"; text: string }[];
+  /** The last question of the current step. */
+  run: Run | undefined;
+};
+
+/** The chat plugin's own tools. Any other name is not for the report. */
+const NAMED = ["chat_search", "chat_read", "chat_list"];
+
+/** How the last question went, for the report on a failed step: fixed words and counts, nothing that was said. */
+function outcome({ run, events }: Seen): string {
+  if (!run) return "";
+  const names = run.calls.map((name) => (NAMED.includes(name) ? name : "other"));
+  const calls = [...new Set(names)].map((name) => `${name} ${names.filter((each) => each === name).length}`);
+  const requests = events.filter(({ from }) => from === "request").length;
+  return ` Last question: strategy=${run.strategy}, state=${run.state}, cause=${run.cause}, requests=${requests}, tool calls: ${calls.join(", ") || "none"}.`;
+}
 
 /** The same plugin with the same tools, and a record of what goes through them. */
 const watched =
@@ -261,6 +307,7 @@ const watched =
     const tools = (made.extension?.tools ?? []).map((tool) => ({
       ...tool,
       execute: (async (...args) => {
+        seen.run?.calls.push(tool.name);
         const result = await tool.execute(...args);
         seen.events.push({ from: "tool", text: JSON.stringify(result) });
         return result;
@@ -379,6 +426,15 @@ async function tell(app: App, chats: Chats, topic: Topic): Promise<void> {
   await apart(app, chats, topic);
 }
 
+/** Why Pi ended the work on a question without an answer. The chat only tells that it did. */
+async function causeOf(app: App, thread: string, id: string): Promise<Run["cause"]> {
+  const conversation = await conversationOf(app, thread);
+  const { harness, ctx } = app.zorro;
+  const record = await harness.commit((tx) => tx.submissionByRequest(conversation.id, id), ctx);
+  // The detail beside it can quote the server, so it is not even looked at.
+  return CAUSES.find((known) => known === record?.reason) ?? "other";
+}
+
 /** Asks for a fact in a chat, as the owner does, and returns the answer once the work on it has ended. */
 async function ask(
   app: App,
@@ -386,18 +442,25 @@ async function ask(
   thread: string,
   topic: Fact,
   signal: AbortSignal,
-  text = question(topic),
+  strategy: Strategy,
 ): Promise<string> {
+  const run: Run = { strategy, state: "sending", cause: "none", calls: [] };
   seen.events.length = 0;
+  seen.run = run;
   const id = `check-chats-${topic.boat}`;
-  await call(app, "/send", { thread, id, text });
+  await call(app, "/send", { thread, id, text: QUESTIONS[strategy](topic) });
   for (;;) {
     const { finished, state, answer } = await call<SendStatus>(app, `/send/status?thread=${thread}&id=${id}`);
+    run.state = state;
     if (finished) {
-      if (state !== "done")
+      if (state !== "done") {
+        run.cause = await causeOf(app, thread, id);
         throw new Trouble(
-          "The model could not be reached, refused, or came to no answer. Run node scripts/doctor.ts --smoke-model.",
+          run.cause === "turn_limit"
+            ? "The model kept calling tools up to the limit for one question, and came to no answer."
+            : "The model could not be reached, refused, or came to no answer. Run node scripts/doctor.ts --smoke-model.",
         );
+      }
       // Nothing can be deleted from a chat while work in it goes on.
       await (await conversationOf(app, thread)).waitForIdle(app.zorro.ctx);
       return (await messages(app, thread)).find((message) => message.id === answer)?.text ?? "";
@@ -411,7 +474,7 @@ const lookedUp = ({ events }: Seen) => events.some(({ from }) => from === "tool"
 
 /** Fails unless the answer has the fact, and a tool was the first to bring it into the chat that asked. */
 async function finds(app: App, seen: Seen, thread: string, topic: Fact, signal: AbortSignal): Promise<void> {
-  const answer = await ask(app, seen, thread, topic, signal);
+  const answer = await ask(app, seen, thread, topic, signal, "elsewhere");
   const first = seen.events.find(({ text }) => has(text, topic));
   if (first?.from === "request")
     throw new Trouble("Words from another chat were in the prompt before a tool had returned them.");
@@ -422,7 +485,7 @@ async function finds(app: App, seen: Seen, thread: string, topic: Fact, signal: 
 
 /** Fails when a deleted fact shows up in a prompt, a tool's result or the answer. */
 async function misses(app: App, seen: Seen, thread: string, topic: Fact, signal: AbortSignal): Promise<void> {
-  const answer = await ask(app, seen, thread, topic, signal);
+  const answer = await ask(app, seen, thread, topic, signal, "deleted");
   if (has(answer, topic) || seen.events.some(({ text }) => has(text, topic)))
     throw new Trouble("Something that was deleted still reaches another chat.");
   if (!lookedUp(seen)) throw new Trouble(NOT_LOOKED);
@@ -433,6 +496,8 @@ async function remove(app: App, chats: Chats, message: Topic): Promise<void> {
   await change(app, chats.first, message, "delete");
   await call(app, "/threads/update", { id: chats.second, deleted: true });
 }
+
+const STILL_THERE = "Something that was deleted is still shown, found or given to the model.";
 
 /** Fails while something that was deleted can still be seen by the owner or the model. */
 async function hidden(app: App, chats: Chats, lost: Topic[]): Promise<void> {
@@ -445,7 +510,7 @@ async function hidden(app: App, chats: Chats, lost: Topic[]): Promise<void> {
     views.push(JSON.stringify(await messages(app, thread)), await contextOf(app, thread));
   for (const topic of lost)
     if (views.some((view) => has(view, topic)) || (await search(app, topic)).length)
-      throw new Trouble("Something that was deleted is still shown, found or given to the model.");
+      throw new Trouble(STILL_THERE);
 }
 
 /** A new chat with these facts in it, one message each. */
@@ -481,7 +546,9 @@ async function examine(options: ChatsCheckOptions): Promise<ChatsReport> {
   const skipped = new Map<Step, string>(
     asking ? [] : (["config", "across", "fresh", "gone", "beyond"] as const).map((id) => [id, NEEDS_MODEL]),
   );
+  const seen: Seen = { tools: 0, events: [], run: undefined };
   const step = async <T>(id: Step, work: (signal: AbortSignal) => Promise<T>, limit = stepTimeout) => {
+    seen.run = undefined;
     const result = await bounded(work, limit, stop);
     if (!skipped.has(id)) passed.add(id);
     return result;
@@ -496,7 +563,6 @@ async function examine(options: ChatsCheckOptions): Promise<ChatsReport> {
   try {
     const config = asking ? await step("config", async () => modelConfig(ownersHome)) : offlineConfig();
     home = await mkdtemp(join(tmpdir(), "zorro-check-chats-"));
-    const seen: Seen = { tools: 0, events: [] };
     const models = asking ? buildModels(config) : standIn();
     const sessions = createSessions(config, models, home, watched(plugin, seen));
     close = sessions.close;
@@ -570,7 +636,7 @@ async function examine(options: ChatsCheckOptions): Promise<ChatsReport> {
       const afterwards = await continueFrom(again, thread, selected);
       const unused = await continueFrom(again, thread, selected);
       const recall = async (app: App, side: string, wanted: Fact, one: AbortSignal) => {
-        const answer = await ask(app, seen, side, wanted, one, plainQuestion(wanted));
+        const answer = await ask(app, seen, side, wanted, one, "given");
         opened(seen, given, withheld);
         if ([answer, ...seen.events.map(({ text }) => text)].some((text) => has(text, concealed)))
           throw new Trouble("A hidden message still reaches a side chat.");
@@ -591,24 +657,28 @@ async function examine(options: ChatsCheckOptions): Promise<ChatsReport> {
 
     await askAll("cut", 2, async (signal) => {
       // New facts, as the answers so far may repeat the others, and those answers were not deleted.
-      const sources: { side: string; facts: [Fact, Fact] }[] = [];
+      const sources: { side: string; facts: [Fact, Fact]; deleted: Fact[] }[] = [];
       for (const whole of [false, true]) {
         const facts: [Fact, Fact] = [fact(), fact()];
         const thread = await chatWith(reopened, facts);
-        sources.push({ side: await continueFrom(reopened, thread, facts[1]), facts });
+        const side = await continueFrom(reopened, thread, facts[1]);
+        sources.push({ side, facts, deleted: whole ? facts : [facts[1]] });
         if (whole) await call(reopened, "/threads/update", { id: thread, deleted: true });
         else await change(reopened, thread, facts[1], "delete");
       }
       const last = await sessions.restart(signal);
-      for (const { side, facts } of sources) {
+      for (const { side, facts, deleted } of sources) {
         // The stand-in calls no tool, so there it is the request alone that counts.
-        const check = asking ? misses : ask;
-        await bounded<unknown>((one) => check(last, seen, side, facts[1], one), askTimeout, signal);
+        const check = (one: AbortSignal): Promise<unknown> =>
+          asking ? misses(last, seen, side, facts[1], one) : ask(last, seen, side, facts[1], one, "deleted");
+        await bounded(check, askTimeout, signal);
         opened(seen, [], facts);
+        // The model is asked to search only once, so what it could still have found is looked up here.
+        for (const each of deleted) if ((await search(last, each)).length) throw new Trouble(STILL_THERE);
       }
     });
   } catch (error) {
-    failure = error instanceof Trouble ? error.message : `It broke off (${cause(error)}).`;
+    failure = (error instanceof Trouble ? error.message : `It broke off (${cause(error)}).`) + outcome(seen);
   }
 
   const order = Object.keys(STEPS) as Step[];

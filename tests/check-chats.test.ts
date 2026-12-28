@@ -55,8 +55,8 @@ const textOf = (content: Content) =>
 async function modelServer(t: TestContext) {
   const state = {
     seen: [] as Seen[],
-    /** `guess` answers without the tool, and `mute` keeps what the tool returned to itself. */
-    mode: "answer" as "answer" | "guess" | "mute" | "refuse" | "hang",
+    /** `guess` answers without the tool, `mute` keeps what it returned to itself, and `search` never stops using it. */
+    mode: "answer" as "answer" | "guess" | "mute" | "search" | "refuse" | "hang",
     /** Called with each request, before it is answered. */
     asked: () => {},
     port: 0,
@@ -66,7 +66,7 @@ async function modelServer(t: TestContext) {
     const boat = /What is the (\w+) boat called\?/.exec(textOf(asked.content))![1]!;
     const last = messages.at(-1)!;
     if (state.mode === "guess") return { content: "It is called Nobody." };
-    if (last.role === "tool") {
+    if (last.role === "tool" && state.mode !== "search") {
       const name = new RegExp(`The ${boat} boat is called (\\w+)`).exec(textOf(last.content))?.[1];
       return { content: name && state.mode !== "mute" ? `It is called ${name}.` : "I found nothing." };
     }
@@ -126,9 +126,9 @@ const changed =
     const made = await chat(zorro, options);
     return { ...made, ...change(made, zorro) };
   };
-const peek = (find: (words: string) => Promise<string>) =>
+const peek = (find: (words: string) => Promise<string>, name = "peek") =>
   defineTool({
-    name: "peek",
+    name,
     description: "Finds messages with these words in all chats of the owner.",
     parameters: obj({ words: str() }),
     replay: "safe",
@@ -288,6 +288,11 @@ test("a model that uses the tool passes every step, and sees made-up words only"
     f.model.seen.map(({ body }) => body.includes(CONTINUED)),
     Array.from({ length: 30 }, (_, index) => index >= 20 && index < 26),
   );
+  // Only who asks for something deleted says that it may be gone, and when to stop looking.
+  assert.deepEqual(
+    f.model.seen.map(({ body }) => body.includes("Search my chats once.")),
+    Array.from({ length: 30 }, (_, index) => (index >= 16 && index < 20) || index >= 26),
+  );
   for (const { body, authorization } of f.model.seen) {
     const { model, tools } = JSON.parse(body) as Body;
     assert.equal(model, "brain");
@@ -413,12 +418,70 @@ test("a model has to use what a side chat came with, and look up what it did not
   }
 });
 
+test("a failed question tells how it ended, in fixed words and counts", LIMIT, async (t) => {
+  const f = await fixture(t);
+  // The questions before the last step take 26 requests. From then on, the model never comes to an answer.
+  f.model.asked = () => {
+    if (f.model.seen.length > 26) f.model.mode = "search";
+  };
+  const endless = brokenAt(await f.ask());
+  assert.equal(endless.id, "cut");
+  assert.match(endless.detail, /^The model kept calling tools up to the limit/);
+  assert.match(
+    endless.detail,
+    / strategy=deleted, state=failed, cause=turn_limit, requests=8, tool calls: other 8\.$/,
+  );
+  assert.equal(f.model.seen.length, 34, "It was asked again");
+
+  f.model.asked = () => {};
+  const named = changed(({ extension }, zorro) => ({
+    extension: { ...extension, tools: [peek((words) => look(zorro, words), "chat_search")] },
+  }));
+  const known = brokenAt(await f.ask({ plugin: named }));
+  assert.equal(known.id, "across");
+  assert.match(
+    known.detail,
+    / strategy=elsewhere, state=failed, cause=turn_limit, requests=8, tool calls: chat_search 8\.$/,
+  );
+
+  f.model.mode = "refuse";
+  const refused = brokenAt(await f.ask());
+  assert.match(refused.detail, /^The model could not be reached, refused/);
+  assert.match(refused.detail, / state=failed, cause=model_error, requests=\d+, tool calls: none\.$/);
+
+  // It ended with an answer, and that was the wrong one.
+  f.model.mode = "mute";
+  const wrong = brokenAt(await f.ask());
+  assert.match(wrong.detail, / state=done, cause=none, requests=2, tool calls: other 1\.$/);
+});
+
+test("a search that still finds what a side chat was continued from is found", LIMIT, async (t) => {
+  const f = await fixture(t);
+  // The fourth start is the restart after the source of each side chat is deleted.
+  let starts = 0;
+  const leaking = changed(({ routes }) => {
+    const leaks = ++starts === 4;
+    return {
+      routes: {
+        ...routes,
+        "GET /search": (request: Request) =>
+          leaks ? Response.json({ results: [{ thread: "main" }] }) : routes!["GET /search"]!(request),
+      },
+    };
+  });
+  const broken = brokenAt(await f.run({ plugin: leaking }));
+  assert.equal(broken.id, "cut");
+  assert.match(broken.detail, /still shown, found/);
+  assert.equal(starts, 4);
+});
+
 test("a model that hangs is given up, and so is a check that is stopped", LIMIT, async (t) => {
   const f = await fixture(t);
   f.model.mode = "hang";
   const late = brokenAt(await f.ask({ askTimeout: 1_000 }));
   assert.equal(late.id, "across");
   assert.match(late.detail, /too long/);
+  assert.match(late.detail, / state=working, cause=none, requests=1, tool calls: none\.$/);
 
   const stop = new AbortController();
   f.model.asked = () => stop.abort();
