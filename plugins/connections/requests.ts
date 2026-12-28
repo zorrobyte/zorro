@@ -5,6 +5,7 @@ import type { Zorro } from "../../src/plugin.ts";
 import { createWorker } from "../actions/approvals.ts";
 import { Schedule } from "../schedule/state.ts";
 import type { AppTool, Outcome } from "./composio.ts";
+import { createFollowUps, originFrom, type RequestOrigin, sameAsker, type Tell } from "./followup.ts";
 import { Policies, policyOf } from "./policy.ts";
 import { accountKey, grantFor, isOpen, judge, noteDecision, type ScopeDecision, Scopes } from "./scopes.ts";
 import { proposers, type TaskRef, type Trace, traceOf, versionOf } from "./trace.ts";
@@ -38,6 +39,8 @@ export type AppRequest = {
   /** Every task it traces back to. A change to the rules of one withdraws it. */
   tasks?: string[];
   untraced?: boolean;
+  /** Who asked, and so who hears how it ended once the owner approved it. Missing when the owner made it on a page. */
+  origin?: RequestOrigin;
   /** The permission for this exact request that approved it, in place of a decision of its own. */
   grantId?: string;
   /** Only when the owner made it on a page of their own: the key chosen there. The model is never told of these. */
@@ -148,6 +151,7 @@ export function createRequests(options: {
 }) {
   const { zorro, userId, approvalMs, signal, resolve, execute, safe } = options;
   const { ctx } = zorro;
+  const followUp = createFollowUps({ zorro, signal, safe });
 
   const problemOf = ({ status, error }: Exclude<Outcome, { status: "succeeded" }>) =>
     status === "uncertain" ? `${interrupted} ${safe(error)}` : safe(error);
@@ -172,6 +176,7 @@ export function createRequests(options: {
         ...request,
         ...(request.tasks ? { tasks: [...request.tasks] } : {}),
         ...(request.task ? { task: { ...request.task } } : {}),
+        ...(request.origin ? { origin: { ...request.origin } } : {}),
       };
     }, ctx);
 
@@ -225,7 +230,7 @@ export function createRequests(options: {
   };
 
   /** Records how requests ended. After an unknown outcome nothing may repeat one without asking again. */
-  const settle = (ended: (request: AppRequest) => Outcome | undefined) =>
+  const settle = (ended: (request: AppRequest) => Outcome | undefined, tell?: Tell) =>
     zorro.harness.commit(async (tx) => {
       const { requests } = await tx.doc(Requests);
       const now = Date.now();
@@ -236,6 +241,7 @@ export function createRequests(options: {
         record.updatedAt = now;
         if (outcome.status === "succeeded") record.result = clip(JSON.stringify(outcome.data), 4_000);
         else record.error = problemOf(outcome).trim();
+        await tell?.(tx, outcome.status);
         if (outcome.status !== "uncertain" || record.grantId === undefined) continue;
         const grant = (await tx.doc(Scopes)).grants.find(({ id }) => id === record.grantId);
         if (!grant || grant.closedAt !== undefined) continue;
@@ -249,7 +255,7 @@ export function createRequests(options: {
     claim,
     run: async (request) => {
       const outcome = await perform(request);
-      await settle(({ id }) => (id === request.id ? outcome : undefined));
+      await settle(({ id }) => (id === request.id ? outcome : undefined), await followUp(request));
     },
     failed: (error) => zorro.log("connections", safe(error)),
   });
@@ -323,11 +329,13 @@ export function createRequests(options: {
       const { current } = trace;
       const digest = digestOf(tool, account, payload);
       const grant = grantFor(scopes.grants, current, digest, now);
+      const origin = originFrom(trace);
       /** A retry may lose the source of its message, so for an attempt of a task the occurrence decides instead. */
-      const sameOrigin = ({ task: by, tasks = [], source, untraced = false }: AppRequest) =>
+      const sameOrigin = ({ task: by, tasks = [], source, untraced = false, origin: asker }: AppRequest) =>
         current
           ? by?.id === current.id && by.version === current.version && by.run === current.run
           : by === undefined &&
+            sameAsker(asker, origin) &&
             source === trace.source &&
             untraced === trace.untraced &&
             tasks.length === trace.tasks.length &&
@@ -360,6 +368,7 @@ export function createRequests(options: {
         ...(current ? { task: { ...current } } : {}),
         ...(trace.tasks.length ? { tasks: trace.tasks.map(({ id }) => id) } : {}),
         ...(trace.untraced ? { untraced: true } : {}),
+        ...(origin ? { origin } : {}),
         ...(granted ? { grantId: granted.id } : {}),
       });
       if (granted && current) {
@@ -393,7 +402,7 @@ export function createRequests(options: {
     problemOf,
     /** Oldest first. */
     waiting: async () => (await history()).filter(({ status }) => status === "pending").reverse(),
-    /** What was running when Zorro stopped may or may not have happened. */
+    /** What was running when Zorro stopped may or may not have happened. No chat is told of it at a start. */
     recover: () => settle(() => ({ status: "uncertain", error: "" })),
   };
 }

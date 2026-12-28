@@ -28,6 +28,10 @@ export type TaskRef = {
 export type Trace = {
   principal: Principal;
   source: string;
+  /** Where the call was made. */
+  conversation?: number;
+  /** The host called the tool itself, outside any run of the model. */
+  direct?: true;
   /** Every task whose work this is or continues, also a task that is gone by now. */
   tasks: { id: string; title: string }[];
   /** It continues earlier work, and no record tells whether a task started that. */
@@ -36,7 +40,7 @@ export type Trace = {
   current?: TaskRef;
 };
 
-type Step = { task?: string; untraced?: true };
+type Step = { tasks?: readonly string[]; untraced?: boolean };
 type Proposer = Pick<Origin, "attended" | "task">;
 export type Proposers = readonly { id: string; origin?: Proposer }[];
 
@@ -72,27 +76,37 @@ export async function traceOf(
   main: ConversationId,
   proposed: Proposers,
 ): Promise<Trace> {
-  const { attended, source } = await originOf(tx, taskId, main, () => undefined);
+  const { attended, source, conversation } = await originOf(tx, taskId, main, () => undefined);
   // Without the owner's own message in one of their chats behind it, a call counts as background work.
   const principal: Principal = attended ? "owner" : "background";
   const trace: Trace = { principal, source, tasks: [], untraced: false };
-  const conversation = (await tx.task(taskId))?.conversationId;
-  const run = conversation === undefined ? undefined : (await tx.doc(LiveDoc, conversation)).run;
-  // Without a run the host called the tool itself.
-  if (!run) return trace;
+  if (conversation === undefined) return trace;
+  trace.conversation = conversation;
+  const { run } = await tx.doc(LiveDoc, conversation as ConversationId);
+  if (!run) {
+    trace.direct = true;
+    return trace;
+  }
 
   const { jobs } = await tx.doc(Schedule);
   const messageIn = async (id: EntryId | undefined) => {
     const entry = id === undefined ? undefined : await tx.entry(id);
     return (entry?.kind === "zorro.message" ? entry.data : undefined) as
-      | { source?: unknown; job?: unknown; action?: unknown }
+      | { source?: unknown; job?: unknown; action?: unknown; tasks?: unknown; untraced?: unknown }
       | undefined;
   };
   /** The scheduler writes the task's id into its message, which outlives the attempt and the task. */
   const fromMessage = async (id: EntryId | undefined): Promise<Step> => {
     const data = await messageIn(id);
     if (data?.source === "schedule")
-      return typeof data.job === "string" ? { task: data.job } : { untraced: true };
+      return typeof data.job === "string" ? { tasks: [data.job] } : { untraced: true };
+    // The report of a request says itself what the request was traced to, as old requests are dropped.
+    if (data?.source === "connections") {
+      const { tasks, untraced } = data;
+      return Array.isArray(tasks) && tasks.every((task) => typeof task === "string")
+        ? { tasks: [...tasks], untraced: untraced !== false }
+        : { untraced: true };
+    }
     if (data?.source === "actions") {
       const origin = proposed.find((action) => action.id === data.action)?.origin;
       if (origin?.attended) return {};
@@ -103,12 +117,12 @@ export async function traceOf(
   };
   const follow = async (id: SubmissionId, first?: EntryId): Promise<Step> => {
     const job = Object.values(jobs).find(({ sent }) => sent?.id === id);
-    if (job) return { task: job.id };
+    if (job) return { tasks: [job.id] };
     const submission = await tx.submission(id);
     if (submission?.type === "input") return fromMessage(submission.entry);
     // Only the scheduler continues a run. The run still begins with the message it continues.
     const step = await fromMessage(first);
-    return step.task === undefined ? { untraced: true } : step;
+    return step.tasks?.length ? step : { untraced: true };
   };
 
   const inputs = [...run.inputs];
@@ -118,7 +132,7 @@ export async function traceOf(
   for (const id of inputs) {
     const step = await follow(id, run.first);
     if (step.untraced) trace.untraced = true;
-    if (step.task !== undefined) found.add(step.task);
+    for (const task of step.tasks ?? []) found.add(task);
   }
   trace.tasks = [...found].map((id) => ({ id, title: jobIn(jobs, id)?.title ?? id }));
 

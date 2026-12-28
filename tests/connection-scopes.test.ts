@@ -190,6 +190,10 @@ async function fixture(t: TestContext) {
     assert.equal((await submission.wait(ctx)).status, "done");
   };
   const view = async (id: string) => (await must<View>(`/connections/scopes?task=${id}`)).tasks[0]!;
+  const decide = ({ id, digest }: Asked, decision: string) =>
+    must("/connections/decide", { id, digest, decision });
+  const reaches = (id: string, status: string) =>
+    until(async () => (await requests()).find((entry) => entry.id === id)?.status === status, status);
   return {
     ask,
     calls,
@@ -230,10 +234,18 @@ async function fixture(t: TestContext) {
     },
     settings: async (id: string, toolkit: string) =>
       (await view(id)).apps.find((entry) => entry.toolkit === toolkit)!.settings,
-    decide: ({ id, digest }: Asked, decision: string) =>
-      must("/connections/decide", { id, digest, decision }),
-    reaches: (id: string, status: string) =>
-      until(async () => (await requests()).find((entry) => entry.id === id)?.status === status, status),
+    decide,
+    reaches,
+    /** Approves a request, and waits for the run that hears how it ended, so that it takes no step of the next one. */
+    async approve(asked: Asked, status: string) {
+      faux.setResponses([fauxAssistantMessage("Heard.")]);
+      await decide(asked, "approve");
+      await reaches(asked.id, status);
+      await until(
+        () => faux.getPendingResponseCount() === 0 && !zorro().harness.wake().active,
+        "the report to be heard",
+      );
+    },
   };
 }
 
@@ -434,8 +446,7 @@ test("one exact request can be allowed for later runs, once in each, until it is
   await f.must("/connections/scopes/grant", terms);
   assert.equal((await f.requests())[0]!.status, "pending", "later runs are one matter, this request another");
   assert.equal(f.calls.length, 0);
-  await f.decide(first!, "approve");
-  await f.reaches(first!.id, "succeeded");
+  await f.approve(first!, "succeeded");
   assert.equal(f.calls.length, 1);
 
   // Two calls in one run are one request, and it runs once.
@@ -478,8 +489,7 @@ test("an approval and a permission do not move to another account or an edited t
 
   f.world.account = "ca_second";
   assert.equal((await f.request("/connections/scopes/grant", terms)).status, 409);
-  await f.decide(first!, "approve");
-  await f.reaches(first!.id, "failed");
+  await f.approve(first!, "failed");
   assert.match(await send(), waits, "the permission was for the first account");
   await f.decide((await f.requests())[0]!, "deny");
 
