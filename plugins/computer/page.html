@@ -101,6 +101,22 @@ summary{cursor:pointer;color:var(--dim);font-size:14px;padding:6px 0}
       </div>
     </section>
 
+    <section id="upload" class="card call" aria-labelledby="uploadTitle" hidden>
+      <h2 id="uploadTitle">Upload a file to this page</h2>
+      <p id="uploadSite"></p>
+      <pre id="uploadUrl" tabindex="0" aria-label="Exact address of the page"></pre>
+      <p id="uploadField"></p>
+      <p><strong>The site may send the file as soon as it gets it</strong>, before you press anything on the page, and to anyone it likes. This cannot be undone here.</p>
+      <p><label for="uploadFile" class="dim">Your file, up to 2 MB</label></p>
+      <p><input id="uploadFile" type="file"></p>
+      <p id="uploadChosen" hidden></p>
+      <div class="row">
+        <button id="uploadSend" class="main" type="button">Give this file to the site</button>
+        <button id="uploadCancel" type="button">Cancel</button>
+      </div>
+      <p class="dim" style="margin-top:10px">Zorro keeps no copy, and the model does not get the file. Using the page before you confirm cancels this.</p>
+    </section>
+
     <section class="card" aria-label="Browser">
       <p id="blocked" hidden></p>
       <p id="trouble" class="dim" hidden></p>
@@ -140,6 +156,7 @@ summary{cursor:pointer;color:var(--dim);font-size:14px;padding:6px 0}
           <button type="button" data-scroll="500">Scroll down</button>
           <button type="button" data-scroll="-500">Scroll up</button>
         </div>
+        <p class="row" style="margin-top:10px"><button id="uploadStart" type="button">Upload a file</button></p>
         <p class="dim" style="margin-top:10px">What you type goes straight to the page. It is not saved in the history or shown to the model.</p>
       </div>
     </section>
@@ -225,8 +242,59 @@ summary{cursor:pointer;color:var(--dim);font-size:14px;padding:6px 0}
   const mine = () => state?.control === "owner";
   const input = (body) => {
     if (!mine()) return;
+    endUpload();
     queue = queue.then(() => post("input", body)).then(() => {}, (error) => note(error.message));
   };
+
+  // What the owner was shown about a file for the page. The backend checks all of it again.
+  let upload;
+  function endUpload() {
+    upload = undefined;
+    $("uploadFile").value = "";
+    $("upload").hidden = $("uploadChosen").hidden = true;
+  }
+  const base64 = (file) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(",") + 1));
+    reader.onerror = () => reject(new Error("That file can’t be read."));
+    reader.readAsDataURL(file);
+  });
+  press("uploadStart", async () => {
+    endUpload();
+    await queue;
+    const answer = await post("upload/start");
+    upload = answer.upload;
+    text("uploadSite", upload.site, "Site: ");
+    text("uploadUrl", upload.url);
+    text("uploadField", upload.label || "without a label", "File field: ");
+    $("uploadFile").accept = upload.accept;
+    $("upload").hidden = false;
+    $("upload").scrollIntoView({ block: "nearest" });
+  });
+  $("uploadFile").onchange = () => {
+    const [file] = $("uploadFile").files;
+    text("uploadChosen", file && upload && file.name + " (" + size(file.size) + ") goes to " + upload.site);
+  };
+  $("uploadSend").onclick = async () => {
+    const [file] = $("uploadFile").files;
+    if (!upload) return;
+    if (!file) return note("Choose a file first.");
+    if (file.size > upload.maxBytes) return note("That file is too large. The most is " + size(upload.maxBytes) + ".");
+    const { id, site } = upload;
+    // Gone before it is sent, so it is sent once.
+    endUpload();
+    note("Giving the file to " + site + "…");
+    try {
+      const { outcome } = await post("upload/send", { id, name: file.name, type: file.type, data: await base64(file) });
+      note(outcome === "given" ? "The page has the file. Check there whether anything is left to do."
+        : "The page may have the file, but did not confirm it. Check the page before you try again.");
+    } catch (error) { note(error.message); }
+  };
+  press("uploadCancel", async () => {
+    const id = upload?.id;
+    endUpload();
+    if (id) await post("upload/cancel", { id });
+  });
 
   function place(event) {
     const box = $("view").getBoundingClientRect();
@@ -390,6 +458,7 @@ summary{cursor:pointer;color:var(--dim);font-size:14px;padding:6px 0}
       ? "Zorro waits until you hand the browser back. Click in the picture to use the page."
       : "You are watching. Take control to log in, answer a CAPTCHA or do a step yourself.";
     $("tools").hidden = !own;
+    if (!own && upload) endUpload();
     for (const id of ["back", "forward", "reload", "address", "go"]) $(id).disabled = !own;
     if (document.activeElement !== $("address")) $("address").value = state.url && state.url !== "about:blank" ? state.url : "";
     $("view").alt = state.open ? "The page " + (state.title || state.url || "") : "";

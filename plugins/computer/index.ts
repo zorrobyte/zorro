@@ -28,6 +28,7 @@ import { readSettings, type Settings } from "./settings.ts";
 import { openStore } from "./state.ts";
 import { createSteps } from "./steps.ts";
 import { createTasks } from "./tasks.ts";
+import { createUploads } from "./uploads.ts";
 import { viewOf } from "./view.ts";
 import { createWorker } from "./worker.ts";
 
@@ -75,6 +76,7 @@ function enabledPlugin(zorro: Zorro, settings: Settings, open: OpenBrowser): Plu
     changed,
   });
   const worker = createWorker({ owner, blockedHosts, session, desk, history, steps });
+  const uploads = createUploads({ session, desk, history, log });
 
   return {
     extension: chatExtension({ zorro, store, desk, tasks, worker, maxSteps, view }),
@@ -88,6 +90,7 @@ function enabledPlugin(zorro: Zorro, settings: Settings, open: OpenBrowser): Plu
       history,
       live,
       tasks,
+      uploads,
       view,
       log,
     }),

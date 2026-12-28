@@ -13,6 +13,7 @@ import { messageOf } from "./results.ts";
 import type { Session } from "./session.ts";
 import type { Store } from "./state.ts";
 import type { Tasks } from "./tasks.ts";
+import { MAX_UPLOAD, type Uploads } from "./uploads.ts";
 import type { View } from "./view.ts";
 import { MAX_TEXT } from "./worker.ts";
 
@@ -56,10 +57,11 @@ export function createRoutes(options: {
   history: History;
   live: Live;
   tasks: Tasks;
+  uploads: Uploads;
   view(): Promise<View>;
   log(message: string): void;
 }): Routes {
-  const { directory, blockedHosts, store, session, desk, history, live, tasks, view, log } = options;
+  const { directory, blockedHosts, store, session, desk, history, live, tasks, uploads, view, log } = options;
 
   /** Nothing in the answer means it went well. Whatever happened, everyone watching sees the new state. */
   const post =
@@ -132,6 +134,7 @@ export function createRoutes(options: {
     "POST /computer/control": post(1_024, async ({ to }) => {
       if (to !== "owner" && to !== "zorro") return refuse("Expected who takes control.");
       if (to === desk.control) return undefined;
+      uploads.cancel();
       if (to === "owner") {
         desk.take();
         live.refresh();
@@ -169,9 +172,22 @@ export function createRoutes(options: {
       if (desk.control !== "owner") return refuse("Take control first.", 409);
       if (session.acting) return refuse("Zorro is finishing a step. Try again in a moment.", 409);
       const input = parseInput(body, blockedHosts);
+      // It may change what the owner was shown.
+      uploads.cancel();
       await (await session.use()).input(input);
       return undefined;
     }),
+
+    "POST /computer/upload/start": post(1_024, async () => json({ ok: true, upload: await uploads.start() })),
+
+    // Base64 takes a third more. The rest leaves room to tell the owner that a file is too large.
+    "POST /computer/upload/send": post(2 * MAX_UPLOAD, async (body) =>
+      json({ ok: true, outcome: await uploads.send(body) }),
+    ),
+
+    "POST /computer/upload/cancel": post(1_024, async ({ id }) =>
+      uploads.cancel(String(id)) ? undefined : refuse("That upload is no longer open.", 409),
+    ),
 
     "POST /computer/dialog": post(16_384, async ({ accept, text }) => {
       if (typeof accept !== "boolean" || (text !== undefined && typeof text !== "string"))
@@ -188,6 +204,7 @@ export function createRoutes(options: {
 
     "POST /computer/clear": post(1_024, async () => {
       if (tasks.busy) return refuse("Stop the task first.", 409);
+      uploads.cancel();
       await session.shut();
       desk.release();
       await clearProfile(directory);

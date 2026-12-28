@@ -45,7 +45,12 @@ When a site refuses automation or asks for a CAPTCHA, Zorro says so, stops tryin
 
 Take control to log in, answer a CAPTCHA or do a step yourself. Zorro waits until you hand the browser back. What you type goes to the page and is left out of the history and the model's view. After you hand back, Zorro reads the page as you left it, without the contents of private fields.
 
-Downloads that you start while in control are kept as well. File uploads are not supported.
+Downloads that you start while in control are kept as well.
+
+To upload a file, take control, open the page with the file field and press "Upload a file". You see the exact address and the field, pick one file of up to 2 MB and confirm. The site may send the file the moment it gets it. The offer works once and for five minutes. It ends when you use the page, hand back control or the task changes, and nothing is uploaded if the page or the field is no longer what you were shown. Zorro never tries an upload again by itself.
+
+- The page must show exactly one usable file field. Hidden fields, which many sites put behind a styled button or a drop area, fields in frames and folder uploads are refused.
+- The file goes from your browser through Zorro's memory to the page. Zorro writes no copy, records neither its name nor its contents, and has no upload tool for the model. After you hand back, Zorro can read what the page itself shows, which may include the file's name or text.
 
 ## Isolation
 
@@ -71,9 +76,10 @@ The history keeps the last 300 steps and 60 pictures. Pictures leave out private
 - `session.ts`: the running browser; `history.ts`: the record, its pictures and files
 - `routes.ts`: requests from the page; `view.ts`: the state it shows; `live.ts`: live updates; `http.ts`: responses
 - `results.ts`: error results for the model
-- `browser.ts`: Chromium through `playwright-core`
+- `uploads.ts`: your files for a page, from the offer to the confirmation; `files.ts`: finding the file field and filling it
+- `browser.ts`: Chromium through `playwright-core`; `within.ts`: time limits
 - `network.ts`: the proxy
 - `policy.ts`: what the model reads, which steps are final, blocked sites, cookies
 - `page.html`: the page at `/computer`
 
-The tests use a browser in memory and make no outside connections. They do not start Chromium.
+The tests use a browser in memory and make no outside connections. Only the test of the file fields starts Chrome, where it is installed, with pages of its own.

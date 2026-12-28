@@ -9,8 +9,10 @@ import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Dialog, Download, ElementHandle, Frame, Page } from "playwright-core";
+import { createPageFiles, type PageFiles } from "./files.ts";
 import { type Network, openNetwork } from "./network.ts";
 import { type Cookie, type PageView, safeName, type Target } from "./policy.ts";
+import { within } from "./within.ts";
 
 export const VIEWPORT = { width: 1280, height: 800 };
 
@@ -71,6 +73,8 @@ export interface Browser {
   /** A JPEG of the view. `mask` covers private fields. */
   screenshot(mask?: boolean): Promise<Buffer>;
   input(input: OwnerInput): Promise<void>;
+  /** For files the owner gives a page. Without it, uploads are refused. */
+  files?: PageFiles;
   /** How many of them the browser took. */
   importCookies(cookies: Cookie[]): Promise<number>;
   /** What happened on the side since the last call, such as a dialog. */
@@ -101,21 +105,6 @@ const PRIVATE_FIELDS =
   'input[type="password"], input[autocomplete="one-time-code"], input[autocomplete^="cc-"]';
 const CAPTCHA =
   /recaptcha\/(api2|enterprise)\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com/;
-
-async function within<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  const timer = new AbortController();
-  promise.catch(() => {});
-  try {
-    return await Promise.race([
-      promise,
-      delay(ms, undefined, { signal: timer.signal }).then(() => {
-        throw new Error(message);
-      }),
-    ]);
-  } finally {
-    timer.abort();
-  }
-}
 
 /** Playwright's messages carry a call log; the first line says what went wrong. */
 function plain(error: unknown): Error {
@@ -487,7 +476,10 @@ export const openBrowser: OpenBrowser = async (settings, events) => {
     };
   };
 
+  const files = createPageFiles(() => page);
+
   return {
+    files: { find: () => step(files.find), give: files.give },
     url: () => page.url(),
     title: () => within(page.title(), 1_000, "The page is busy.").catch(() => ""),
     navigate: (url) =>

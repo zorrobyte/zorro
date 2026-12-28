@@ -4,7 +4,10 @@ import { json, page, refuse } from "./http.ts";
 import { messageOf } from "./results.ts";
 import { openStore } from "./state.ts";
 
-const POSTS = "decide answer control input dialog stop clear import revoke file/delete".split(" ");
+const POSTS =
+  "decide answer control input dialog stop clear import revoke file/delete upload/start upload/send upload/cancel".split(
+    " ",
+  );
 
 /** `wanted` tells a mistake in the settings, which is logged, from a browser nobody asked for. */
 export function disabledPlugin(zorro: Zorro, problem: string, wanted: boolean): PluginParts {
