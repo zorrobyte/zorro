@@ -189,6 +189,7 @@
   #older { display: block; margin: 0 auto 16px; font-size: 14px; }
   #latest { align-self: center; margin: -52px 0 8px; font-size: 14px; border: 1px solid var(--line); background: var(--bg); z-index: 1; }
   #waiting { align-self: center; padding: 6px 14px; font-size: 14px; }
+  #reply-lost { align-self: center; padding: 6px 16px; font-size: 14px; color: var(--dim); }
   #replying { display: flex; align-items: center; gap: 8px; max-width: 732px; width: 100%; margin: 0 auto; padding: 0 16px; }
   #replying .quote { flex: 1; min-width: 0; margin: 0; }
   form { display: flex; gap: 8px; width: 100%; }
@@ -318,7 +319,8 @@
   <button type="button" id="latest" class="plain" data-t="chat.latest" hidden>↓ Latest</button>
   <section id="approval-cards" data-t-aria-label="chat.approvals" aria-label="Waiting for your approval" hidden></section>
   <a id="waiting" href="/desk#actions" hidden></a>
-  <div id="replying" hidden><span class="quote"></span><button type="button" class="plain icon" data-t-aria-label="chat.reply.cancel" aria-label="Cancel reply">✕</button></div>
+  <div id="reply-lost" role="status" data-t="chat.reply.lost" hidden>The original message is unavailable. Your draft is now a new message.</div>
+  <div id="replying" hidden><span class="quote" role="status"></span><button type="button" class="plain icon" data-t-aria-label="chat.reply.cancel" aria-label="Cancel reply">✕</button><button type="button" class="plain" id="retry-reply" data-t="action.retry" hidden>Try again</button></div>
   <form id="form">
     <textarea id="text" rows="1" data-t-placeholder="chat.message" data-t-aria-label="chat.message" placeholder="Message Zorro" aria-label="Message Zorro" autofocus></textarea>
     <button id="go">Send</button>
@@ -350,9 +352,10 @@
   let busy = false, pending = false;
   /** What is being written in each chat. This tab keeps it, also over a visit to another page. */
   const DRAFTS = "zorro:drafts";
-  const drafts = new Map();
+  const drafts = new Map(), replyIds = new Map(); // keep only a reference to the original, never a copy of its text
+  let preview, lookingUp, lookupFailed = false;
   /**
-   * Messages of all chats that the server has not confirmed, the newest first: { id, message, quote, draft }. `message`
+   * Messages of all chats that the server has not confirmed, the newest first: { id, message, draft }. `message`
    * is what was posted, so the same id only ever goes with the same words, chat, reply and files. `draft` is "sent" while
    * its words are on their way, "back" once they are in the message box again, and missing if they are not from there.
    * They are stored with the drafts, under a name that no chat has as its id.
@@ -362,7 +365,10 @@
   try {
     for (const [id, kept] of Object.entries(JSON.parse(globalThis.sessionStorage?.getItem(DRAFTS) ?? "{}")))
       if (typeof kept === "string") drafts.set(id, kept);
-      else if (id === UNSURE && Array.isArray(kept))
+      else if (id === "replies" && kept && typeof kept === "object" && !Array.isArray(kept)) {
+        for (const [chat, target] of Object.entries(kept))
+          if (/^(main|\d+)$/.test(chat) && typeof target === "string" && /^\d+$/.test(target)) replyIds.set(chat, target);
+      } else if (id === UNSURE && Array.isArray(kept))
         unsure = kept.filter((sent) => typeof sent?.id === "string" && typeof sent.message?.text === "string").slice(0, MOST_UNSURE);
   } catch {
     // Storage is blocked or holds something else: the drafts start empty.
@@ -376,7 +382,10 @@
       return true;
     });
     try {
-      globalThis.sessionStorage?.setItem(DRAFTS, JSON.stringify({ ...Object.fromEntries(drafts), ...(kept.length ? { [UNSURE]: kept } : {}) }));
+      globalThis.sessionStorage?.setItem(DRAFTS, JSON.stringify({
+        ...Object.fromEntries(drafts), ...(replyIds.size ? { replies: Object.fromEntries(replyIds) } : {}),
+        ...(kept.length ? { [UNSURE]: kept } : {}),
+      }));
     } catch {
       // They last until the page closes.
     }
@@ -743,7 +752,7 @@
     marks = next;
     for (const id of marks.deleted) if (items.delete(id)) rowOf(id)?.remove();
     for (const row of log.querySelectorAll("[data-message]")) paint(row, items.get(row.dataset.message));
-    if (reply && [...marks.deleted, ...marks.hidden].includes(reply)) setReply(undefined);
+    checkReply();
     $("welcome").hidden = items.size > 0;
     settleChoices();
   }
@@ -819,6 +828,7 @@
     const loaded = await load({ around: id }, (page) => {
       marks = page.marks;
       show(page.messages, page.older);
+      checkReply();
       if (!page.newer) reachLatest();
       if (!flash(id)) say("That message is no longer here.", true);
       scrolled();
@@ -844,6 +854,7 @@
       readThrough = 0;
       live.innerHTML = "";
       say("");
+      marks = { deleted: [], hidden: [], reactions: {}, checks: {} };
       show([], false);
       restoreReply();
       $("welcome").hidden = true;
@@ -873,7 +884,7 @@
       }
       marks = event.marks;
       show(event.messages, event.older);
-      showReply();
+      checkReply();
       requestAnimationFrame(() => { toEnd(); scrolled(); });
     } else if (event.type === "message") {
       if (event.message.role !== "owner") live.innerHTML = "";
@@ -931,6 +942,7 @@
     const nothing = !text.value.trim() && !attached().length, stop = busy && nothing && !isChannel();
     go.textContent = go.title = stop ? word("chat.stop", "Stop") : word("chat.send", "Send");
     go.className = stop ? "stop" : "";
+    go.disabled = pending || (!stop && !!reply && !preview);
     // A file that is still uploading counts too: sending then says what it waits for.
     const hide = isChannel() || (nothing && !stop && !$("media-list")?.childElementCount);
     if (hide && document.activeElement === go) text.focus();
@@ -941,27 +953,72 @@
     const files = $("media-list");
     if (files) new MutationObserver(button).observe(files, { childList: true, subtree: true });
   });
-  /** Shows which message is being replied to. Says whether there is one. */
+  /** The selected message may be outside this page of history. Keep its preview only in this chat. */
   function showReply() {
-    // The message may be older than what is loaded, or not be there yet.
-    const bar = $("replying"), item = reply && (items.get(reply)
-      ?? unsure.find((sent) => chatOf(sent) === thread && sent.message.replyTo === reply)?.quote);
+    const bar = $("replying"), retry = $("retry-reply");
     if (!bar) return false;
-    bar.hidden = !item;
-    if (!item) return false;
-    const { role, text } = item;
+    bar.hidden = !reply;
+    if (retry) retry.hidden = !lookupFailed;
+    if (!reply) return false;
+    if (!preview) {
+      bar.querySelector(".quote").textContent = lookupFailed
+        ? word("chat.reply.error", "Couldn’t load the original message.") : word("state.loading", "Loading…");
+      return false;
+    }
+    const { role, text } = preview;
     bar.querySelector(".quote").textContent = role === "owner"
       ? word("chat.reply.self", "Replying to yourself: {text}", { text }) : word("chat.reply.zorro", "Replying to Zorro: {text}", { text });
     return true;
   }
+  function selectReply(id) {
+    if ($("reply-lost")) $("reply-lost").hidden = true;
+    reply = id;
+    preview = items.get(id);
+    lookingUp = undefined;
+    lookupFailed = false;
+    button();
+    return showReply();
+  }
+  function lostReply() {
+    setReply(undefined);
+    if ($("reply-lost")) $("reply-lost").hidden = false;
+  }
+  /** Check the current history first. Ignore late results after a switch, cancellation or change of target. */
+  async function checkReply() {
+    if (!reply) return;
+    if (marks.deleted.includes(reply) || marks.hidden.includes(reply)) return lostReply();
+    if (preview) return;
+    if (items.has(reply)) return selectReply(reply);
+    if (lookingUp) return;
+    const request = lookingUp = { thread, around: reply, limit: 1 };
+    lookupFailed = false;
+    showReply();
+    try {
+      const page = await get("/history", request);
+      if (lookingUp !== request) return;
+      const item = page.messages.find((item) => item.id === reply && item.role !== "note");
+      if (!item || page.marks.deleted.includes(reply) || page.marks.hidden.includes(reply)) return lostReply();
+      preview = item;
+    } catch (error) {
+      if (lookingUp !== request) return;
+      if (error.status === 404) return lostReply();
+      lookupFailed = true;
+    }
+    lookingUp = undefined;
+    showReply();
+    button();
+  }
+  if ($("retry-reply")) $("retry-reply").onclick = checkReply;
   function setReply(id) {
     if (isChannel()) return;
-    reply = id;
+    if (id) replyIds.set(thread, id);
+    else replyIds.delete(thread);
     // With another reply, or none, the words in the box are no longer the message that was sent.
     for (const sent of unsure)
       if (sent.draft === "back" && chatOf(sent) === thread && sent.message.replyTo !== id) delete sent.draft;
     saveDrafts();
-    if (showReply()) text.focus();
+    if (selectReply(id)) text.focus();
+    else if (id) void checkReply();
   }
 
   // ---- Messages the server has not confirmed. Nothing here sends one: only the owner does. ----
@@ -977,17 +1034,19 @@
     const id = chatOf(sent), { text: words, replyTo } = sent.message;
     const draft = [words, draftOf(id)].filter(Boolean).join("\n");
     sent.draft = "back";
+    if (replyTo) replyIds.set(id, replyTo);
     if (inBox(id)) {
       text.value = draft;
       if (replyTo) setReply(replyTo);
     }
     keepDraft(id, draft);
   }
-  /** What the open chat's draft replies to, if it is a message that came back. */
+  /** The history event will check the target, including drafts saved by older versions. */
   function restoreReply() {
-    reply = isChannel() ? undefined : unsure.find((sent) => sent.draft === "back" && chatOf(sent) === thread
+    const id = replyIds.get(thread) ?? unsure.find((sent) => sent.draft === "back" && chatOf(sent) === thread
       && besides(text.value, sent.message.text) !== undefined)?.message.replyTo;
-    showReply();
+    selectReply(isChannel() ? undefined : id);
+    if (items.size) void checkReply();
   }
   /** What the server says about a message, or undefined if it does not have it or cannot be asked. */
   const receiptOf = ({ id, message }) =>
@@ -1010,6 +1069,7 @@
       const id = chatOf(sent), { text: words, replyTo, attachments } = sent.message;
       const rest = sent.draft === "back" ? besides(draftOf(id), words) : undefined;
       if (rest !== undefined) {
+        if (replyIds.get(id) === replyTo) replyIds.delete(id);
         if (inBox(id)) {
           text.value = rest;
           if (reply === replyTo) setReply(undefined);
@@ -1030,11 +1090,7 @@
     const from = thread;
     const message = { text: value, thread: from === "main" ? undefined : from, replyTo, attachments: attachments.length ? attachments : undefined };
     const key = JSON.stringify(message), known = unsure.find((sent) => JSON.stringify(sent.message) === key);
-    const quoted = items.get(replyTo);
-    const sent = leaving = {
-      id: known?.id ?? crypto.randomUUID(), message, draft,
-      quote: quoted ? { role: quoted.role, text: quoted.text.slice(0, 300) } : known?.quote,
-    };
+    const sent = leaving = { id: known?.id ?? crypto.randomUUID(), message, draft };
     // Before anything goes out: the page may close at any moment from here on.
     unsure = [sent, ...unsure.filter((other) => other !== known)].slice(0, MOST_UNSURE);
     saveDrafts();
@@ -1065,6 +1121,7 @@
   }
   text.oninput = () => {
     if (isChannel()) return moveWords();
+    if ($("reply-lost")) $("reply-lost").hidden = true;
     keepDraft(thread, text.value);
     button();
   };
@@ -1073,12 +1130,13 @@
     e.preventDefault();
     if (isChannel()) return;
     const value = text.value.trim(), attachments = attached(), nothing = !value && !attachments.length;
-    if (pending || (nothing && !busy)) return;
+    if (pending || (nothing && !busy) || (!nothing && reply && !preview)) return;
     pending = go.disabled = true;
     if (nothing) {
       const stopped = await post("/stop", { thread }).then((r) => r.ok, () => false);
       if (!stopped) say(() => failed("Couldn’t stop Zorro. Try again."), true);
       pending = go.disabled = false;
+      button();
       return;
     }
     const from = thread, replyTo = reply;
@@ -1107,6 +1165,7 @@
       const problem = await deliver(target.closest("[data-choice]").textContent, { replyTo: id });
       if (problem && !isChannel()) say(problem, true);
       pending = go.disabled = false;
+      button();
       settleChoices();
     }
   };

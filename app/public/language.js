@@ -142,6 +142,8 @@
     "chat.reply": ["Reply", "Responder", "Répondre"],
     "chat.reply.label": ["Reply to this message", "Responder a este mensaje", "Répondre à ce message"],
     "chat.reply.cancel": ["Cancel reply", "Cancelar respuesta", "Annuler la réponse"],
+    "chat.reply.error": ["Couldn’t load the original message.", "No se pudo cargar el mensaje original.", "Impossible de charger le message d’origine."],
+    "chat.reply.lost": ["The original message is unavailable. Your draft is now a new message.", "El mensaje original ya no está disponible. Tu borrador es ahora un mensaje nuevo.", "Le message d’origine est indisponible. Votre brouillon est désormais un nouveau message."],
     "chat.reply.self": ["Replying to yourself: {text}", "Respondes a tu mensaje: {text}", "Réponse à votre message\u00a0: {text}"],
     "chat.reply.zorro": ["Replying to Zorro: {text}", "Respondes a Zorro: {text}", "Réponse à Zorro\u00a0: {text}"],
     "chat.message.options": ["Message options", "Opciones del mensaje", "Options du message"],

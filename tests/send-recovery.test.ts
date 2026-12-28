@@ -112,6 +112,128 @@ async function open(t: TestContext, script: Script = {}, blockStorage = false) {
 }
 const texts = (items: { text: string }[]) => items.map(({ text }) => text);
 
+test("unsent replies stay with their own drafts, across chat switches and reloads", options, async (t) => {
+  const { box, button, clean, newChat, page, posted, quote, stored, visit, write } = await open(t);
+  await write("Original main");
+  await bubble(page, "zorro", "Nothing to add.").waitFor();
+  await bubble(page, "owner", "Original main").locator("[data-act=reply]").click();
+  await composer(page).fill("Reply in main");
+  const side = await newChat();
+  await quote.waitFor({ state: "hidden" });
+  await write("Original side");
+  await bubble(page, "zorro", "Nothing to add.").waitFor();
+  await bubble(page, "owner", "Original side").locator("[data-act=reply]").click();
+  await composer(page).fill("Reply in side");
+  await page.reload();
+  await quote.filter({ hasText: "Original side" }).waitFor();
+  assert.equal(await box(), "Reply in side");
+  assert.doesNotMatch(String(await page.evaluate("sessionStorage.getItem('zorro:drafts')")), /Original/);
+  await visit("main");
+  await quote.filter({ hasText: "Original main" }).waitFor();
+  assert.equal(await box(), "Reply in main");
+  assert.equal(posted.length, 2);
+  await button.click();
+  await bubble(page, "owner", "Reply in main").waitFor();
+  const main = await stored();
+  assert.equal(main.at(-1)!.replyTo?.id, main[0]!.id);
+  await visit(side);
+  await quote.filter({ hasText: "Original side" }).waitFor();
+  await page.getByRole("button", { name: "Cancel reply" }).click();
+  await page.reload();
+  await bubble(page, "owner", "Original side").waitFor();
+  assert.equal(await quote.isVisible(), false);
+  assert.equal(await box(), "Reply in side");
+  await visit("main");
+  await bubble(page, "owner", "Reply in main").waitFor();
+  assert.equal(await quote.isVisible(), false);
+  assert.equal(await box(), "");
+  assert.equal(posted.length, 3);
+  clean();
+});
+
+test(
+  "a hidden or deleted target is dropped on return without losing the unsent words",
+  options,
+  async (t) => {
+    const { app, box, clean, newChat, page, posted, quote, stored, visit, write } = await open(t);
+    for (const action of ["hide", "delete"]) {
+      const side = await newChat();
+      const words = `Target to ${action}`;
+      await write(words);
+      await bubble(page, "zorro", "Nothing to add.").waitFor();
+      await bubble(page, "owner", words).locator("[data-act=reply]").click();
+      await composer(page).fill("Keep me");
+      const id = (await stored(side))[0]!.id;
+      await visit("main");
+      await save(app, "/messages/context", { thread: side, id, action, stop: true });
+      await visit(side);
+      await page.getByText("The original message is unavailable.", { exact: false }).waitFor();
+      assert.equal(await box(), "Keep me");
+      assert.equal(await quote.isVisible(), false);
+      assert.equal(
+        await page.evaluate("JSON.parse(sessionStorage.getItem('zorro:drafts')).replies"),
+        undefined,
+      );
+    }
+    assert.equal(posted.length, 2);
+    clean();
+  },
+);
+
+test(
+  "an older reply waits for a verified target and ignores a late lookup from a different chat",
+  options,
+  async (t) => {
+    const { app, button, clean, newChat, page, posted, quote, stored, visit, write } = await open(t);
+    await write("Past target");
+    await bubble(page, "zorro", "Nothing to add.").waitFor();
+    await bubble(page, "owner", "Past target").locator("[data-act=reply]").click();
+    await composer(page).fill("Still relevant");
+    const id = (await stored())[0]!.id;
+    const side = await newChat();
+    const { main, ctx } = app.zorro;
+    for (let i = 1; i <= 101; i++) {
+      const task = await main.submit(
+        { type: "write", entry: { kind: "zorro.nudge", data: { text: `Update ${i}`, at: i } } },
+        ctx,
+      );
+      await task.wait(ctx);
+    }
+    const around = (url: URL) => url.pathname === "/history" && url.searchParams.get("around") === id;
+    await page.route(around, (route) => route.abort(), { times: 1 });
+    await visit("main");
+    await quote.filter({ hasText: "Couldn’t load" }).waitFor();
+    assert.equal(await button.isDisabled(), true);
+    await composer(page).press("Enter");
+    assert.equal(posted.length, 1);
+    const started = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    await page.route(
+      around,
+      async (route) => {
+        started.resolve();
+        await release.promise;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await page.locator("#retry-reply").click();
+    await started.promise;
+    await visit(side);
+    const done = page.waitForResponse((r) => around(new URL(r.url())));
+    release.resolve();
+    await (await done).finished();
+    assert.equal(await quote.isVisible(), false);
+    await visit("main");
+    await quote.filter({ hasText: "Past target" }).waitFor();
+    assert.equal(await bubble(page, "owner", "Past target").count(), 0, "history stays at the latest page");
+    await button.click();
+    await bubble(page, "owner", "Still relevant").waitFor();
+    assert.equal((await stored()).at(-1)!.replyTo?.id, id);
+    clean();
+  },
+);
+
 test("a message that arrived is not offered again after a reload, in any chat", options, async (t) => {
   const { box, clean, intercept, kept, newChat, page, posted, reload, settled, stored, visit, write } =
     await open(t);
