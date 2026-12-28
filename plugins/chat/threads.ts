@@ -37,6 +37,8 @@ import {
   branchedBefore,
   keepReceipt,
 } from "./branch.ts";
+// Types only: channel.ts needs the list of threads from here.
+import type { ChannelLink, ChannelProvider } from "./channel.ts";
 import { commitWithoutPending, pendingIn } from "./checkpoints.ts";
 import { matcher, snippet } from "./matching.ts";
 import { excerpt, firstTitle, shortTitle } from "./titles.ts";
@@ -56,10 +58,15 @@ type Thread = {
    * reply. The title goes when that message is deleted.
    */
   auto?: { from: number; provisional: boolean };
-  /** Only when the owner gave the title. Chats from before this was kept may have neither this nor `auto`. */
+  /**
+   * Only when the owner gave the title. Chats from before this was kept may have neither this nor `auto`. Nor has the
+   * chat of a channel, until the owner renames it: its first title comes with the channel, and from no message.
+   */
   manual?: true;
   /** Only when the owner continued from a message: which one. Whether it can still be seen is checked on every read. */
   source?: BranchSource;
+  /** Only when a channel fills this chat instead of the app: see channel.ts. Set when it is made, and never changed. */
+  channel?: ChannelLink;
   createdAt: number;
   pinned: boolean;
   archived: boolean;
@@ -147,6 +154,8 @@ export interface ThreadView {
   source?: BranchPoint;
   /** Instead of `source`, once they cannot. */
   sourceUnavailable?: true;
+  /** Where the messages of this chat come from. The app can read it, but not write to it. */
+  channel?: ChannelProvider;
 }
 export type MarksView = Omit<MarksState, "notes" | "deleted" | "hidden"> & {
   deleted: string[];
@@ -199,11 +208,12 @@ async function canName(tx: Tx, title: string, ids: readonly number[]): Promise<b
 
 /**
  * Takes away a title that Zorro made from one of these deleted messages; the next message gives a new one. Without a
- * known source the words decide. It reads tables, so call it before the first write of a commit.
+ * known source the words decide. No message ever names the chat of a channel. It reads tables, so call it before the
+ * first write of a commit.
  */
 async function dropTitle(tx: Tx, id: ConversationId, deleted: readonly number[]) {
   const thread = (await tx.doc(Threads)).threads[id];
-  if (!thread?.title || thread.manual) return;
+  if (!thread?.title || thread.manual || thread.channel) return;
   const source = await titleSource(tx, thread.auto);
   if (!(source === undefined ? await canName(tx, thread.title, deleted) : deleted.includes(source))) return;
   thread.title = "";
@@ -349,6 +359,17 @@ export function createThreads(zorro: Zorro) {
     throw new ChatError(404, "No such thread");
   }
 
+  /**
+   * The same, for what gives the model something from the app. Refuses the chat of a channel. One look is enough, as a
+   * chat never gets or loses its channel.
+   */
+  async function openToWrite(id: unknown): Promise<Conversation> {
+    const conversation = await open(id);
+    if ((await zorro.harness.snapshot(Threads, zorro.ctx))?.threads[conversation.id]?.channel)
+      throw new ChatError(409, "This chat can only be read here. Write in the connected app.");
+    return conversation;
+  }
+
   /** Threads run with the main chat's model, instructions and tools, also after those change. */
   async function followMain(tx: Tx, conversationId: ConversationId, want: AgentState) {
     const agent = await tx.doc(AgentDoc, conversationId);
@@ -364,6 +385,10 @@ export function createThreads(zorro: Zorro) {
     const have = (await zorro.harness.snapshot(AgentDoc, conversation.id, zorro.ctx)) ?? {};
     return isDeepStrictEqual(want, structuredClone(have)) ? undefined : want;
   }
+  async function refreshAgent(conversation: Conversation) {
+    const want = await staleAgent(conversation);
+    if (want) await zorro.harness.commit((tx) => followMain(tx, conversation.id, want), zorro.ctx);
+  }
 
   async function start() {
     const { harness, main, ctx } = zorro;
@@ -376,24 +401,30 @@ export function createThreads(zorro: Zorro) {
       if (thread.deleted) continue;
       known.add(Number(id));
       const conversation = await harness.conversation(Number(id) as ConversationId, ctx);
-      const want = conversation && (await staleAgent(conversation));
-      if (want) await harness.commit((tx) => followMain(tx, conversation.id, want), ctx);
-      // From before a title went with its message.
-      const deleted = conversation && Object.keys((await marksOf(conversation))?.deleted ?? {}).map(Number);
-      if (deleted?.length) await harness.commit((tx) => dropTitle(tx, conversation!.id, deleted), ctx);
+      if (conversation) {
+        await refreshAgent(conversation);
+        // From before a title went with its message.
+        const deleted = Object.keys((await marksOf(conversation))?.deleted ?? {}).map(Number);
+        if (deleted.length) await harness.commit((tx) => dropTitle(tx, conversation.id, deleted), ctx);
+      }
       // Zorro may have stopped between the reply and the name.
       settleTitle(Number(id));
     }
   }
 
   /** Makes the conversation of a thread together with what is kept about it. No table can be read after this. */
-  async function add(tx: Tx, want: AgentState, title: string, source?: BranchSource): Promise<string> {
+  async function add(
+    tx: Tx,
+    want: AgentState,
+    title: string,
+    origin: Pick<Thread, "source" | "channel"> = {},
+  ): Promise<string> {
     const { id } = await tx.createConversation({ ownership: { kind: "ownerless" } });
     await followMain(tx, id, want);
     (await tx.doc(Threads)).threads[id] = {
       title,
-      ...(title ? { manual: true as const } : {}),
-      ...(source ? { source } : {}),
+      ...(title && !origin.channel ? { manual: true as const } : {}),
+      ...origin,
       createdAt: Date.now(),
       pinned: false,
       archived: false,
@@ -413,6 +444,28 @@ export function createThreads(zorro: Zorro) {
   async function create(title: string): Promise<string> {
     const want = await mainAgent();
     return remember(await zorro.harness.commit((tx) => add(tx, want, title), zorro.ctx));
+  }
+
+  /**
+   * The chat of a channel, made if there is none that is not deleted. The search and the new thread are one commit, so
+   * calls at the same time get the same chat.
+   */
+  async function channel(link: ChannelLink, title: string): Promise<Conversation> {
+    const want = await mainAgent();
+    const id = await zorro.harness.commit(async (tx) => {
+      const { threads } = await tx.doc(Threads);
+      const found = Object.entries(threads).find(
+        ([, thread]) => !thread.deleted && thread.channel?.digest === link.digest,
+      );
+      return found ? found[0] : add(tx, want, title, { channel: link });
+    }, zorro.ctx);
+    // Also one that was found, as the call that made it may not have come this far yet.
+    await remember(id);
+    // Fails if it was deleted just now. There is no other chat to use instead.
+    const conversation = await open(id);
+    // Messages from a channel do not pass through `send`, which does this for the others.
+    await refreshAgent(conversation);
+    return conversation;
   }
 
   /** The conversation id of the main chat or of a thread that is not deleted. Other conversations are no source. */
@@ -450,7 +503,7 @@ export function createThreads(zorro: Zorro) {
       if (goneFrom(marks)(entry.id)) throw new ChatError(404, "No such message");
       if (isGone(marks, entry.id)) throw new ChatError(409, "Zorro cannot see that message. Show it first.");
 
-      const id = await add(tx, want, title, source);
+      const id = await add(tx, want, title, { source });
       await keepReceipt(tx, input, id);
       return id;
     }, zorro.ctx);
@@ -581,6 +634,7 @@ export function createThreads(zorro: Zorro) {
         unread: fresh.filter((message) => message.role === "zorro").length,
         ...(last ? { last: { role: last.role, text: excerpt(last.text, 100), at: last.at } } : {}),
         ...(source ? { source } : thread.source ? { sourceUnavailable: true as const } : {}),
+        ...(thread.channel ? { channel: thread.channel.provider } : {}),
       };
       return { item, sort: last?.at ?? thread.createdAt ?? 0 };
     };
@@ -702,6 +756,8 @@ export function createThreads(zorro: Zorro) {
     const thread = (await zorro.harness.snapshot(Threads, zorro.ctx))?.threads[conversation.id];
     const title = titleOf(threadId(conversation), thread);
     if (conversation.id === zorro.main.id) return title;
+    // The name that came with a channel repeats no message, whatever was written there.
+    if (thread?.channel && !thread.manual) return title;
     const marks = await marksOf(conversation);
     const gone = [
       ...Object.keys(marks?.deleted ?? {}).map(Number),
@@ -744,7 +800,7 @@ export function createThreads(zorro: Zorro) {
 
   /** Accepts a message. A repeat of the request changes nothing and gets the same answer, also after a restart. */
   async function send(input: SendInput): Promise<Accepted> {
-    const conversation = await open(input.thread);
+    const conversation = await openToWrite(input.thread);
     const id = threadId(conversation);
     const { id: requestId } = input;
     const digest = digestOf(input);
@@ -884,7 +940,7 @@ export function createThreads(zorro: Zorro) {
 
   const react = (thread: string | undefined, id: number, emoji: string | undefined) =>
     inLine(async () => {
-      const conversation = await open(thread);
+      const conversation = await openToWrite(thread);
       const message = await visible(conversation, id);
       const whose = message.role === "zorro" ? "your message" : "their own message";
       const text = emoji && `[${owner} reacted ${emoji} to ${whose}: "${excerpt(message.text, 160)}"]`;
@@ -896,7 +952,7 @@ export function createThreads(zorro: Zorro) {
 
   const check = (thread: string | undefined, id: number, index: number, checked: boolean) =>
     inLine(async () => {
-      const conversation = await open(thread);
+      const conversation = await openToWrite(thread);
       const message = await visible(conversation, id);
       const item = message.role === "zorro" ? checklist(message.text)[index] : undefined;
       if (!item) throw new ChatError(404, "No such item");
@@ -1040,7 +1096,7 @@ export function createThreads(zorro: Zorro) {
     instructions: string | undefined,
   ): Promise<boolean | "queued"> {
     const { harness, ctx } = zorro;
-    const conversation = await open(thread);
+    const conversation = await openToWrite(thread);
     const task = await conversation.compact(instructions, ctx);
     const { outcome } = (await harness.waitForTask(task, ctx)).state;
     if (outcome.status === "completed") {
@@ -1070,7 +1126,9 @@ export function createThreads(zorro: Zorro) {
     start,
     stop,
     open,
+    openToWrite,
     create,
+    channel,
     branch,
     branchPoint,
     update,

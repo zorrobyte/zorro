@@ -21,6 +21,7 @@ Long-term memory in Markdown files, inside the backend. The plugin learns from w
 | Optional embeddings, see [deploy/embeddings.md](../../deploy/embeddings.md) | `embeddings.ts`, `encode.py` |
 | Requests to the model | `model.ts`, `structured.ts` |
 | Pages and API | `page.ts`, `memory-ui.ts`, `manage.ts`, `runtime-routes.ts`, `sources.ts` |
+| The owner's copy of their memory | `export.ts` |
 
 ## The dated files
 
@@ -103,6 +104,7 @@ An offer is used up by the first attempt and does not survive a restart.
 | `POST /knowledge/forget` | `{ids, confirm: true}` | `{forgotten, remains}` |
 | `POST /knowledge/check` | `{text}` | `{status: "new" \| "similar" \| "known", facts}` |
 | `POST /knowledge/import` | `{text, confirm: true}` | `{status: "stored" \| "known" \| "unrecorded", facts}` |
+| `GET /knowledge/export` | | `{version: 1, files: [{path, text}]}`, as a download |
 | `GET /memory/status` | | `{ready, enabled, claims, mode, lastCaptureAt?, lastError?}` |
 | `GET /memory/capture` | | `{enabled, threads: [{id, title, enabled, dueAt?, reason?}]}` |
 | `POST /memory/capture` | `{enabled, id?}`, all chats without `id` | The same |
@@ -118,12 +120,26 @@ Errors are `{error}`:
 | 400 | Something is missing or malformed |
 | 404 | There is no such chat, or the plugin is off |
 | 409 | A confirmation is missing, the fact is no longer active, nothing was recorded from a correction, or a page could not be replaced |
-| 413 | A fact over 1,000 characters, or a page over 16,000 |
+| 413 | A fact over 1,000 characters, a page over 16,000, or more than 64 MiB to export |
 | 422 | It looks like a secret, or asks not to be remembered |
 | 502 | The files could not be read or written. A change may still have been made |
 | 503 | The files are not open yet. Nothing was changed |
 
 `lastError` and the log name the kind of error only, never its message, which could quote the owner.
+
+## Export
+
+`GET /knowledge/export` downloads `zorro-memory.json` with what memory holds now, in full and never cached. It has no access check of its own: like the other routes here, it relies on the app's sign-in, and on a backend that listens on this machine only.
+
+- `files` has `USER.md`, `MEMORY.md`, then `memory/YYYY-MM-DD.md`, oldest first. Paths are relative to the home. Files that are missing, or have nothing current in them, are left out.
+- A dated file has every active fact in its present words, and the owner's own notes and text as written. The archive's comments are not included, and so neither are ids, quotes, times, `validUntil` and links to chats. Facts that were corrected, have expired or were forgotten are left out, and so are earlier lines of standing files.
+- Standing files are as on disk, without lines that restate a fact that no longer holds. This is the filter the prompt uses.
+- Facts that look like a secret are included, because the owner sees them too. Treat the file as private.
+- Nothing else in the home is read. A link, a damaged file or one that is not UTF-8 fails the whole export with 502, rather than leaving something out unnoticed.
+- The files are read between two looks at the facts, and again if those changed in between, up to five times.
+- Over 64 MiB on disk it answers 413 and exports nothing.
+
+It is a copy to read or move, not a backup. Zorro has no import for it.
 
 ## Limits
 

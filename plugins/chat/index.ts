@@ -2,6 +2,7 @@ import { type LiveState, section } from "@earendil-works/pi-durable";
 import { type ChatItem, toItem } from "../../src/history.ts";
 import type { Plugin } from "../../src/plugin.ts";
 import { readSource } from "./branch.ts";
+import { channelLink } from "./channel.ts";
 import { mediaInput, mediaRoutes } from "./media.ts";
 import { ChatError, createThreads, entryId, Marks, marksView, Threads } from "./threads.ts";
 import { createTranscripts } from "./transcripts.ts";
@@ -67,6 +68,9 @@ const plugin: Plugin = (zorro) => {
   const threads = createThreads(zorro);
   zorro.services.threads = threads.all;
   zorro.services.branchPoint = threads.branchPoint;
+  zorro.services.chatTitleForAgent = threads.titleForZorro;
+  zorro.services.channelChat = (provider, binding) =>
+    threads.channel(channelLink(provider, binding), "Telegram");
   const streams = new Set<Stream>();
   const busy = new Map<number, boolean>();
   let detach: (() => void) | undefined;
@@ -275,7 +279,7 @@ const plugin: Plugin = (zorro) => {
         const thread = threadOf(body.thread);
         const note = optionalText(body.note, 4000);
         if (body.action === "reset") {
-          await (await threads.open(thread)).reset(note, zorro.ctx);
+          await (await threads.openToWrite(thread)).reset(note, zorro.ctx);
           return ok();
         }
         if (body.action === "compact") return ok({ compacted: await threads.compact(thread, note) });

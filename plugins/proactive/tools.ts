@@ -1,13 +1,16 @@
 /** What Zorro gets in its chats: the open commitments, and tools to act on what the owner says about all this. */
-import { defineTool, section } from "@earendil-works/pi-durable";
+import { defineTool, GenerationTask, hook } from "@earendil-works/pi-durable";
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { type PluginParts, say, type Zorro } from "../../src/plugin.ts";
+import { withSection } from "../../src/request-context.ts";
 import { ownerChat } from "../chat/owner.ts";
-import { ownerQuote } from "./chat.ts";
+import { ownerQuote, syncCommitments } from "./chat.ts";
 import { Commitments, openCommitment } from "./commitments.ts";
 import type { Controls } from "./controls.ts";
 import type { Pace } from "./pace.ts";
 import { feedbackData } from "./view.ts";
+
+const LIST = "commitments";
 
 export function createTools(
   zorro: Zorro,
@@ -17,18 +20,33 @@ export function createTools(
   const { owner } = zorro.config;
   const { show } = pace;
 
+  /** The open commitments, after what the owner deleted or hid up to now. */
+  const openList = async (): Promise<string | undefined> => {
+    await syncCommitments(zorro, Date.now());
+    const open = Object.values((await zorro.harness.snapshot(Commitments, zorro.ctx))?.items ?? {})
+      .filter((item) => item.status === "open")
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map(
+        (item) =>
+          `- ${item.id}: ${item.title}${item.party ? ` (with ${item.party})` : ""}, since ${show(item.createdAt)}`,
+      );
+    if (!open.length) return undefined;
+    return `<${LIST}>\nOpen commitments you track for ${owner}. When their message shows that one is settled or moved, use commitment_update. They manage them at /feedback.\n${open.join("\n")}\n</${LIST}>`;
+  };
+
   return {
-    sections: [
-      section("commitments", async ({ read }, ctx) => {
-        const open = Object.values((await read.snapshot(Commitments, ctx))?.items ?? {})
-          .filter((item) => item.status === "open")
-          .sort((a, b) => a.createdAt - b.createdAt)
-          .map(
-            (item) =>
-              `- ${item.id}: ${item.title}${item.party ? ` (with ${item.party})` : ""}, since ${show(item.createdAt)}`,
-          );
-        if (!open.length) return undefined;
-        return `Open commitments you track for ${owner}. When their message shows that one is settled or moved, use commitment_update. They manage them at /feedback.\n${open.join("\n")}`;
+    hooks: [
+      // Not a section: Pi stores those, and sends each earlier text again even after a change or removal. Earlier
+      // versions had one, so what is stored of it is taken out as well.
+      hook(GenerationTask, {
+        beforeRequest: async ({ messages }) => {
+          const list = await openList().catch((error) => {
+            // An answer without the list beats no answer, and one that is out of date.
+            zorro.log("proactive", `could not list the commitments: ${error}`);
+            return undefined;
+          });
+          return { messages: withSection(messages, LIST, list) };
+        },
       }),
     ],
     tools: [
