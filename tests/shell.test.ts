@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import { clientRoutes } from "../app/assets.ts";
+import { clientPages } from "../src/server.ts";
 
 const PUBLIC = join(import.meta.dirname, "../app/public");
 const read = (file: string) => readFileSync(join(PUBLIC, file), "utf8");
@@ -183,18 +184,31 @@ test("the pages load the parts of the shell in order, and the desk's own parts o
     Array.from(html.matchAll(/<script src="([^"]+)" defer><\/script>/g), ([, path]) => path);
   const shared = ["/finder.js", "/agent.js", "/settings.js"];
   const last = ["/call.js", "/shell.js"];
-  assert.deepEqual(deferred(page), ["/voice.js", "/nav.js", "/media.js", ...shared, ...last]);
+  // nav.js looks for the count that approvals.js keeps.
+  assert.deepEqual(deferred(page), [
+    "/voice.js",
+    "/approvals.js",
+    "/nav.js",
+    "/media.js",
+    ...shared,
+    ...last,
+  ]);
   assert.deepEqual(deferred(read("desk.html")), [...shared, "/outcomes.js", "/stream.js", ...last]);
 });
 
 test("a part without a file has no address, and the pages do not ask for it", async () => {
   const routes = clientRoutes();
-  for (const name of ["finder", "agent", "settings", "outcomes", "stream", "call"]) {
-    const path = `/${name}.js`;
-    const present = existsSync(join(PUBLIC, path));
-    assert.equal(`GET ${path}` in routes, present, path);
-    const desk = await routes["GET /desk"]!().text();
-    assert.equal(desk.includes(`src="${path}"`), present, path);
+  for (const [where, ...names] of [
+    ["/", "approvals"],
+    ["/desk", "finder", "agent", "settings", "outcomes", "stream", "call"],
+  ] as const) {
+    const html = await routes[`GET ${where}`]!().text();
+    for (const name of names) {
+      const path = `/${name}.js`;
+      const present = existsSync(join(PUBLIC, path));
+      assert.equal(`GET ${path}` in routes, present, path);
+      assert.equal(html.includes(`src="${path}"`), present, path);
+    }
   }
   for (const [path, type] of [
     ["/shell.css", "text/css"],
@@ -387,42 +401,134 @@ test("the button stops a reply, and dots show only while there is nothing else t
   }
 });
 
-test("a sent message shows at once and gives way to the server's copy, not to an older one", async () => {
+/** Runs nav.js on a page that has every element it asks for, except those in `without`. */
+async function nav({
+  answer = () => new Response(null, { status: 404 }),
+  approvals,
+  without = [],
+  globals = {},
+}: {
+  answer?: (path: string) => Response;
+  approvals?: { served: boolean; count: number };
+  without?: string[];
+  globals?: Record<string, unknown>;
+} = {}) {
   const listeners = new Map<string, Listener[]>();
-  const elements = new Map<string, Element>();
-  const log = new Element();
-  const live = new Element();
-  log.append(live);
-  const context = {
+  const elements = new Map([["approvals-page", new Element("a")]]);
+  elements.get("approvals-page")!.setAttribute("href", "/approvals");
+  const get = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id)!;
+  };
+  const asked: string[] = [];
+  const window: Record<string, unknown> = {
+    zorroApprovals: approvals,
+    addEventListener: (type: string, listener: Listener) =>
+      void listeners.set(type, [...(listeners.get(type) ?? []), listener]),
+  };
+  let tick = () => {};
+  runInNewContext(read("nav.js"), {
     document: {
       body: new Element(),
-      getElementById: (id: string) => {
-        if (!elements.has(id)) elements.set(id, new Element());
-        return elements.get(id);
-      },
+      getElementById: (id: string) => (without.includes(id) ? null : get(id)),
       createElement: () => new Element(),
       querySelectorAll: () => [],
       addEventListener() {},
     },
-    window: {
-      addEventListener: (type: string, listener: Listener) =>
-        void listeners.set(type, [...(listeners.get(type) ?? []), listener]),
+    window,
+    setInterval: (run: () => void) => {
+      tick = run;
     },
-    setInterval() {},
     queueMicrotask,
     get: () => new Promise(() => {}),
-    fetch: async () => new Response(null, { status: 404 }),
-    thread: "main",
-    items: new Map([["5", {}]]),
-    atLatest: true,
-    live,
-    log,
-  };
-  runInNewContext(read("nav.js"), context);
+    fetch: async (path: string) => {
+      asked.push(path);
+      return answer(path);
+    },
+    ...globals,
+  });
+  await setTimeout(5);
   const tell = async (type: string, detail: object = {}) => {
     for (const listener of listeners.get(type) ?? []) listener({ detail });
-    await setTimeout(0);
+    await setTimeout(5);
   };
+  return {
+    asked,
+    get,
+    tell,
+    tick: async () => {
+      tick();
+      await setTimeout(5);
+    },
+    /** What approvals.js does when its count changes. */
+    count: (served: boolean, count: number) => {
+      window.zorroApprovals = { served, count };
+      return tell("zorro-approvals");
+    },
+    menu: () => [get("approvals").textContent, get("approvals-page").textContent],
+    line: () => (get("waiting").hidden ? undefined : [get("waiting").textContent, get("waiting").href]),
+  };
+}
+
+const oneAction = (path: string) =>
+  path === "/actions"
+    ? Response.json({ actions: [{ status: "pending" }, { status: "denied" }] })
+    : new Response(null, { status: 404 });
+
+test("the menu and the line below the chat follow the count of all approvals without asking for it", async () => {
+  const page = await nav({ answer: oneAction, approvals: { served: true, count: 3 } });
+  assert.deepEqual(page.menu(), ["Actions", "Approvals (3)"]);
+  assert.deepEqual(page.line(), ["3 requests need your approval", "/approvals"]);
+  await page.count(true, 1);
+  assert.deepEqual(page.menu(), ["Actions", "Approvals (1)"]);
+  assert.deepEqual(page.line(), ["1 request needs your approval", "/approvals"]);
+  await page.count(true, 0);
+  assert.deepEqual([page.menu(), page.line()], [["Actions", "Approvals"], undefined]);
+  await page.tick();
+  await page.tell("zorro-event", { type: "message", message: { role: "zorro" } });
+  assert.deepEqual(page.asked, []);
+  assert.equal(page.get("approvals-page").hidden, false);
+
+  // Switched off while the page was open, or before nav.js had loaded.
+  await page.count(false, 0);
+  const late = await nav({ answer: oneAction, approvals: { served: false, count: 0 } });
+  for (const off of [page, late]) {
+    assert.deepEqual(off.menu(), ["Actions (1)", "Approvals"]);
+    assert.deepEqual(off.line(), ["1 action needs your approval", "/desk#actions"]);
+    assert.equal(off.get("approvals-page").hidden, true);
+  }
+});
+
+test("without the approvals page the menu has no link to it, and local actions are still counted", async () => {
+  const menuWith = async (served: boolean) => {
+    const client = clientPages(clientRoutes(), (path) => served || path !== "/approvals");
+    const html = await (await client(new Request("http://localhost/")))!.text();
+    const menu = /<nav id="pages"[\s\S]*?<\/nav>/.exec(html)![0];
+    return Array.from(menu.matchAll(/href="([^"]+)"/g), ([, href]) => href);
+  };
+  const all = await menuWith(true);
+  assert.ok(all.includes("/approvals") && all.includes("/desk#actions"));
+  assert.deepEqual(
+    await menuWith(false),
+    all.filter((href) => href !== "/approvals"),
+  );
+
+  // As when approvals.js is not installed either.
+  const page = await nav({ answer: oneAction, without: ["approvals-page"] });
+  assert.deepEqual(page.asked, ["/actions"]);
+  assert.equal(page.get("approvals").textContent, "Actions (1)");
+  assert.deepEqual(page.line(), ["1 action needs your approval", "/desk#actions"]);
+  await page.tick();
+  assert.deepEqual(page.asked, ["/actions", "/actions"]);
+});
+
+test("a sent message shows at once and gives way to the server's copy, not to an older one", async () => {
+  const log = new Element();
+  const live = new Element();
+  log.append(live);
+  const { tell } = await nav({
+    globals: { thread: "main", items: new Map([["5", {}]]), atLatest: true, live, log },
+  });
   const shown = () => log.children.filter((row) => row !== live).map((row) => row.children[0]!.textContent);
   const owner = (id: string, text: string) => ({ id, role: "owner", text });
 

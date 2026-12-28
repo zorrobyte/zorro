@@ -568,6 +568,22 @@ test("recall searches for the owner's own words, without quotes and attachments"
   assert.deepEqual(asked, ["The boat is teal", text]);
 });
 
+test("a repeated request looks up no memory and asks the model nothing", { timeout: 10_000 }, async (t) => {
+  const { app, answer, requests, asked } = await withMemory(t);
+  const thread = await create(app);
+  answer("Tea.");
+  const request = { text: "What should I drink?", thread, id: "drink" };
+  const conversationOf = await conversation(app, thread);
+  await Promise.all([ok(app, "/send", request), ok(app, "/send", request)]);
+  await conversationOf.waitForIdle(app.zorro.ctx);
+  await ok(app, "/send", request);
+  await conversationOf.waitForIdle(app.zorro.ctx);
+  assert.deepEqual(asked, ["What should I drink?"]);
+  assert.equal(requests.length, 1);
+  assert.match(requests[0]!, /<memory>\\n- Likes green tea/);
+  assert.deepEqual(texts(await read(app, thread)), ["What should I drink?", "Tea."]);
+});
+
 test("nothing is recalled for secrets, opt-outs, pasted text, other input or other conversations", {
   timeout: 10_000,
 }, async (t) => {

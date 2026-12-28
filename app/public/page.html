@@ -199,6 +199,7 @@
   </div>
   <nav id="pages" aria-label="Pages">
     <a href="/desk">Desk</a><a href="/desk#actions" id="approvals">Actions</a>
+    <a href="/approvals" id="approvals-page">Approvals</a>
     <a href="/tasks">Tasks</a><a href="/files">Files</a>
     <details id="more"><summary>More pages</summary><div>
       <a href="/desk#goals">Goals</a><a href="/knowledge">Knowledge</a>
@@ -222,6 +223,7 @@
   </div>
   <div id="log" role="log" aria-live="polite"><button type="button" id="older" class="plain" hidden>Earlier messages</button><section id="welcome" hidden><h2>What’s on your mind?</h2><button>Plan my day</button><button>Set a reminder</button><button>Start a goal</button></section><div id="live" class="zorro"></div><div id="state"></div></div>
   <button type="button" id="latest" class="plain" hidden>↓ Latest</button>
+  <section id="approval-cards" aria-label="Waiting for your approval" hidden></section>
   <a id="waiting" href="/desk#actions" hidden></a>
   <div id="replying" hidden><span class="quote"></span><button type="button" class="plain icon" aria-label="Cancel reply">✕</button></div>
   <form id="form">
@@ -231,6 +233,7 @@
 </main>
 <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
 <script src="/voice.js" defer></script>
+<script src="/approvals.js" defer></script>
 <script src="/nav.js" defer></script>
 <script src="/media.js" defer></script>
 <script src="/finder.js" defer></script>

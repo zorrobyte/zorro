@@ -45,6 +45,91 @@ test("a failed send keeps the next draft and reuses its request id on retry", as
   assert.equal(text.value, "");
 });
 
+/** Just enough of an element for nav.js to show messages on their way. */
+class Element {
+  [property: string]: unknown;
+  children: Element[] = [];
+  parent: Element | undefined;
+  append(...children: Element[]) {
+    for (const child of children) child.parent = this;
+    this.children.push(...children);
+  }
+  before(...siblings: Element[]) {
+    const { parent } = this;
+    assert.ok(parent);
+    for (const sibling of siblings) sibling.parent = parent;
+    parent.children.splice(parent.children.indexOf(this), 0, ...siblings);
+  }
+  remove() {
+    if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = undefined;
+  }
+  setAttribute() {}
+  addEventListener() {}
+  querySelector() {
+    return new Element();
+  }
+}
+
+test("a message sent again after only the answer got lost does not stay on its way", async () => {
+  const listeners = new Map<string, ((event: { detail: object }) => void)[]>();
+  const elements = new Map<string, Element>();
+  const log = new Element();
+  const live = new Element();
+  log.append(live);
+  const items = new Map([["5", { id: "5", role: "owner", text: "Yes" }]]);
+  runInNewContext(readFileSync(new URL("../app/public/nav.js", import.meta.url), "utf8"), {
+    document: {
+      getElementById: (id: string) => {
+        if (!elements.has(id)) elements.set(id, new Element());
+        return elements.get(id);
+      },
+      createElement: () => new Element(),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    window: {
+      addEventListener: (type: string, listener: (event: { detail: object }) => void) =>
+        void listeners.set(type, [...(listeners.get(type) ?? []), listener]),
+    },
+    setInterval() {},
+    queueMicrotask,
+    get: () => new Promise(() => {}),
+    fetch: async () => new Response(null, { status: 404 }),
+    thread: "main",
+    items,
+    atLatest: true,
+    live,
+    log,
+  });
+  const tell = async (type: string, detail: object) => {
+    for (const listener of listeners.get(type) ?? []) listener({ detail });
+    await Promise.resolve();
+  };
+  const waiting = () => log.children.length - 1;
+  const sending = { id: "a", thread: "main", text: "Yes", attachments: 0 };
+  const copy = { id: "6", role: "owner", text: "Yes" };
+
+  await tell("zorro-sending", sending);
+  assert.equal(waiting(), 1);
+  // The server's copy arrives, but the answer to the request does not.
+  await tell("zorro-event", { type: "message", message: copy });
+  items.set("6", copy);
+  await tell("zorro-unsent", { id: "a" });
+  assert.equal(waiting(), 0);
+  await tell("zorro-sending", sending);
+  assert.equal(waiting(), 1);
+  await tell("zorro-accepted", { id: "a" });
+  assert.equal(waiting(), 0);
+
+  // A new message with the same words waits for a copy of its own.
+  await tell("zorro-sending", { ...sending, id: "b" });
+  await tell("zorro-accepted", { id: "b" });
+  assert.equal(waiting(), 1);
+  await tell("zorro-event", { type: "message", message: { ...copy, id: "7" } });
+  assert.equal(waiting(), 0);
+});
+
 test("tables, lists, code and headings render", () => {
   const table = markdown("| Name | Price |\n|---|--:|\n| Tea | **2** |\n| a\\|b | `3` |");
   assert.match(table, /<th>Name<\/th><th style="text-align:right">Price<\/th>/);

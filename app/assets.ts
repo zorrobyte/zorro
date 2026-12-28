@@ -24,7 +24,15 @@ const FILES: Record<string, string> = {
 };
 
 /** Each adds one feature. The app works without its file, and then its pages do not ask for it. */
-const FEATURES = ["finder.js", "agent.js", "settings.js", "outcomes.js", "stream.js", "call.js"];
+const FEATURES = [
+  "approvals.js",
+  "finder.js",
+  "agent.js",
+  "settings.js",
+  "outcomes.js",
+  "stream.js",
+  "call.js",
+];
 
 export function clientRoutes(): Record<string, () => Response> {
   const present = FEATURES.filter((file) => existsSync(join(PUBLIC, file)));

@@ -179,6 +179,8 @@ test("every page opens from the chat, shows its content and leads back", options
   const pages = [
     ["Desk", "Feed", "Nothing here yet"],
     ["Actions", "Actions", "No approvals waiting"],
+    // Only when every source was really read: otherwise it says what could not be checked.
+    ["Approvals", "Approvals", "Nothing waits for you."],
     ["Tasks", "Tasks", "Nothing is scheduled."],
     ["Files", "Files", "Nothing here yet."],
     ["Goals", "Goals", "New goal"],
@@ -243,6 +245,64 @@ test("every page opens from the chat, shows its content and leads back", options
     await follow(page, "Workspace");
     await heading(page, "Workspace");
   });
+  clean();
+});
+
+test("the chat counts all approvals, or only local actions without the inbox", options, async (t) => {
+  const { clean, openChat, page } = await fixture(t);
+  const entry = (name: string) => page.locator("#pages").getByRole("link", { name, exact: true });
+  const line = (text: string, href: string) =>
+    page.locator(`#waiting[href="${href}"]`, { hasText: text }).waitFor();
+  const decided: unknown[] = [];
+  let ids = ["a", "b", "c", "d"];
+  await page.route("**/approvals/data", (route) =>
+    route.fulfill({
+      json: {
+        sources: [{ id: "actions", name: "Actions", state: "on", links: [] }],
+        items: ids.map((id) => ({
+          key: `actions:${id}`,
+          source: "actions",
+          id,
+          title: `Request ${id}`,
+          consequence: "Does one thing.",
+          origin: "From your request",
+          fields: [],
+          decisions: [
+            { label: "Deny", approves: false, path: "/actions/decide", body: { id, decision: "deny" } },
+          ],
+          href: `/desk#actions/${id}`,
+        })),
+      },
+    }),
+  );
+  await page.route("**/actions/decide", async (route) => {
+    decided.push(route.request().postDataJSON());
+    ids = ids.slice(1);
+    await route.fulfill({ json: {} });
+  });
+  await openChat();
+  await entry("Approvals (4)").waitFor();
+  await entry("Actions").waitFor();
+  await line("4 requests need your approval", "/approvals");
+  const cards = page.locator("#approval-cards details");
+  assert.equal(await cards.count(), 3);
+  await cards.first().locator("summary").click();
+  await page.getByRole("button", { name: "Deny: Request a", exact: true }).click();
+  await entry("Approvals (3)").waitFor();
+  await line("3 requests need your approval", "/approvals");
+  assert.deepEqual(decided, [{ id: "a", decision: "deny" }]);
+
+  // As if the plugin was switched off after the page was made.
+  for (const path of ["**/approvals", "**/approvals/data"])
+    await page.route(path, (route) => route.fulfill({ status: 404, body: "Not found" }));
+  await page.route("**/actions", (route) =>
+    route.fulfill({ json: { actions: [{ id: "p", status: "pending" }] } }),
+  );
+  await page.reload();
+  await entry("Actions (1)").waitFor();
+  await line("1 action needs your approval", "/desk#actions");
+  await page.locator("#approvals-page").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#approval-cards").isVisible(), false);
   clean();
 });
 

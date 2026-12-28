@@ -27,21 +27,42 @@
 
   // ---- Approvals ----
 
+  /** Whether approvals.js, which has run by now if the server has it, counts the requests of every plugin. */
+  const counted = () => !!window.zorroApprovals?.served;
+  function showCount(count) {
+    const all = counted();
+    const label = (id, name, mine) => {
+      const link = byId(id); // The server leaves out the link to a page it does not have.
+      if (link) link.textContent = mine && count ? `${name} (${count})` : name;
+    };
+    label("approvals", "Actions", !all);
+    label("approvals-page", "Approvals", all);
+    const what = all ? "request" : "action", waiting = byId("waiting");
+    waiting.href = all ? "/approvals" : "/desk#actions";
+    waiting.hidden = !count;
+    waiting.textContent = `${count === 1 ? `1 ${what} needs` : `${count} ${what}s need`} your approval`;
+  }
+  /** Counts the local actions here, only while approvals.js cannot. */
   async function refresh() {
-    if (document.hidden) return;
+    if (document.hidden || counted()) return;
     try {
       const response = await fetch("/actions");
       if (!response.ok) return;
       const { actions } = await response.json();
-      const count = actions.filter((action) => action.status === "pending").length;
-      byId("approvals").textContent = count ? `Actions (${count})` : "Actions";
-      byId("waiting").hidden = !count;
-      byId("waiting").textContent = `${count === 1 ? "1 action needs" : `${count} actions need`} your approval`;
+      if (!counted()) showCount(actions.filter((action) => action.status === "pending").length);
     } catch {
       // The next round tries again.
     }
   }
-  refresh();
+  function follow() {
+    showCount(window.zorroApprovals?.count ?? 0);
+    refresh();
+    // The plugin may have been switched off, or on again, since the page was made.
+    const link = window.zorroApprovals && byId("approvals-page");
+    if (link && (link.hidden || !counted())) checkPage(link);
+  }
+  follow();
+  window.addEventListener("zorro-approvals", follow);
   setInterval(refresh, 30000);
   document.addEventListener("visibilitychange", refresh);
 
@@ -300,8 +321,11 @@
     outbox = outbox.filter((other) => other !== sent);
   }
   const sentWith = (id) => outbox.find((sent) => sent.id === id);
+  const isCopy = (message, sent) => message.role === "owner" && message.text === sent.text && Number(message.id) > sent.after;
+  let attempt = {}; // the message sent last, and the newest one in the chat when it was first tried
   window.addEventListener("zorro-sending", ({ detail: { id, thread, text, attachments } }) => {
     forget(sentWith(id));
+    if (attempt.id !== id) attempt = { id, after: Number([...items.keys()].at(-1) ?? 0) };
     const label = make("span", { textContent: "Sending…" });
     const row = make("div", { className: "owner sending" },
       make("div", { className: "bubble", textContent: text || `${attachments} ${attachments === 1 ? "file" : "files"}` }),
@@ -309,22 +333,23 @@
     // The log is read out as it grows, and the server's copy follows.
     row.setAttribute("aria-hidden", "true");
     // Only something newer can be this message. The owner may have written the same words before.
-    outbox.push({ id, thread, text, after: Number([...items.keys()].at(-1) ?? 0), label, row });
+    outbox.push({ id, thread, text, after: attempt.after, label, row });
     showOutbox();
     if (atLatest) log.scrollTop = log.scrollHeight;
   });
   window.addEventListener("zorro-accepted", ({ detail: { id } }) => {
     const sent = sentWith(id);
-    if (sent) sent.label.textContent = "Sent";
+    if (!sent) return;
+    sent.label.textContent = "Sent";
+    // Sent again after only the answer got lost: the server's copy is in the chat already and will not come again.
+    if (sent.thread === thread && [...items.values()].some((item) => isCopy(item, sent))) forget(sent);
   });
   window.addEventListener("zorro-unsent", ({ detail: { id } }) => forget(sentWith(id)));
   window.addEventListener("zorro-event", ({ detail: event }) => {
     // The page announces a made-up history, without marks, when it opens another chat.
     const arrived = event.type === "message" ? [event.message] : event.type === "history" && event.marks ? event.messages : [];
     if (!outbox.length || !arrived.length) return;
-    for (const message of arrived)
-      if (message.role === "owner")
-        forget(outbox.find((sent) => sent.thread === thread && sent.text === message.text && Number(message.id) > sent.after));
+    for (const message of arrived) forget(outbox.find((sent) => sent.thread === thread && isCopy(message, sent)));
     // The page draws what arrived right after this.
     queueMicrotask(showOutbox);
   });

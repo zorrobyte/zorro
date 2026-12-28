@@ -1,4 +1,5 @@
 /** The owner's topic threads, and what they do to messages: search, react, tick, hide, delete, reset and compact. */
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Message } from "@earendil-works/pi-ai";
 import {
@@ -78,6 +79,41 @@ export const Marks = defineDoc<MarksState>({
   checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 50,
 });
 
+/** What a request id was used for, as a digest and never the words. Pi knows which submission it stands for. */
+type Receipt = { id: string; digest: string };
+
+/** The newest messages of one conversation that came with a request id, stored in the commit that accepted them. */
+const Receipts = defineDoc<{ receipts: Receipt[] }>({
+  kind: "zorro.receipts",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({ receipts: [] }),
+  checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= 50,
+});
+const KEEP_RECEIPTS = 500;
+
+export interface SendInput {
+  thread?: string;
+  text: string;
+  /** Chosen by the client. The same id with the same message is the same request. */
+  id?: string;
+  replyTo?: number;
+  attachments: string[];
+  /** What the model gets to see of the attachments. Only asked for when the message is new. */
+  media(): Promise<MediaPart[]>;
+}
+/** The same for every repeat of a request, so it says nothing about how far the answer is. */
+export type Accepted = { status: "accepted"; thread: string; submission: string };
+export interface SendStatus {
+  state: "queued" | "working" | "done" | "stopped" | "failed";
+  finished: boolean;
+  /** Entry ids: the owner's message once it is in the chat, and the reply that ended the work on it. */
+  message?: string;
+  answer?: string;
+}
+
 export interface ThreadView {
   id: string;
   title: string;
@@ -125,6 +161,39 @@ export const checklist = (text: string) =>
     text.replace(/```[\s\S]*?(?:```|$)/g, "").matchAll(/^\s*[-*] +\[([ xX])\] (.+)$/gm),
     ([, mark, label]) => ({ label: label!.trim(), checked: mark !== " " }),
   );
+
+/** Covers everything the owner chose about a message. */
+const digestOf = ({ text, replyTo, attachments }: Pick<SendInput, "text" | "replyTo" | "attachments">) =>
+  createHash("sha256")
+    .update(JSON.stringify([text, replyTo ?? null, attachments]))
+    .digest("hex");
+
+/** The same digest, from the message as it was stored. */
+function storedDigest(entry: EntryRecord): string | undefined {
+  const message = toMessage(entry);
+  if (message?.role !== "owner") return undefined;
+  const { text, replyTo, attachments = [] } = message;
+  return digestOf({ text, replyTo: replyTo && Number(replyTo.id), attachments });
+}
+
+/**
+ * The submission a request id stands for, if it was accepted before. Refuses the id for another message.
+ * It reads tables, which Pi only allows before the first write of a commit.
+ */
+async function acceptedAs(tx: Tx, conversationId: ConversationId, id: string, digest: string) {
+  const submission = await tx.submissionByRequest(conversationId, id);
+  if (!submission) return undefined;
+  const { receipts } = await tx.doc(Receipts, conversationId);
+  let used = receipts.find((receipt) => receipt.id === id)?.digest;
+  if (used === undefined) {
+    // From before receipts were kept, or trimmed since. The message itself says what it was, once it is in the chat.
+    const entry = submission.entry === undefined ? undefined : await tx.entry(submission.entry);
+    if (!entry) throw new ChatError(409, "Cannot tell yet which message that request id was used for");
+    used = storedDigest(entry);
+  }
+  if (used !== digest) throw new ChatError(409, "That request id was already used for another message");
+  return submission.id;
+}
 
 /** What an entry gives the model once a message it quotes is gone. */
 function withoutQuote(entry: EntryRecord, gone: (id: number) => boolean): readonly Message[] {
@@ -424,16 +493,25 @@ export function createThreads(zorro: Zorro) {
     return message;
   }
 
-  async function send(input: {
-    thread?: string;
-    text: string;
-    id?: string;
-    replyTo?: number;
-    attachments: string[];
-    media: MediaPart[];
-  }) {
+  /** Accepts a message. A repeat of the request changes nothing and gets the same answer, also after a restart. */
+  async function send(input: SendInput): Promise<Accepted> {
     const conversation = await open(input.thread);
     const id = threadId(conversation);
+    const { id: requestId } = input;
+    const digest = digestOf(input);
+    const accepted = (submission: number): Accepted => ({
+      status: "accepted",
+      thread: id,
+      submission: String(submission),
+    });
+    // First of all, as the quoted message or an attachment may be gone by the time a request is repeated.
+    if (requestId !== undefined) {
+      const known = await zorro.harness.commit(
+        (tx) => acceptedAs(tx, conversation.id, requestId, digest),
+        zorro.ctx,
+      );
+      if (known !== undefined) return accepted(known);
+    }
     let replyTo: ChatMessage["replyTo"];
     if (input.replyTo !== undefined) {
       const quoted = await find(conversation, input.replyTo);
@@ -446,10 +524,18 @@ export function createThreads(zorro: Zorro) {
     const content = [
       { type: "text" as const, text: String(base.content) },
       ...(replyTo ? [{ type: "text" as const, text: `${QUOTE}${author}: "${replyTo.text}"]` }] : []),
-      ...input.media,
+      ...(await input.media()),
     ];
     const want = await staleAgent(conversation);
-    await zorro.harness.commit(async (tx) => {
+    const submission = await zorro.harness.commit(async (tx): Promise<number> => {
+      if (requestId !== undefined) {
+        // A repeat may have been accepted while this one was being prepared.
+        const known = await acceptedAs(tx, conversation.id, requestId, digest);
+        if (known !== undefined) return known;
+        const { receipts } = await tx.doc(Receipts, conversation.id);
+        receipts.push({ id: requestId, digest });
+        if (receipts.length > KEEP_RECEIPTS) receipts.splice(0, receipts.length - KEEP_RECEIPTS);
+      }
       if (id !== MAIN) {
         const thread = (await tx.doc(Threads)).threads[id];
         if (!thread || thread.deleted) throw new ChatError(404, "No such thread");
@@ -457,7 +543,7 @@ export function createThreads(zorro: Zorro) {
         thread.archived = false;
         if (want) await followMain(tx, conversation.id, want);
       }
-      await conversation.admit(tx, {
+      return conversation.admit(tx, {
         ...base,
         content: content.length > 1 ? content : base.content,
         entry: {
@@ -469,9 +555,32 @@ export function createThreads(zorro: Zorro) {
           },
         },
         whenBusy: "steer",
-        ...(input.id ? { requestId: input.id } : {}),
+        ...(requestId === undefined ? {} : { requestId }),
       });
     }, zorro.ctx);
+    return accepted(submission);
+  }
+
+  /** How far Zorro is with a message that was accepted under this request id. */
+  async function sendStatus(thread: string | undefined, id: string): Promise<SendStatus> {
+    const conversation = await open(thread);
+    const record = await zorro.harness.commit((tx) => tx.submissionByRequest(conversation.id, id), zorro.ctx);
+    if (!record) throw new ChatError(404, "No message was accepted with that id");
+    const { status, reason, entry, answer } = record;
+    const state =
+      status === "queued" || status === "done"
+        ? status
+        : status === "placed"
+          ? "working"
+          : reason === "aborted"
+            ? "stopped"
+            : "failed";
+    return {
+      state,
+      finished: state !== "queued" && state !== "working",
+      ...(entry === undefined ? {} : { message: String(entry) }),
+      ...(answer === undefined ? {} : { answer: String(answer) }),
+    };
   }
 
   /** Changes marks, and what Zorro was told about them. The note takes the place of the one before it. */
@@ -682,6 +791,7 @@ export function createThreads(zorro: Zorro) {
     page,
     search,
     send,
+    sendStatus,
     react,
     check,
     changeContext,

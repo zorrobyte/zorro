@@ -28,7 +28,7 @@ const isEmoji = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 16 && /^\p{Extended_Pictographic}\S*$/u.test(value);
 
 type Body = Record<string, unknown>;
-const json = async (request: Request): Promise<Body> => {
+const json = async (request: Request | Response): Promise<Body> => {
   const body = await request.json().catch(() => null);
   if (body === null || typeof body !== "object" || Array.isArray(body))
     throw new ChatError(400, "Expected JSON");
@@ -151,6 +151,10 @@ const plugin: Plugin = (zorro) => {
 
       "GET /health": () => Response.json({ ok: true }),
 
+      /**
+       * Accepts a message, which is stored by the time this answers. Zorro's work on it goes on afterwards, whether or
+       * not the client is still there. With an `id` the request can be repeated: see README.md.
+       */
       "POST /send": guard(async (request) => {
         const body = await request.json().catch(() => null);
         const attachments: unknown = body?.attachments ?? [];
@@ -164,26 +168,37 @@ const plugin: Plugin = (zorro) => {
           return new Response("Invalid message", { status: 400 });
         const text = body.text.trim();
         if (!text && !attachments.length) return new Response("Empty", { status: 400 });
-        const media = attachments.length
-          ? await mediaInput(zorro, attachments).catch((error) => {
-              zorro.log("chat", `could not read an attachment: ${error}`);
-              throw new ChatError(400, "Could not read an attachment. Attach it again.");
-            })
-          : [];
-        await threads.send({
+        const accepted = await threads.send({
           thread: threadOf(body.thread),
           text,
           id: body.id,
           replyTo: body.replyTo === undefined ? undefined : entryId(body.replyTo),
           attachments,
-          media,
+          media: async () => {
+            if (!attachments.length) return [];
+            return mediaInput(zorro, attachments).catch((error) => {
+              zorro.log("chat", `could not read an attachment: ${error}`);
+              throw new ChatError(400, "Could not read an attachment. Attach it again.");
+            });
+          },
         });
-        return ok();
+        return ok(accepted);
       }),
 
+      /** Whether a message sent with this `id` was accepted, and how far Zorro is with it. */
+      "GET /send/status": guard(async (request) => {
+        const query = new URL(request.url).searchParams;
+        const id = query.get("id");
+        if (!isId(id)) throw new ChatError(400, "Invalid id");
+        return ok(await threads.sendStatus(query.get("thread") ?? undefined, id));
+      }),
+
+      /** Stops the work in one thread; in the main chat when the body is empty or names none. */
       "POST /stop": guard(async (request) => {
-        const body = await request.json().catch(() => null);
-        await (await threads.open(threadOf(body?.thread))).abort(zorro.ctx);
+        const source = await request.text();
+        // A body that was cut off must not stop another chat than the one it was for.
+        const body: Body = source.trim() ? await json(new Response(source)) : {};
+        await (await threads.open(threadOf(body.thread))).abort(zorro.ctx);
         return ok();
       }),
 
@@ -288,12 +303,22 @@ const plugin: Plugin = (zorro) => {
       "GET /events": guard(async (request) => {
         const conversation = await threads.open(new URL(request.url).searchParams.get("thread"));
         const watch = await conversation.watch(zorro.ctx);
-        const past = await threads.page(conversation, 100).catch(async (error) => {
+        const read = async () => {
+          const page = await threads.page(conversation, 100);
+          // Read again: a mark set while the page was read is not in it, and its event came before this stream.
+          return { page, marks: await threads.marks(conversation) };
+        };
+        const { page, marks } = await read().catch(async (error) => {
           await watch.stop();
           throw error;
         });
-        // Everything up to here is in `past`, or is nothing the owner sees.
-        let newest = Math.max(Number(past.messages.at(-1)?.id ?? 0), watch.value.entries.at(-1)?.id ?? 0);
+        const past = {
+          ...page,
+          marks,
+          messages: page.messages.filter((item) => !marks.deleted.includes(item.id)),
+        };
+        // Everything up to here is in the page, or is nothing the owner sees.
+        let newest = Math.max(Number(page.messages.at(-1)?.id ?? 0), watch.value.entries.at(-1)?.id ?? 0);
         const encoder = new TextEncoder();
         let ping: ReturnType<typeof setInterval>;
         let closed = false;
@@ -341,13 +366,20 @@ const plugin: Plugin = (zorro) => {
                   const item = toItem(entry);
                   if (item) fresh.push(item);
                 }
-                for (const item of fresh)
-                  send({ type: "message", message: await threads.forClient(conversation, item) });
+                try {
+                  for (const item of fresh)
+                    send({ type: "message", message: await threads.forClient(conversation, item) });
+                } catch (error) {
+                  // These entries count as sent by now. The history of the next connection has them.
+                  if (!closed) zorro.log("chat", `could not send a message to a page: ${error}`);
+                  return close();
+                }
                 send(live(call.value.docs["pi.live"] as LiveState | undefined));
               });
               ping = setInterval(() => send({ type: "ping" }), 20_000);
               request.signal.addEventListener("abort", close);
-              if (request.signal.aborted) close();
+              // The client may have left, or Zorro begun to stop, while the history was read.
+              if (request.signal.aborted || stopped) close();
             },
             cancel: cleanup,
           },
